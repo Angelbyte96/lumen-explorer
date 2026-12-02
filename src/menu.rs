@@ -45,6 +45,8 @@ pub enum Command {
     NewFile(Option<std::path::PathBuf>),
     /// Open a terminal in the selected folder, or in the folder on screen.
     OpenTerminal,
+    /// The system's Properties dialog for the selection (Nautilus's).
+    Properties,
     /// A Windows shell item, by its offset from the first command id.
     #[cfg_attr(not(windows), allow(dead_code))]
     Shell(u32),
@@ -87,6 +89,7 @@ pub enum MenuIcon {
     NewFolder,
     NewFile,
     Terminal,
+    Properties,
     Sort,
     Refresh,
     /// The app menu's rows (the ☰ in the corner).
@@ -100,7 +103,7 @@ pub enum MenuIcon {
 
 impl MenuIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Open,
         Self::OpenWith,
         Self::NewTab,
@@ -117,6 +120,7 @@ impl MenuIcon {
         Self::NewFolder,
         Self::NewFile,
         Self::Terminal,
+        Self::Properties,
         Self::Sort,
         Self::Refresh,
         Self::GoTo,
@@ -146,6 +150,7 @@ impl MenuIcon {
             Command::NewFolder => Self::NewFolder,
             Command::NewFile(_) => Self::NewFile,
             Command::OpenTerminal => Self::Terminal,
+            Command::Properties => Self::Properties,
             Command::Refresh => Self::Refresh,
             Command::Sort(_) | Command::Shell(_) => return None,
             Command::FitColumn(_) | Command::FitAllColumns | Command::RestoreColumns | Command::ToggleColumn(_) => return None,
@@ -458,6 +463,9 @@ pub fn entry_menu(selection: &[&Entry], bookmarked: bool, apps: &[App]) -> Vec<I
             items.push(Item::run(tr!("Open Terminal Here"), None, true, Command::OpenTerminal));
         }
     }
+    if PROPERTIES {
+        items.extend([Item::separator(), Item::run(tr!("Properties"), Some("Alt+Enter"), true, Command::Properties)]);
+    }
     items
 }
 
@@ -481,6 +489,9 @@ pub fn place_own(path: &std::path::Path, bookmarked: bool) -> [Item; 3] {
 
 /// Lumen opens terminals itself only off Windows; there the shell's menu does.
 const TERMINAL: bool = cfg!(not(windows));
+
+/// Properties opens the system's dialog (Nautilus's) off Windows; there the shell's menu has its own.
+const PROPERTIES: bool = cfg!(not(windows));
 
 /// "Sort by" with the list's columns, the one sorted by marked with its direction.
 pub fn sort_menu(sort: Sort) -> Item {
@@ -665,9 +676,13 @@ pub(crate) mod tests {
         Entry { name: name.into(), path: format!("/x/{name}").into(), is_dir, size: None, modified: None, hidden: false }
     }
 
-    /// `expected` without the items Lumen adds only off Windows.
+    /// `expected` without the items Lumen adds only off Windows (and the separator before Properties).
     fn here(expected: &[&str]) -> Vec<String> {
-        expected.iter().filter(|line| TERMINAL || !line.contains("Open Terminal Here")).map(|s| s.to_string()).collect()
+        let mut out: Vec<String> = expected.iter().filter(|line| TERMINAL || !line.contains("Open Terminal Here")).map(|s| s.to_string()).collect();
+        if !PROPERTIES && out.last().is_some_and(|line| line == "Properties [Alt+Enter]") {
+            out.truncate(out.len() - 2);
+        }
+        out
     }
 
     /// Label and whether it is enabled, sub-items indented; separators as "-".
@@ -720,7 +735,7 @@ pub(crate) mod tests {
         let file = entry("a.txt", false);
         assert_eq!(
             outline(&entry_menu(&[&file], false, &[])),
-            [
+            here(&[
                 "Open [Enter]",
                 "-",
                 "Cut [Ctrl+X]",
@@ -730,8 +745,14 @@ pub(crate) mod tests {
                 "Rename [F2]",
                 "Move to Trash [Delete]",
                 "Delete Permanently [Shift+Delete]",
-            ]
+                "-",
+                "Properties [Alt+Enter]",
+            ])
         );
+        let items = entry_menu(&[&file], false, &[]);
+        if PROPERTIES {
+            assert_eq!(items.last().map(|item| &item.kind), Some(&Kind::Run(Command::Properties)));
+        }
     }
 
     #[test]
@@ -754,6 +775,8 @@ pub(crate) mod tests {
                 "Add to Bookmarks",
                 "Calculate Size [Alt+R]",
                 "Open Terminal Here",
+                "-",
+                "Properties [Alt+Enter]",
             ])
         );
         assert!(outline(&entry_menu(&[&dir], true, &[])).contains(&"Remove from Bookmarks".to_owned()));
@@ -786,7 +809,7 @@ pub(crate) mod tests {
         let (dir, file) = (entry("src", true), entry("a.txt", false));
         assert_eq!(
             outline(&entry_menu(&[&dir, &file], false, &[])),
-            [
+            here(&[
                 "Open [Enter] (off)",
                 "-",
                 "Cut [Ctrl+X]",
@@ -796,7 +819,9 @@ pub(crate) mod tests {
                 "Rename [F2] (off)",
                 "Move to Trash [Delete]",
                 "Delete Permanently [Shift+Delete]",
-            ]
+                "-",
+                "Properties [Alt+Enter]",
+            ])
         );
     }
 

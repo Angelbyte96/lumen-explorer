@@ -126,6 +126,57 @@ pub fn open_with(app: &App, file: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The `gdbus` arguments that ask Nautilus for the Properties dialog of `paths`.
+/// Sent to Nautilus's own bus name: `org.freedesktop.FileManager1` may be Lumen
+/// itself (Setup), which has no such dialog. Paths that are not absolute are left out.
+fn properties_args(paths: &[PathBuf]) -> Vec<String> {
+    use std::os::unix::ffi::OsStrExt;
+    const UNRESERVED: &[u8] = b"-._~/";
+    let uris: Vec<String> = paths
+        .iter()
+        .map(|path| path.as_os_str().as_bytes())
+        .filter(|bytes| bytes.first() == Some(&b'/'))
+        .map(|bytes| {
+            let mut uri = String::from("'file://");
+            for &byte in bytes {
+                if byte.is_ascii_alphanumeric() || UNRESERVED.contains(&byte) {
+                    uri.push(byte as char);
+                } else {
+                    uri.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            uri.push('\'');
+            uri
+        })
+        .collect();
+    [
+        "call",
+        "--session",
+        "--dest",
+        "org.gnome.Nautilus",
+        "--object-path",
+        "/org/freedesktop/FileManager1",
+        "--method",
+        "org.freedesktop.FileManager1.ShowItemProperties",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain([format!("[{}]", uris.join(", ")), String::new()])
+    .collect()
+}
+
+/// Opens the system's Properties dialog (Nautilus's) for `paths`, without waiting for it.
+pub fn show_properties(paths: &[PathBuf]) -> Result<(), String> {
+    let mut child = std::process::Command::new("gdbus")
+        .args(properties_args(paths))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| tr!("Cannot show properties: gdbus: {0}", e))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 /// One line of shared-mime-info's globs2: `weight:type:pattern[:flags]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glob {
@@ -313,6 +364,26 @@ fn parse_entry(text: &str) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_asks_nautilus_itself_with_every_path_as_a_file_uri() {
+        let paths = [PathBuf::from("/home/a/Foto 1.png"), PathBuf::from("/x/año's.jpg"), PathBuf::from("relative")];
+        assert_eq!(
+            properties_args(&paths),
+            [
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Nautilus",
+                "--object-path",
+                "/org/freedesktop/FileManager1",
+                "--method",
+                "org.freedesktop.FileManager1.ShowItemProperties",
+                "['file:///home/a/Foto%201.png', 'file:///x/a%C3%B1o%27s.jpg']",
+                "",
+            ]
+        );
+    }
 
     const GLOBS: &str = "# comment\n\
         50:text/plain:*.txt\n\

@@ -2491,6 +2491,7 @@ impl LumenApp {
                 #[cfg(windows)]
                 let _ = folder;
             }
+            Command::Properties => self.show_properties(),
             Command::Shell(offset) => {
                 #[cfg(windows)]
                 if let Some(shell) = self.shell_menu.take() {
@@ -3273,6 +3274,21 @@ impl LumenApp {
         }
     }
 
+    /// Alt+Enter or the menu's Properties: the system's dialog (Nautilus's) for
+    /// the selection. Off Windows only; there the shell's menu has its own.
+    fn show_properties(&mut self) {
+        #[cfg(not(windows))]
+        {
+            let paths: Vec<std::path::PathBuf> =
+                self.tab.view.selection().iter().map(|e| e.path.clone()).filter(|p| !places::is_marker(p)).collect();
+            if !paths.is_empty()
+                && let Err(err) = crate::apps::show_properties(&paths)
+            {
+                self.tab.view.error = Some(err);
+            }
+        }
+    }
+
     /// Alt+R: counts what the selected folder holds, in the background.
     fn count_selected(&mut self, ctx: &egui::Context) {
         let Some(entry) = self.tab.view.single().filter(|e| e.is_dir) else { return };
@@ -3915,6 +3931,7 @@ impl LumenApp {
             Action::CopyPath => self.copy_paths(ctx),
             Action::Paste => self.paste(ctx),
             Action::Count => self.count_selected(ctx),
+            Action::Properties => self.show_properties(),
             Action::ToggleBookmark => self.toggle_bookmark(self.tab.view.current.clone()),
             Action::NewTab => self.new_tab_shown(ctx),
             Action::CloseTab => self.close_tab(ctx, self.active),
