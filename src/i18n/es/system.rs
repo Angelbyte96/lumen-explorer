@@ -16,6 +16,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Remove from Bookmarks", "Quitar de marcadores"),
     ("Calculate Size", "Calcular tamaño"),
     ("Open Terminal Here", "Abrir terminal aquí"),
+    ("Properties", "Propiedades"),
+    ("Cannot show properties: gdbus: {0}", "No se pueden mostrar las propiedades: gdbus: {0}"),
     ("Sort by", "Ordenar por"),
     ("Shift Column Left", "Mover columna a la izquierda"),
     ("Shift Column Right", "Mover columna a la derecha"),

@@ -68,6 +68,8 @@ pub enum Action {
     Paste,
     /// Alt+R: count the selected folder's size, folders and files.
     Count,
+    /// Alt+Enter: the system's Properties dialog for the selection (off Windows).
+    Properties,
     /// Ctrl+T: open the current folder in a new tab.
     NewTab,
     /// Ctrl+W: close the tab on screen (not the last one).
@@ -329,6 +331,9 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
             (Key::Delete, Action::Trash),
             (Key::F2, Action::Rename),
         ];
+        if i.consume_key(Modifiers::ALT, Key::Enter) {
+            actions.push(Action::Properties);
+        }
         if i.modifiers == Modifiers::SHIFT && i.consume_key(Modifiers::SHIFT, Key::Delete) {
             actions.push(Action::DeleteForever);
         }
@@ -513,6 +518,13 @@ mod tests {
         assert_eq!(actions_for(shift_delete), [Action::DeleteForever], "Shift+Delete skips the trash");
         let ctrl_delete = vec![Event::ModifiersChanged(Modifiers::CTRL), key(Key::Delete, Modifiers::CTRL)];
         assert_eq!(actions_for(ctrl_delete), [], "other combos stay reserved");
+    }
+
+    #[test]
+    fn alt_enter_shows_properties_and_plain_enter_still_opens() {
+        let actions = actions_for(vec![Event::ModifiersChanged(Modifiers::ALT), key(Key::Enter, Modifiers::ALT)]);
+        assert_eq!(actions, [Action::Properties]);
+        assert_eq!(actions_for(vec![key(Key::Enter, Modifiers::NONE)]), [Action::Activate]);
     }
 
     #[test]
