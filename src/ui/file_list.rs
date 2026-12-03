@@ -2572,6 +2572,10 @@ pub(crate) mod tests {
                         _ => None,
                     })
                     .expect("field text drawn");
+                // egui 0.36 paints a text selection into the galley itself
+                // (text_selection::visuals::paint_text_selection adds the
+                // fill rect to each row's mesh and recolours the selected
+                // glyphs), so both colours are among the row meshes' vertices.
                 let colors: Vec<egui::Color32> = galley.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter().map(|v| v.color)).collect();
                 let (fill, text) = crate::ui::theme::rename_text_selection(&visuals);
                 let name = format!("{} {theme:?}", scheme.name());
