@@ -36,6 +36,18 @@ pub fn see_through_text_selection(ui: &mut egui::Ui) {
     visuals.selection.stroke.color = text;
 }
 
+/// How much of the accent shows behind the name selected in the rename
+/// field: less than a picked row, so the name reads at AAA contrast.
+pub const RENAME_SELECTION_OPACITY: f32 = 0.4;
+
+/// The selection colours of the rename field, `(fill, text)`: the accent,
+/// see-through, behind the theme's strong text. The solid accent with
+/// on-accent text passed WCAG but read poorly on the saturated accents
+/// (Gentleman's pink, Eridanus' teal).
+pub fn rename_text_selection(visuals: &Visuals) -> (Color32, Color32) {
+    (accent(visuals).gamma_multiply(RENAME_SELECTION_OPACITY), visuals.strong_text_color())
+}
+
 /// Text drawn on the accent or on [`danger`].
 pub fn on_accent(visuals: &Visuals) -> Color32 {
     visuals.selection.stroke.color
@@ -565,15 +577,16 @@ mod tests {
         assert_eq!(ctx.style_of(Theme::Dark).visuals, Scheme::Lumen.visuals(Theme::Dark));
     }
 
+    /// A see-through colour laid on an opaque one.
+    fn over(c: Color32, under: Color32) -> Color32 {
+        let rest = 1.0 - c.a() as f32 / 255.0;
+        let mix = |a: u8, b: u8| (a as f32 + b as f32 * rest).round().min(255.0) as u8;
+        Color32::from_rgb(mix(c.r(), under.r()), mix(c.g(), under.g()), mix(c.b(), under.b()))
+    }
+
     #[test]
     fn a_picked_row_is_lit_more_than_a_hovered_one_and_its_text_stays_readable_in_every_scheme() {
         const { assert!(ROW_HOVER_OPACITY < ROW_PICKED_OPACITY && ROW_PICKED_OPACITY < 1.0, "hover lighter than picked, picked not solid") };
-        // A see-through colour laid on an opaque one.
-        let over = |c: Color32, under: Color32| {
-            let rest = 1.0 - c.a() as f32 / 255.0;
-            let mix = |a: u8, b: u8| (a as f32 + b as f32 * rest).round().min(255.0) as u8;
-            Color32::from_rgb(mix(c.r(), under.r()), mix(c.g(), under.g()), mix(c.b(), under.b()))
-        };
         for scheme in Scheme::ALL {
             for theme in [Theme::Dark, Theme::Light] {
                 let v = scheme.visuals(theme);
@@ -582,6 +595,29 @@ mod tests {
                 // The name and the words a search marks in it, on a picked row.
                 assert!(contrast(v.text_color(), behind) >= 3.5, "{} text: {}", scheme.name(), contrast(v.text_color(), behind));
                 assert!(contrast(v.hyperlink_color, behind) >= 2.0, "{} marks: {}", scheme.name(), contrast(v.hyperlink_color, behind));
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_selected_in_the_rename_field_is_very_readable_in_every_scheme() {
+        const { assert!(RENAME_SELECTION_OPACITY < ROW_PICKED_OPACITY, "lighter than a picked row") };
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                let (fill, text) = rename_text_selection(&v);
+                assert_eq!(fill, accent(&v).gamma_multiply(RENAME_SELECTION_OPACITY), "{scheme:?} {theme:?}");
+                assert_eq!(text, v.strong_text_color(), "{scheme:?} {theme:?}");
+                let field = v.text_edit_bg_color();
+                let behind = over(fill, field);
+                // WCAG AAA for normal text, on the field's own background.
+                let ratio = contrast(text, behind);
+                assert!(ratio >= 7.0, "{scheme:?} {theme:?}: selected name {ratio:.2}");
+                // Still a selection: it stands out from the field at least as
+                // much as a hovered row does.
+                let lit = contrast(behind, field);
+                let hovered = contrast(over(row_hover(&v), field), field);
+                assert!(lit > hovered, "{scheme:?} {theme:?}: selection {lit:.2}, a hovered row {hovered:.2}");
             }
         }
     }
