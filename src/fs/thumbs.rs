@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use super::entry::is_hidden_name;
 use super::preview::{self, IMAGE_LIMIT, Picture};
-use super::{heif, video};
+use super::{heif, svg, video};
 
 /// A picture's longest side in pixels: the XL card's icon (224 points) with
 /// some room for a scaled screen.
@@ -33,9 +33,10 @@ pub enum Peek {
 }
 
 /// Whether the file at `path` has a picture of its own: a PNG, JPEG, WebP,
-/// GIF, BMP, ICO, TIFF, HEIC or AVIF image, or a video (one of its frames).
+/// GIF, BMP, ICO, TIFF, SVG, HEIC or AVIF image, or a video (one of its
+/// frames).
 pub fn has_picture(path: &Path) -> bool {
-    preview::is_image(path) || heif::is_heif(path) || video::is_video(path)
+    preview::is_image(path) || svg::is_svg(path) || heif::is_heif(path) || video::is_video(path)
 }
 
 /// An image file's picture, or a video's frame, scaled to fit `THUMB_SIDE`;
@@ -44,11 +45,14 @@ pub fn thumbnail(path: &Path) -> Option<Picture> {
     if video::is_video(path) {
         return video::frame(path, THUMB_SIDE).ok();
     }
-    if !preview::is_image(path) && !heif::is_heif(path) {
+    if !preview::is_image(path) && !svg::is_svg(path) && !heif::is_heif(path) {
         return None;
     }
     // Follows links; FIFOs and devices are not read.
     std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= IMAGE_LIMIT)?;
+    if svg::is_svg(path) {
+        return svg::picture(path, THUMB_SIDE);
+    }
     if heif::is_heif(path) {
         return heif::picture(path, THUMB_SIDE, true).ok();
     }
@@ -244,6 +248,15 @@ mod tests {
         assert_eq!((icon.size, icon.original), ([64, 32], [64, 32]));
     }
 
+    #[test]
+    fn an_svg_too_big_to_read_has_no_thumbnail() {
+        // Drawing is the helper's (the app binary's), tested in tests/svg_helper.rs.
+        let dir = fresh_fixture("thumbs-svg");
+        let huge = std::fs::File::create(dir.join("huge.svg")).unwrap();
+        huge.set_len(IMAGE_LIMIT + 1).unwrap();
+        assert!(thumbnail(&dir.join("huge.svg")).is_none());
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn an_avif_has_a_thumbnail() {
@@ -270,7 +283,7 @@ mod tests {
 
     #[test]
     fn images_and_videos_have_pictures_other_files_do_not() {
-        for name in ["a.png", "b.JPG", "c.mp4", "d.webm", "e.webp", "f.GIF", "g.bmp", "h.ico", "i.tif", "j.tiff", "k.HEIC", "l.heif", "m.avif"] {
+        for name in ["a.png", "b.JPG", "c.mp4", "d.webm", "e.webp", "f.GIF", "g.bmp", "h.ico", "i.tif", "j.tiff", "k.svg", "l.HEIC", "m.heif", "n.avif"] {
             assert!(has_picture(Path::new(name)), "{name}");
         }
         for name in ["a.txt", "b.pdf", "c.ts"] {

@@ -72,6 +72,12 @@ pub fn load(path: &Path) -> Content {
         }
         return heif_content(super::heif::picture(path, IMAGE_MAX_SIDE, false));
     }
+    if super::svg::is_svg(path) {
+        if meta.len() > IMAGE_LIMIT {
+            return Content::Info(tr!("Image larger than 50 MB: no preview").into());
+        }
+        return super::svg::picture(path, IMAGE_MAX_SIDE).map_or_else(|| Content::Info(tr!("Cannot preview this image").into()), Content::Image);
+    }
     if is_image(path) {
         if meta.len() > IMAGE_LIMIT {
             return Content::Info(tr!("Image larger than 50 MB: no preview").into());
@@ -161,7 +167,6 @@ fn heif_content(picture: Result<Picture, super::heif::Failure>) -> Content {
     }
 }
 
-#[cfg(not(windows))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RunError {
     /// The program is not installed.
@@ -173,9 +178,11 @@ pub(crate) enum RunError {
 }
 
 /// Runs `command` and returns what it wrote, stopping it after `timeout`.
-#[cfg(not(windows))]
 pub(crate) fn run_for(mut command: std::process::Command, timeout: std::time::Duration) -> Result<Vec<u8>, RunError> {
     use std::process::Stdio;
+    // No console window flashing up for a console program.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(RunError::Missing),

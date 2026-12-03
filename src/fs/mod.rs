@@ -9,6 +9,7 @@ pub mod lister;
 pub mod ops;
 pub mod preview;
 pub mod search;
+pub mod svg;
 #[cfg(windows)]
 pub mod pdf;
 pub mod thumbs;
