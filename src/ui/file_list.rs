@@ -1029,11 +1029,29 @@ pub(crate) fn rename_field(ui: &mut egui::Ui, edit: &mut RenameEdit) -> Option<b
     }
     // A selected row draws its text in the colour that reads on the accent, but
     // the field keeps its own background: its text keeps the field's colour.
-    let mut output = egui::TextEdit::singleline(&mut edit.text)
-        .id(id)
-        .text_color(ui.visuals().widgets.inactive.text_color())
-        .desired_width(f32::INFINITY)
-        .show(ui);
+    let text_color = ui.visuals().widgets.inactive.text_color();
+    // The selected name is lit see-through with strong text; egui frames a
+    // focused field in the selection's stroke, so the field gets its own frame
+    // in the accent instead.
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .stroke(egui::Stroke::new(1.0, crate::ui::theme::accent(ui.visuals())))
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .inner_margin(egui::Margin::symmetric(3, 1));
+    let (fill, selected) = crate::ui::theme::rename_text_selection(ui.visuals());
+    let mut output = ui
+        .scope(|ui| {
+            let selection = &mut ui.visuals_mut().selection;
+            selection.bg_fill = fill;
+            selection.stroke.color = selected;
+            egui::TextEdit::singleline(&mut edit.text)
+                .id(id)
+                .text_color(text_color)
+                .frame(frame)
+                .desired_width(f32::INFINITY)
+                .show(ui)
+        })
+        .inner;
     let response = &output.response.response;
     if std::mem::take(&mut edit.focus) {
         response.request_focus();
@@ -2525,6 +2543,42 @@ pub(crate) mod tests {
                 })
                 .expect("field text drawn");
             assert_eq!(color, visuals.widgets.inactive.text_color(), "{}", scheme.name());
+        }
+    }
+
+    #[test]
+    fn the_selected_part_of_the_name_being_typed_is_lit_readably_in_every_scheme() {
+        // The name is selected when renaming starts; it is drawn on the
+        // see-through accent in the theme's strong text colour, never in the
+        // colour meant for the solid accent.
+        for scheme in crate::ui::theme::Scheme::ALL {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let visuals = scheme.visuals(theme);
+                let ctx = egui::Context::default();
+                ctx.set_visuals(visuals.clone());
+                let mut edit = RenameEdit { path: PathBuf::from("/x/notes.txt"), is_dir: false, text: "notes.txt".into(), focus: true };
+                let mut shapes = Vec::new();
+                for _ in 0..2 {
+                    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() }, |ui| {
+                        rename_field(ui, &mut edit);
+                    });
+                    output.textures_delta.clear();
+                    shapes = output.shapes;
+                }
+                let galley = shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "notes.txt" => Some(t.galley.clone()),
+                        _ => None,
+                    })
+                    .expect("field text drawn");
+                let colors: Vec<egui::Color32> = galley.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter().map(|v| v.color)).collect();
+                let (fill, text) = crate::ui::theme::rename_text_selection(&visuals);
+                let name = format!("{} {theme:?}", scheme.name());
+                assert!(colors.contains(&fill), "{name}: the selection is lit in the see-through accent");
+                assert!(colors.contains(&text), "{name}: the selected name is drawn in the strong text colour");
+                assert!(!colors.contains(&visuals.selection.bg_fill), "{name}: never the solid accent");
+            }
         }
     }
 
