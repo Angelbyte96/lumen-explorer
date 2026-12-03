@@ -66,6 +66,18 @@ pub fn load(path: &Path) -> Content {
     if super::video::is_video(path) {
         return video_content(super::video::frame(path, IMAGE_MAX_SIDE));
     }
+    if super::heif::is_heif(path) {
+        if meta.len() > IMAGE_LIMIT {
+            return Content::Info(tr!("Image larger than 50 MB: no preview").into());
+        }
+        return heif_content(super::heif::picture(path, IMAGE_MAX_SIDE, false));
+    }
+    if super::svg::is_svg(path) {
+        if meta.len() > IMAGE_LIMIT {
+            return Content::Info(tr!("Image larger than 50 MB: no preview").into());
+        }
+        return super::svg::picture(path, IMAGE_MAX_SIDE).map_or_else(|| Content::Info(tr!("Cannot preview this image").into()), Content::Image);
+    }
     if is_image(path) {
         if meta.len() > IMAGE_LIMIT {
             return Content::Info(tr!("Image larger than 50 MB: no preview").into());
@@ -84,7 +96,7 @@ pub fn load(path: &Path) -> Content {
 }
 
 pub(crate) fn is_image(path: &Path) -> bool {
-    has_extension(path, &["png", "jpg", "jpeg"])
+    has_extension(path, &["png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "tif", "tiff"])
 }
 
 fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -143,7 +155,18 @@ fn video_content(frame: Result<Picture, super::video::Failure>) -> Content {
     }
 }
 
-#[cfg(not(windows))]
+fn heif_content(picture: Result<Picture, super::heif::Failure>) -> Content {
+    use super::heif::Failure;
+    match picture {
+        Ok(picture) => Content::Image(picture),
+        #[cfg(not(windows))]
+        Err(Failure::Missing) => Content::Info(tr!("Install heif-thumbnailer to preview HEIC and AVIF images").into()),
+        #[cfg(not(windows))]
+        Err(Failure::TimedOut) => Content::Info(tr!("This image takes too long to preview").into()),
+        Err(Failure::Failed) => Content::Info(tr!("Cannot preview this image").into()),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RunError {
     /// The program is not installed.
@@ -155,9 +178,11 @@ pub(crate) enum RunError {
 }
 
 /// Runs `command` and returns what it wrote, stopping it after `timeout`.
-#[cfg(not(windows))]
 pub(crate) fn run_for(mut command: std::process::Command, timeout: std::time::Duration) -> Result<Vec<u8>, RunError> {
     use std::process::Stdio;
+    // No console window flashing up for a console program.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(RunError::Missing),
@@ -303,6 +328,42 @@ mod tests {
     use super::*;
     use crate::fs::ops::tests::fresh_fixture;
     use std::time::Duration;
+
+    #[test]
+    fn an_animated_gif_shows_its_first_frame() {
+        use image::codecs::gif::GifEncoder;
+        let dir = fresh_fixture("preview-gif-frame");
+        let mut encoder = GifEncoder::new(std::fs::File::create(dir.join("anim.gif")).unwrap());
+        let red = image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let blue = image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        encoder.encode_frames(vec![image::Frame::new(red), image::Frame::new(blue)]).unwrap();
+        drop(encoder);
+        let Content::Image(picture) = load(&dir.join("anim.gif")) else { panic!("not an image") };
+        assert_eq!(&picture.rgba[0..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn new_formats_obey_the_size_and_memory_limits() {
+        let dir = fresh_fixture("preview-new-limits");
+        for name in ["big.webp", "big.gif", "big.bmp", "big.ico", "big.tiff"] {
+            std::fs::File::create(dir.join(name)).unwrap().set_len(IMAGE_LIMIT + 1).unwrap();
+            assert!(matches!(load(&dir.join(name)), Content::Info(s) if s == "Image larger than 50 MB: no preview"), "{name}");
+            assert!(crate::fs::thumbs::thumbnail(&dir.join(name)).is_none(), "{name}");
+        }
+        // A WebP header claiming 16384 x 16384 pixels (1 GiB of RGBA).
+        let bits: u32 = 16383 | (16383 << 14);
+        let mut vp8l = vec![0x2f];
+        vp8l.extend(bits.to_le_bytes());
+        vp8l.extend([0u8; 11]);
+        let mut webp = b"RIFF".to_vec();
+        webp.extend(((12 + vp8l.len()) as u32).to_le_bytes());
+        webp.extend(b"WEBPVP8L");
+        webp.extend((vp8l.len() as u32).to_le_bytes());
+        webp.extend(&vp8l);
+        std::fs::write(dir.join("huge.webp"), &webp).unwrap();
+        assert!(matches!(load(&dir.join("huge.webp")), Content::Info(s) if s == "Image too large to preview"));
+        assert!(crate::fs::thumbs::thumbnail(&dir.join("huge.webp")).is_none());
+    }
 
     fn text_of(content: Content) -> (String, bool) {
         match content {

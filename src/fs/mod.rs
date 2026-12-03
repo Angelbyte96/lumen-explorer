@@ -3,11 +3,13 @@
 pub mod count;
 pub mod entry;
 pub mod flat;
+pub mod heif;
 pub mod index;
 pub mod lister;
 pub mod ops;
 pub mod preview;
 pub mod search;
+pub mod svg;
 #[cfg(windows)]
 pub mod pdf;
 pub mod thumbs;

@@ -70,8 +70,10 @@ jobs:
           scripts/check-annotated-tag.sh "$GITHUB_REF_NAME"
       - name: Install the test and packaging tools
         # poppler-utils: the PDF preview tests run pdftoppm. ffmpeg: the video
-        # tests make their videos with it and read frames back.
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg dpkg-dev desktop-file-utils
+        # tests make their videos with it and read frames back (and the AVIF
+        # tests their image). heif-thumbnailer and its decoders: the HEIC/AVIF
+        # tests read pictures with it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg heif-thumbnailer libheif-plugin-aomdec libheif-plugin-libde265 dpkg-dev desktop-file-utils
       - uses: dtolnay/rust-toolchain@stable
       - name: Test
         run: cargo test --locked

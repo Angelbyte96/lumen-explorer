@@ -20,8 +20,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # and what winit's main thread uses. The feature does nothing elsewhere.
 trash = { version = "5", default-features = false, features = ["coinit_apartmentthreaded"] }
 notify = "8"
-# Only PNG and JPEG decoders, for the preview panel.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Pure-Rust decoders only, for the preview panel and thumbnails.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
+# Draws SVG files (thumbnails, preview panel) and, on Linux, the icon theme's
+# SVG icons. No text or system fonts, and no embedded raster images.
+resvg = { version = "0.48", default-features = false }
 
 # statvfs, for free space on disks in the side panel.
 [target.'cfg(unix)'.dependencies]
@@ -30,9 +33,6 @@ libc = "0.2"
 # Opens files with their default app. Not on Windows: see fs::ops::open_with_default_app.
 [target.'cfg(not(windows))'.dependencies]
 open = "5"
-# Draws the icon theme's SVG icons (list rows, side panel). No text or system
-# fonts: icons need neither. Not on Windows: the shell draws icons there.
-resvg = { version = "0.48", default-features = false }
 
 # Drive letters, volume names and free space for the side panel; file
 # identities for renames; opening files as File Explorer does. The same
@@ -45,7 +45,9 @@ windows = { version = "0.62", features = [
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_JobObjects",
     "Win32_System_Ole",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",

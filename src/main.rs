@@ -36,6 +36,11 @@ mod windows_drag;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Started by Lumen itself to draw one SVG file, out of the app's process.
+    let raw = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if raw.first().is_some_and(|flag| flag == fs::svg::HELPER_FLAG) {
+        std::process::exit(fs::svg::helper(&raw[1..]));
+    }
     // LUMEN_LOG=1 prints how long every folder listing takes to stderr.
     let log = std::env::var_os("LUMEN_LOG").is_some_and(|v| v != "0");
     let args = std::env::args().skip(1).collect::<Vec<_>>();

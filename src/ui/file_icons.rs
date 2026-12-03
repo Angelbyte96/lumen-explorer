@@ -324,65 +324,8 @@ pub mod native {
         Some((size, rgba))
     }
 
-    /// Icons nest a handful of groups; past this an SVG is not drawn, as
-    /// resvg would recurse that deep (a theme's file is not ours to trust).
-    pub const MAX_NESTING: usize = 256;
-
-    /// How deep the SVG's elements nest, read from its tags without parsing
-    /// (resvg's XML parser itself recurses per level). Quoted attribute
-    /// values, comments, CDATA and processing instructions are skipped
-    /// whole; a DOCTYPE with an internal subset (entities, which could nest
-    /// unseen) or a file whose tags do not close is past any limit.
-    pub fn nesting(bytes: &[u8]) -> usize {
-        const PAST: usize = usize::MAX;
-        let find = |from: usize, what: &[u8]| bytes.get(from..)?.windows(what.len()).position(|w| w == what).map(|at| from + at);
-        // The `>` ending a tag that starts at `from`, quotes skipped; whether
-        // an unquoted `[` came first.
-        let tag_end = |from: usize| -> Option<(usize, bool)> {
-            let (mut quote, mut bracket) = (None, false);
-            for (at, &b) in bytes.iter().enumerate().skip(from) {
-                match (quote, b) {
-                    (Some(q), _) if b == q => quote = None,
-                    (Some(_), _) => {}
-                    (None, b'"' | b'\'') => quote = Some(b),
-                    (None, b'[') => bracket = true,
-                    (None, b'>') => return Some((at, bracket)),
-                    _ => {}
-                }
-            }
-            None
-        };
-        let (mut depth, mut deepest, mut at) = (0usize, 0usize, 0usize);
-        while let Some(lt) = find(at, b"<") {
-            let rest = &bytes[lt + 1..];
-            let end = if rest.starts_with(b"!--") {
-                find(lt + 4, b"-->").map(|e| e + 3)
-            } else if rest.starts_with(b"![CDATA[") {
-                find(lt + 9, b"]]>").map(|e| e + 3)
-            } else if rest.starts_with(b"?") {
-                find(lt + 2, b"?>").map(|e| e + 2)
-            } else {
-                let Some((gt, bracket)) = tag_end(lt + 1) else { return PAST };
-                match rest.first() {
-                    Some(b'!') if bracket => return PAST,
-                    Some(b'!') => {}
-                    Some(b'/') => match depth.checked_sub(1) {
-                        Some(up) => depth = up,
-                        None => return PAST,
-                    },
-                    _ if bytes[..gt].trim_ascii_end().ends_with(b"/") => {}
-                    _ => {
-                        depth += 1;
-                        deepest = deepest.max(depth);
-                    }
-                }
-                Some(gt + 1)
-            };
-            let Some(end) = end else { return PAST };
-            at = end;
-        }
-        if depth == 0 { deepest } else { PAST }
-    }
+    /// Shared with SVG files' own pictures.
+    pub use crate::fs::svg::{MAX_NESTING, nesting};
 
     /// The SVG scaled to fit a `side` square, centred; tiny-skia's pixels
     /// are premultiplied already.
@@ -413,7 +356,7 @@ pub mod native {
 
     /// The icons' thread stack: resvg walks an SVG's nesting recursively, and
     /// a theme's file is not ours to trust.
-    const STACK: usize = 32 << 20;
+    const STACK: usize = crate::fs::svg::STACK;
 
     impl Worker {
         pub fn start(ctx: egui::Context, setup: Setup) -> Self {

@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use super::entry::is_hidden_name;
 use super::preview::{self, IMAGE_LIMIT, Picture};
-use super::video;
+use super::{heif, svg, video};
 
 /// A picture's longest side in pixels: the XL card's icon (224 points) with
 /// some room for a scaled screen.
@@ -32,10 +32,11 @@ pub enum Peek {
     File(PathBuf, Option<SystemTime>),
 }
 
-/// Whether the file at `path` has a picture of its own: a PNG or JPEG, or a
-/// video (one of its frames).
+/// Whether the file at `path` has a picture of its own: a PNG, JPEG, WebP,
+/// GIF, BMP, ICO, TIFF, SVG, HEIC or AVIF image, or a video (one of its
+/// frames).
 pub fn has_picture(path: &Path) -> bool {
-    preview::is_image(path) || video::is_video(path)
+    preview::is_image(path) || svg::is_svg(path) || heif::is_heif(path) || video::is_video(path)
 }
 
 /// An image file's picture, or a video's frame, scaled to fit `THUMB_SIDE`;
@@ -44,11 +45,17 @@ pub fn thumbnail(path: &Path) -> Option<Picture> {
     if video::is_video(path) {
         return video::frame(path, THUMB_SIDE).ok();
     }
-    if !preview::is_image(path) {
+    if !preview::is_image(path) && !svg::is_svg(path) && !heif::is_heif(path) {
         return None;
     }
     // Follows links; FIFOs and devices are not read.
     std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= IMAGE_LIMIT)?;
+    if svg::is_svg(path) {
+        return svg::picture(path, THUMB_SIDE);
+    }
+    if heif::is_heif(path) {
+        return heif::picture(path, THUMB_SIDE, true).ok();
+    }
     preview::decode_fit(path, THUMB_SIDE).ok()
 }
 
@@ -227,6 +234,44 @@ mod tests {
         assert_eq!(small.size, [100, 200], "a small picture is not scaled up");
     }
 
+    #[test]
+    fn webp_gif_bmp_ico_and_tiff_pictures_have_thumbnails() {
+        let dir = fresh_fixture("thumbs-formats");
+        for name in ["wide.webp", "wide.gif", "wide.bmp", "wide.tif", "wide.TIFF"] {
+            image::RgbaImage::new(512, 256).save(dir.join(name)).unwrap();
+            let picture = thumbnail(&dir.join(name)).unwrap_or_else(|| panic!("{name} has a picture"));
+            assert_eq!((picture.size, picture.original), ([THUMB_SIDE as usize, THUMB_SIDE as usize / 2], [512, 256]), "{name}");
+        }
+        // An icon holds at most 256 x 256 pixels.
+        image::RgbaImage::new(64, 32).save(dir.join("small.ico")).unwrap();
+        let icon = thumbnail(&dir.join("small.ico")).expect("an ico has a picture");
+        assert_eq!((icon.size, icon.original), ([64, 32], [64, 32]));
+    }
+
+    #[test]
+    fn an_svg_too_big_to_read_has_no_thumbnail() {
+        // Drawing is the helper's (the app binary's), tested in tests/svg_helper.rs.
+        let dir = fresh_fixture("thumbs-svg");
+        let huge = std::fs::File::create(dir.join("huge.svg")).unwrap();
+        huge.set_len(IMAGE_LIMIT + 1).unwrap();
+        assert!(thumbnail(&dir.join("huge.svg")).is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_avif_has_a_thumbnail() {
+        let dir = fresh_fixture("thumbs-avif");
+        let path = dir.join("wide.avif");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=512x256", "-frames:v", "1", "-c:v", "libaom-av1", "-still-picture", "1"])
+            .arg(&path)
+            .status()
+            .expect("ffmpeg makes the test image");
+        assert!(made.success());
+        let picture = thumbnail(&path).expect("an avif has a picture");
+        assert_eq!(picture.size, [THUMB_SIDE as usize, THUMB_SIDE as usize / 2]);
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn a_video_has_a_frame_scaled_to_fit_the_thumb_side() {
@@ -238,7 +283,7 @@ mod tests {
 
     #[test]
     fn images_and_videos_have_pictures_other_files_do_not() {
-        for name in ["a.png", "b.JPG", "c.mp4", "d.webm"] {
+        for name in ["a.png", "b.JPG", "c.mp4", "d.webm", "e.webp", "f.GIF", "g.bmp", "h.ico", "i.tif", "j.tiff", "k.svg", "l.HEIC", "m.heif", "n.avif"] {
             assert!(has_picture(Path::new(name)), "{name}");
         }
         for name in ["a.txt", "b.pdf", "c.ts"] {
