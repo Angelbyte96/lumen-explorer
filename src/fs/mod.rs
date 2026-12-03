@@ -3,6 +3,7 @@
 pub mod count;
 pub mod entry;
 pub mod flat;
+pub mod heif;
 pub mod index;
 pub mod lister;
 pub mod ops;

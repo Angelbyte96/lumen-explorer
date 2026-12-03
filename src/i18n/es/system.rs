@@ -92,6 +92,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Install ffmpeg to preview videos", "Instala ffmpeg para ver la vista previa de los vídeos"),
     ("This video takes too long to preview", "La vista previa de este vídeo tarda demasiado"),
     ("Cannot preview this video", "No se puede mostrar la vista previa de este vídeo"),
+    ("Install heif-thumbnailer to preview HEIC and AVIF images", "Instala heif-thumbnailer para ver la vista previa de las imágenes HEIC y AVIF"),
+    ("This image takes too long to preview", "La vista previa de esta imagen tarda demasiado"),
+    ("Cannot preview this image", "No se puede mostrar la vista previa de esta imagen"),
     // fs/transfer.rs
     (" (copy)", " (copia)"),
     (" (copy {0})", " (copia {0})"),
