@@ -2194,6 +2194,37 @@ impl LumenApp {
         }
     }
 
+    /// The side panel, sliding in and out over a short animation when it is
+    /// shown or hidden (Ctrl+B, the panel button).
+    fn show_sidebar(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.sidebar_open {
+            self.refresh_disks(ctx);
+            ctx.request_repaint_after(DISKS_WATCH);
+        }
+        // Only Ctrl+B and the panel button show or hide it: dragging its edge
+        // only resizes it, so egui's drag-to-close and double-click flips land
+        // on a copy, and no grab handle is left when it is hidden.
+        let mut open = self.sidebar_open;
+        egui::Panel::left("sidebar")
+            .resizable(true)
+            .drag_to_open(false)
+            .default_size(200.0)
+            .size_range(140.0..=360.0)
+            .show_collapsible(ui, &mut open, |ui| {
+                let sidebar = Sidebar {
+                    current: &self.tab.view.current,
+                    bookmarks: self.bookmarks.paths(),
+                    places: &self.places,
+                    disks: &self.disks.1,
+                    recents: self.recents.paths(),
+                    icons: &self.file_icons,
+                };
+                if let Some(event) = ui::sidebar::show(ui, &sidebar) {
+                    self.handle_sidebar(ctx, event);
+                }
+            });
+    }
+
     fn handle_sidebar(&mut self, ctx: &egui::Context, event: SidebarEvent) {
         match event {
             SidebarEvent::Open(path) => self.navigate(ctx, path, None),
@@ -4108,27 +4139,7 @@ impl eframe::App for LumenApp {
             ui.add_space(2.0);
         });
 
-        if self.sidebar_open {
-            self.refresh_disks(&ctx);
-            ctx.request_repaint_after(DISKS_WATCH);
-            egui::Panel::left("sidebar")
-                .resizable(true)
-                .default_size(200.0)
-                .size_range(140.0..=360.0)
-                .show(ui, |ui| {
-                    let sidebar = Sidebar {
-                        current: &self.tab.view.current,
-                        bookmarks: self.bookmarks.paths(),
-                        places: &self.places,
-                        disks: &self.disks.1,
-                        recents: self.recents.paths(),
-                        icons: &self.file_icons,
-                    };
-                    if let Some(event) = ui::sidebar::show(ui, &sidebar) {
-                        self.handle_sidebar(&ctx, event);
-                    }
-                });
-        }
+        self.show_sidebar(&ctx, ui);
 
         self.sync_preview(&ctx);
         if self.preview_open {
@@ -7671,6 +7682,39 @@ mod tests {
         assert!(app.sidebar_open);
         app.handle_action(&ctx, Action::ToggleSidebar);
         assert!(!app.sidebar_open, "Ctrl+B");
+    }
+
+    #[test]
+    fn the_side_panel_slides_in_and_out_over_a_short_animation() {
+        let (ctx, mut app, _) = app_in("app-sidebar-slide");
+        // The width the side panel takes from the window at `time`.
+        let width_at = |app: &mut LumenApp, time: f64| {
+            let mut width = 0.0;
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                let left = ui.available_rect_before_wrap().left();
+                app.show_sidebar(&ctx, ui);
+                width = ui.available_rect_before_wrap().left() - left;
+            })
+            .drop_without_applying_deltas();
+            width
+        };
+        let full = width_at(&mut app, 0.0);
+        assert!(full >= 140.0, "open by default: {full}");
+
+        app.handle_action(&ctx, Action::ToggleSidebar);
+        let first = width_at(&mut app, 0.02);
+        assert!(0.0 < first && first < full, "hiding, it slides out, not gone at once: {first} of {full}");
+        let later = width_at(&mut app, 0.04);
+        assert!(later < first, "still sliding out: {later} after {first}");
+        assert_eq!(width_at(&mut app, 0.5), 0.0, "gone in under half a second");
+        assert_eq!(width_at(&mut app, 0.6), 0.0, "and stays gone");
+
+        app.handle_action(&ctx, Action::ToggleSidebar);
+        let first = width_at(&mut app, 0.62);
+        assert!(0.0 < first && first < full, "showing, it slides in, not whole at once: {first} of {full}");
+        assert_eq!(width_at(&mut app, 1.1), full, "back at its width in under half a second");
+        assert!(app.sidebar_open, "the animation leaves the setting alone");
     }
 
     #[test]
