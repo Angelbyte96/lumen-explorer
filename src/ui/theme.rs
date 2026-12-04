@@ -613,6 +613,26 @@ mod tests {
         }
     }
 
+    /// The context menu lights its cursor row with `row_picked`, like the
+    /// path popup, and marks the typed letters in the link colour. On egui's
+    /// solid accent the marks vanished in Sirius and Altair (the link colour
+    /// is the accent there: contrast 1.00).
+    #[test]
+    fn the_context_menu_cursor_row_keeps_its_text_and_marked_letters_readable_in_every_scheme() {
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                // The menu's own background, with its cursor row over it.
+                let row = over(row_picked(&v), v.window_fill);
+                let (text, marks) = (contrast(v.text_color(), row), contrast(v.hyperlink_color, row));
+                assert!(text >= 3.5, "{scheme:?} {theme:?}: menu text on the cursor row {text:.2}");
+                // As for the file list's and the popup's marked words (the
+                // link colour on a picked row): apart from the highlight.
+                assert!(marks >= 2.0, "{scheme:?} {theme:?}: marked letters on the cursor row {marks:.2}");
+            }
+        }
+    }
+
     #[test]
     fn text_selected_in_a_field_is_very_readable_in_every_scheme() {
         const { assert!(POPUP_SELECTION_OPACITY < RENAME_SELECTION_OPACITY && RENAME_SELECTION_OPACITY < ROW_PICKED_OPACITY, "lighter than a picked row") };

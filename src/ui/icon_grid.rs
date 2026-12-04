@@ -213,12 +213,7 @@ pub(crate) fn cell_band(ui: &egui::Ui, content: Rect, may_start: bool, shape: &G
 /// What lies behind a picked cell, or a picked row of Details and Tree: the
 /// accent see-through, with no border, so the text on it keeps its own colours.
 pub(crate) fn picked_shape(visuals: &egui::Visuals, rect: Rect) -> egui::Shape {
-    egui::Shape::rect_filled(rect, 4.0, picked_fill(visuals))
-}
-
-/// The colour behind a picked cell or row.
-pub(crate) fn picked_fill(visuals: &egui::Visuals) -> egui::Color32 {
-    crate::ui::theme::row_picked(visuals)
+    egui::Shape::rect_filled(rect, 4.0, crate::ui::theme::row_picked(visuals))
 }
 
 /// A cell's highlight: picked or the cursor, else hovered. The cursor's
