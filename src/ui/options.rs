@@ -37,10 +37,11 @@ enum Opt {
     CharKey,
     Startup,
     NewTab,
+    Extensions,
 }
 
 /// The behavior rows, after the color schemes.
-const BEHAVIOR: [Opt; 5] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab];
+const BEHAVIOR: [Opt; 6] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions];
 
 impl Opt {
     fn label(self) -> &'static str {
@@ -55,6 +56,7 @@ impl Opt {
             Opt::CharKey => tr!("Character Key Action"),
             Opt::Startup => tr!("Load On Startup"),
             Opt::NewTab => tr!("New Tab Show"),
+            Opt::Extensions => tr!("Show File Extension"),
         }
     }
 
@@ -70,6 +72,7 @@ impl Opt {
             Opt::CharKey => &["key", "letter", "type", "filter", "hotkey", "jump", "tecla", "letra", "escribir", "filtro", "atajo", "saltar"],
             Opt::Startup => &["start", "startup", "launch", "session", "open", "inicio", "iniciar", "sesión", "abrir"],
             Opt::NewTab => &["tab", "open", "root", "home", "pestaña", "abrir", "raíz", "personal"],
+            Opt::Extensions => &["extension", "file", "name", "type", "extensión", "archivo", "nombre", "tipo"],
         }
     }
 
@@ -85,6 +88,7 @@ impl Opt {
             Opt::CharKey => tr!("Determines the action when you press raw character keys without modifiers."),
             Opt::Startup => tr!("Previous session or location to load on startup."),
             Opt::NewTab => tr!("Location to open in a new tab."),
+            Opt::Extensions => tr!("Toggle the visibility of file extensions."),
         }
     }
 
@@ -94,6 +98,7 @@ impl Opt {
             Opt::System => Some(prefs.schemes.follow_system),
             Opt::Overscroll => Some(prefs.behavior.overscroll),
             Opt::ReverseScroll => Some(prefs.behavior.reverse_scroll),
+            Opt::Extensions => Some(prefs.behavior.show_extensions),
             _ => None,
         }
     }
@@ -103,6 +108,7 @@ impl Opt {
             Opt::System => prefs.schemes.follow_system = !prefs.schemes.follow_system,
             Opt::Overscroll => prefs.behavior.overscroll = !prefs.behavior.overscroll,
             Opt::ReverseScroll => prefs.behavior.reverse_scroll = !prefs.behavior.reverse_scroll,
+            Opt::Extensions => prefs.behavior.show_extensions = !prefs.behavior.show_extensions,
             _ => {}
         }
     }
@@ -124,7 +130,7 @@ impl Opt {
                 }
                 all.into_iter().map(Choice::Startup).collect()
             }
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll => Vec::new(),
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions => Vec::new(),
         }
     }
 
@@ -138,7 +144,7 @@ impl Opt {
             Opt::Startup => Some(Choice::Startup(prefs.behavior.startup.clone())),
             Opt::NewTab => Some(Choice::NewTab(prefs.behavior.new_tab)),
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll => None,
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions => None,
         }
     }
 
@@ -176,6 +182,7 @@ impl Opt {
             Opt::Startup => behavior.startup = default.behavior.startup,
             Opt::NewTab => behavior.new_tab = default.behavior.new_tab,
             Opt::Language => behavior.language = default.behavior.language,
+            Opt::Extensions => behavior.show_extensions = default.behavior.show_extensions,
         }
     }
 }
@@ -784,7 +791,9 @@ mod tests {
             ctx.set_visuals(visuals.clone());
             // No fade: the window shows at full strength at once.
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
-            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"))).1;
+            // Every switch off, so a solid accent could only be the picked row's.
+            let mut off = Behavior { show_extensions: false, ..Behavior::default() };
+            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut off, Path::new("/"))).1;
             draw(vec![]);
             for (view, shapes) in [("rows", draw(vec![])), ("choices", {
                 draw(key(Key::Enter));
@@ -925,17 +934,19 @@ mod tests {
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert_eq!(schemes.scheme, Scheme::Regulus);
         assert!(options.is_open(), "the arrows and Enter never closed it");
-        // Back on the rows with Color Scheme picked: Up goes to the switch, then Language, and Up again wraps to the last row.
+        // Back on the rows with Color Scheme picked: Up goes to the switch, then Language, Up again wraps to
+        // the last row (Show File Extension) and once more reaches New Tab Show.
         key_back(&ctx, &mut options, &mut schemes);
-        for _ in 0..3 {
+        for _ in 0..4 {
             step(&ctx, &mut options, &mut schemes, key(Key::ArrowUp));
         }
         let list = step(&ctx, &mut options, &mut schemes, key(Key::Enter));
-        assert!(painted(&list, "Root") && painted(&list, "Current"), "wrapped to New Tab Show, the last row");
-        // Back, and down from the last row wraps to Language, then the switch.
+        assert!(painted(&list, "Root") && painted(&list, "Current"), "wrapped to New Tab Show, before the last row");
+        // Back, and down past the last row wraps to Language, then the switch.
         key_back(&ctx, &mut options, &mut schemes);
-        step(&ctx, &mut options, &mut schemes, key(Key::ArrowDown));
-        step(&ctx, &mut options, &mut schemes, key(Key::ArrowDown));
+        for _ in 0..3 {
+            step(&ctx, &mut options, &mut schemes, key(Key::ArrowDown));
+        }
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert!(schemes.follow_system, "wrapped to the switch");
         // On Color Scheme's list, five up from Regulus wraps round to Space, the last.
@@ -989,6 +1000,7 @@ mod tests {
 
     const OVERSCROLL: &str = "Scroll Beyond Last Item";
     const REVERSE: &str = "Reverse Scroll Direction";
+    const EXTENSIONS: &str = "Show File Extension";
     const CHAR_KEY: &str = "Character Key Action";
     const STARTUP: &str = "Load On Startup";
     const NEW_TAB: &str = "New Tab Show";
@@ -1081,6 +1093,16 @@ mod tests {
         let rows = window.step(vec![]);
         crate::i18n::set(crate::i18n::Lang::En);
         assert!(painted(&rows, "Mostrar en pestaña nueva") && !painted(&rows, "Idioma"), "{rows:?}");
+    }
+
+    #[test]
+    fn show_file_extension_is_on_by_default_and_flips_and_resets() {
+        assert!(Behavior::default().show_extensions, "on by default");
+        let mut window = Window::opened(Behavior::default());
+        window.click_on(EXTENSIONS);
+        assert!(!window.behavior.show_extensions, "the switch hides them");
+        let rows = window.click_on(RESET);
+        assert!(window.behavior.show_extensions && !painted(&rows, RESET), "and the reset shows them again");
     }
 
     #[test]

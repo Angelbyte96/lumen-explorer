@@ -101,7 +101,7 @@ impl NewTab {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Behavior {
     /// "Scroll Beyond Last Item".
     pub overscroll: bool,
@@ -112,4 +112,21 @@ pub struct Behavior {
     pub new_tab: NewTab,
     /// The interface's language.
     pub language: Language,
+    /// "Show File Extension": off, a file's name is drawn without the last
+    /// dot and what follows it.
+    pub show_extensions: bool,
+}
+
+impl Default for Behavior {
+    fn default() -> Self {
+        Self {
+            overscroll: false,
+            reverse_scroll: false,
+            char_key: CharKey::default(),
+            startup: Startup::default(),
+            new_tab: NewTab::default(),
+            language: Language::default(),
+            show_extensions: true,
+        }
+    }
 }

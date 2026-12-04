@@ -23,6 +23,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("New Tab", "Nueva pestaña"),
     ("Close Tab", "Cerrar pestaña"),
     ("Hidden Files", "Archivos ocultos"),
+    ("File Extensions", "Extensiones de archivo"),
     ("Open Console", "Abrir consola"),
     ("Open File Explorer", "Abrir explorador de archivos"),
     ("Folder options", "Opciones de la carpeta"),
