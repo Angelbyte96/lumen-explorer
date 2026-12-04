@@ -80,6 +80,11 @@ pub struct View {
     pub entries: Vec<Entry>,
     /// Indices into `entries` that pass the hidden-files and text filters, in display order.
     pub rows: Vec<usize>,
+    /// A number that changes whenever `rows` are laid out again: another
+    /// folder or listing, a refresh, a sort, the filter, the hidden files.
+    /// `rows_id` hands it out, so telling the same cards from other ones costs
+    /// one comparison and never hashes the rows of a huge folder.
+    rows_id: u64,
     /// Index into `rows`; outlined only while `unselected`.
     pub selected: Option<usize>,
     /// A click on the empty space unselected everything: the cursor stays on
@@ -564,6 +569,15 @@ impl View {
         }
     }
 
+    /// Which rows are on screen and in what order, past how many they are: a
+    /// number that changes whenever they are laid out again (another listing,
+    /// a refresh, a sort, the filter). The Icons view compares it to tell the
+    /// same cards from other ones, so only the same cards ever slide from
+    /// where they were, however cheap it stays for a folder of any size.
+    pub fn rows_id(&self) -> u64 {
+        self.rows_id
+    }
+
     /// Folders among the rows shown.
     pub fn folder_count(&self) -> usize {
         self.rows.iter().filter(|&&i| self.entry(i).is_dir).count()
@@ -804,6 +818,8 @@ impl View {
             let top = visible_rows(&self.entries, &self.totals, self.show_hidden, &self.filter, self.sort);
             (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.show_hidden, self.sort);
         }
+        // Laid out afresh: the cards of the frames before are not these ones.
+        self.rows_id = self.rows_id.wrapping_add(1);
         self.selected = keep
             .and_then(|path| self.row_of_path(path))
             .or((!self.rows.is_empty()).then_some(0));
@@ -980,6 +996,15 @@ const VIEW_FADE: f64 = 0.12;
 /// How long the icons of the grid take to grow or shrink to a new size, in
 /// seconds: the same short time as the fade of a new view.
 pub(crate) const ZOOM_TIME: f64 = VIEW_FADE;
+
+/// How long the icon grid has to ease its size and its cards this frame:
+/// `ZOOM_TIME`, or none at all when the theme turns animations off (egui's
+/// `animation_time` is 0). The one place both go by, so the icons growing and
+/// the cards sliding always stop together.
+pub(crate) fn zoom_time(ctx: &egui::Context) -> f64 {
+    if ctx.global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 }
+}
+
 /// How often the side panel reads the mounted disks again (free space moves).
 const DISKS_INTERVAL: Duration = Duration::from_secs(5);
 /// How often the drive letters are looked at, which is cheap: a drive plugged
@@ -3126,7 +3151,7 @@ impl LumenApp {
     /// What belongs to the tab on screen and must not follow it into the background.
     fn leave_tab(&mut self) {
         self.tab.used = Instant::now();
-        self.snap_zoom();
+        self.snap_icon_animations();
         self.cancel_count();
         self.rename = None;
         self.hold_absorbed = false;
@@ -3459,7 +3484,7 @@ impl LumenApp {
             let look = self.folder_views.rule_for(&listing.path).map_or(self.default_look, |rule| rule.look);
             self.tab.view_size = look.view;
             // Another folder's own size shows at once, not eased from this one's.
-            self.snap_zoom();
+            self.snap_icon_animations();
             self.tab.view.sort = look.sort;
             self.tab.look_for = Some((listing.path.clone(), look));
         }
@@ -3814,7 +3839,7 @@ impl LumenApp {
 
     /// Forgets what the icon grid drew: neither its size nor its cards ease
     /// from it, whatever shows next appears at once.
-    fn snap_zoom(&mut self) {
+    fn snap_icon_animations(&mut self) {
         self.zoom.snap();
         self.slide.snap();
     }
@@ -3825,11 +3850,10 @@ impl LumenApp {
     /// 0, shows it at once. Asks for the next frame only while easing.
     fn drawn_growth(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
         let Some(target) = self.tab.view_size.growth() else {
-            self.snap_zoom();
+            self.snap_icon_animations();
             return None;
         };
-        let time = if ctx.global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 };
-        let (growth, easing) = self.zoom.drawn(target, now, time);
+        let (growth, easing) = self.zoom.drawn(target, now, zoom_time(ctx));
         if easing {
             ctx.request_repaint();
         }
@@ -4210,7 +4234,7 @@ impl eframe::App for LumenApp {
                 self.refresh_disks(&ctx);
                 ctx.request_repaint_after(DISKS_WATCH);
                 self.fit_this_pc(&ctx, ui.available_rect_before_wrap().width());
-                self.snap_zoom();
+                self.snap_icon_animations();
                 if let Some(event) = ui::drives_view::show(ui, &self.drives, self.tab.drive.as_deref(), self.drive_sort, &self.drive_columns) {
                     self.handle_drives(&ctx, event);
                 }
@@ -4219,7 +4243,7 @@ impl eframe::App for LumenApp {
             if self.on_recycle_bin() {
                 // The bins' entries, read when shown, instead of a folder's list.
                 self.fit_recycle_bin(&ctx, ui.available_rect_before_wrap().width());
-                self.snap_zoom();
+                self.snap_icon_animations();
                 let look = recycle_view::Look {
                     picks: &self.tab.recycle,
                     sort: self.recycle_sort,

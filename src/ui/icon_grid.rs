@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Rect, vec2};
 
-use crate::app::{Scroll, View, ZOOM_TIME};
+use crate::app::{Scroll, View, zoom_time};
 use crate::format::format_size;
 use crate::ui::dnd;
 use crate::ui::file_icons::FileIcons;
@@ -71,9 +71,10 @@ pub fn show(
     file_list::focus_stop(ui, whole);
     let shape = GridShape::new(per_row(whole.width() - 2.0 * GAP, card.x), view.folder_count(), view.rows.len());
     let pitch = card.y + GAP;
-    // The cards slide when the row length changes with the size; the arrows go by the rows they head for.
-    let (now, time) = (ui.input(|i| i.time), if ui.ctx().global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 });
-    let (blend, sliding) = slide.blend(shape, growth, now, time);
+    // The cards slide when the row length changes with the size, over the time the icons take to grow;
+    // the arrows go by the rows they head for.
+    let (now, time) = (ui.input(|i| i.time), zoom_time(ui.ctx()));
+    let (blend, sliding) = slide.blend(shape, view.rows_id(), growth, now, time);
     if sliding {
         ui.ctx().request_repaint();
     }
@@ -1206,6 +1207,34 @@ pub(crate) mod tests {
         let now = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
         let drawn = cards(&ctx, &now);
         assert!(near(drawn[5], place_in(drawn[0], 5, now.out.shape.per_line)), "animation time 0: at once");
+    }
+
+    #[test]
+    fn a_sort_that_keeps_the_counts_mid_slide_draws_the_cards_where_they_belong_at_once() {
+        use crate::app::SortColumn;
+        let ctx = egui::Context::default();
+        let mut view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        let new = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0)).out.shape.per_line;
+        assert!(new < old, "bigger cards, fewer a row: {old} then {new}");
+        let at = 10.0 + T / 4.0;
+        let before = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at));
+        let drawn = cards(&ctx, &before);
+        assert!(before.texts.iter().any(|(t, ..)| t.starts_with("f0000")), "the first card holds the first name");
+        assert!(!near(drawn[8], place_in(drawn[0], 8, new)), "mid-slide, card 8 is on its way: {:?}", drawn[8]);
+        // The same cards in another order: sorted by name, the other way round.
+        view.sort_by(SortColumn::Name);
+        // Every card is where it belongs at once, and stays there on the next frames.
+        let at_once = |drawn: &[Rect]| (0..drawn.len()).all(|i| near(drawn[i], place_in(drawn[0], i, new)));
+        let sorted = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at));
+        assert_eq!(sorted.out.shape, GridShape::new(new, 0, 12), "the same cards, in the same rows");
+        assert!(sorted.texts.iter().any(|(t, ..)| t.starts_with("f0011")), "the last name is on top now");
+        assert!(!sorted.texts.iter().any(|(t, ..)| t.starts_with("f0000")), "and the first one is off screen");
+        let drawn = cards(&ctx, &sorted);
+        assert!(at_once(&drawn), "not slid from the other order: {drawn:?}");
+        let after = cards(&ctx, &draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at + 0.001)));
+        assert!(at_once(&after), "settled: {after:?}");
     }
 
     #[test]
