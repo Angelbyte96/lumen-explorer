@@ -121,9 +121,9 @@ impl Blend {
 }
 
 /// What a grid remembers between frames to slide its cards when the row
-/// length changes along with the size of the cards: the shape, the rows and
-/// the card growth it last drew, and the slide in progress. Pure and driven
-/// by explicit times, so it tests without a clock.
+/// length changes along with the size of the cards: the shape, the layout
+/// generation and the card growth it last drew, and the slide in progress.
+/// Pure and driven by explicit times, so it tests without a clock.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Slide {
     last: Option<(GridShape, u64, f32)>,
@@ -168,19 +168,22 @@ impl Slide {
     /// row length changes while the cards change size (a zoom), not for a
     /// window resize alone; a new row length mid-slide goes on from where the
     /// cards are drawn. `time` is how long a slide takes; 0 shows the cards
-    /// where they belong at once. `rows` tells which cards they are and in
-    /// what order (the view's `View::rows_id`): another listing, a sort or a
-    /// filter is other cards, so they never slide from the ones before.
-    pub fn blend(&mut self, shape: GridShape, rows: u64, growth: f32, now: f64, time: f64) -> (Blend, bool) {
-        let last = self.last.replace((shape, rows, growth));
+    /// where they belong at once. `layout_generation` is which layout the view
+    /// built these cards from (its `View::layout_generation`): it changes on
+    /// every rebuild of the rows -- a refresh, a sort, the filter, the hidden
+    /// files, a count-sort's totals -- and any change cancels a slide in
+    /// progress, even when the cards and their order end up identical. Plainly
+    /// conservative, so that a slide never starts from other cards.
+    pub fn blend(&mut self, shape: GridShape, layout_generation: u64, growth: f32, now: f64, time: f64) -> (Blend, bool) {
+        let last = self.last.replace((shape, layout_generation, growth));
         // A card of `before` is the card at that index of `shape` only when both
-        // draw the same rows in the same order with the same counts: a sort or a
-        // filter that keeps the counts slides unrelated cards otherwise.
-        let same_cards = last.is_some_and(|(before, before_rows, _)| before_rows == rows && before.folders == shape.folders && before.total == shape.total);
-        if time <= 0.0 || !same_cards || self.flow.as_ref().is_some_and(|flow| crate::ui::view_size::eased(flow.since, now, time) >= 1.0) {
+        // came from one layout with the same counts: another rebuild, a sort or a
+        // filter cancels the slide instead of moving unrelated cards.
+        let same_layout = last.is_some_and(|(before, before_layout, _)| before_layout == layout_generation && before.folders == shape.folders && before.total == shape.total);
+        if time <= 0.0 || !same_layout || self.flow.as_ref().is_some_and(|flow| crate::ui::view_size::eased(flow.since, now, time) >= 1.0) {
             self.flow = None;
         }
-        if let (Some((before, _, grown)), true, true) = (last, same_cards, time > 0.0)
+        if let (Some((before, _, grown)), true, true) = (last, same_layout, time > 0.0)
             && before.per_line != shape.per_line
             && (grown != growth || self.flow.is_some())
         {
@@ -234,12 +237,12 @@ mod tests {
         assert_eq!(g.along(8, 1), 8);
     }
 
-    /// The rows a test draws: one listing in one order, unless it says otherwise.
-    const ROWS: u64 = 1;
+    /// The layout a test draws: one listing in one order, unless it says otherwise.
+    const LAYOUT: u64 = 1;
 
     /// Where cell `i` is drawn at `now`, in lines and places, for a 10 file grid.
     fn drawn(slide: &mut Slide, per_line: usize, growth: f32, now: f64, i: usize) -> ((f32, f32), bool) {
-        let (blend, sliding) = slide.blend(GridShape::new(per_line, 0, 10), ROWS, growth, now, 0.1);
+        let (blend, sliding) = slide.blend(GridShape::new(per_line, 0, 10), LAYOUT, growth, now, 0.1);
         (blend.cell(i), sliding)
     }
 
@@ -282,24 +285,24 @@ mod tests {
         let mut slide = Slide::default();
         drawn(&mut slide, 5, 0.0, 1.0, 7);
         assert_eq!(drawn(&mut slide, 3, 0.0, 2.0, 7), ((2.0, 1.0), false), "a narrower window, same size: at once");
-        assert!(!slide.blend(GridShape::new(3, 0, 10), ROWS, 0.0, 2.0, 0.1).1);
-        assert_eq!(slide.blend(GridShape::new(5, 0, 10), ROWS, 0.5, 3.0, 0.0).0.cell(7), (1.0, 2.0), "no time: at once");
+        assert!(!slide.blend(GridShape::new(3, 0, 10), LAYOUT, 0.0, 2.0, 0.1).1);
+        assert_eq!(slide.blend(GridShape::new(5, 0, 10), LAYOUT, 0.5, 3.0, 0.0).0.cell(7), (1.0, 2.0), "no time: at once");
         slide.snap();
         assert_eq!(drawn(&mut slide, 3, 0.9, 4.0, 7), ((2.0, 1.0), false), "after a snap: not from before");
         // Other entries (another folder, a filter) are not the same cards.
-        let (blend, sliding) = slide.blend(GridShape::new(2, 0, 7), ROWS, 0.4, 5.0, 0.1);
+        let (blend, sliding) = slide.blend(GridShape::new(2, 0, 7), LAYOUT, 0.4, 5.0, 0.1);
         assert_eq!((blend.cell(6), sliding), ((3.0, 0.0), false));
-        let (blend, sliding) = slide.blend(GridShape::new(4, 1, 7), ROWS, 0.9, 6.0, 0.1);
+        let (blend, sliding) = slide.blend(GridShape::new(4, 1, 7), LAYOUT, 0.9, 6.0, 0.1);
         assert_eq!((blend.cell(6), sliding), ((2.0, 1.0), false));
     }
 
     #[test]
     fn other_rows_at_the_same_count_during_a_slide_are_drawn_where_they_belong_at_once() {
-        // A sort or a filter keeping the counts: 10 cards, 5 then 3 a line, but not the same cards.
-        const SORTED: u64 = ROWS + 1;
+        // A sort or a filter keeping the counts: another layout of 10 cards, 5 then 3 a line.
+        const SORTED: u64 = LAYOUT + 1;
         let mut slide = Slide::default();
-        slide.blend(GridShape::new(5, 0, 10), ROWS, 0.0, 1.0, 0.1);
-        let (blend, sliding) = slide.blend(GridShape::new(3, 0, 10), ROWS, 0.5, 10.0, 0.1);
+        slide.blend(GridShape::new(5, 0, 10), LAYOUT, 0.0, 1.0, 0.1);
+        let (blend, sliding) = slide.blend(GridShape::new(3, 0, 10), LAYOUT, 0.5, 10.0, 0.1);
         assert_eq!((blend.cell(7), sliding), ((1.0, 2.0), true), "the same cards slide from where they were");
         let (blend, sliding) = slide.blend(GridShape::new(3, 0, 10), SORTED, 0.5, 10.05, 0.1);
         assert!(!sliding, "other cards are not slid from the ones before");
@@ -311,21 +314,21 @@ mod tests {
     #[test]
     fn the_lines_drawn_ease_with_the_cards() {
         let mut slide = Slide::default();
-        slide.blend(GridShape::new(5, 0, 10), ROWS, 0.0, 1.0, 0.1);
-        let (start, _) = slide.blend(GridShape::new(2, 0, 10), ROWS, 0.5, 10.0, 0.1);
+        slide.blend(GridShape::new(5, 0, 10), LAYOUT, 0.0, 1.0, 0.1);
+        let (start, _) = slide.blend(GridShape::new(2, 0, 10), LAYOUT, 0.5, 10.0, 0.1);
         assert_eq!(start.lines(), 2.0, "the old two lines at first");
-        let (mid, _) = slide.blend(GridShape::new(2, 0, 10), ROWS, 0.5, 10.05, 0.1);
+        let (mid, _) = slide.blend(GridShape::new(2, 0, 10), LAYOUT, 0.5, 10.05, 0.1);
         assert!(mid.lines() > 2.0 && mid.lines() < 5.0);
-        assert_eq!(slide.blend(GridShape::new(2, 0, 10), ROWS, 0.5, 10.1, 0.1).0.lines(), 5.0);
+        assert_eq!(slide.blend(GridShape::new(2, 0, 10), LAYOUT, 0.5, 10.1, 0.1).0.lines(), 5.0);
     }
 
     #[test]
     fn the_cards_drawn_inside_a_stretch_of_lines_are_found_even_when_they_cross_it_mid_slide() {
         let mut slide = Slide::default();
-        slide.blend(GridShape::new(9, 3, 3000), ROWS, 0.0, 1.0, 0.1);
-        slide.blend(GridShape::new(2, 3, 3000), ROWS, 0.5, 10.0, 0.1);
+        slide.blend(GridShape::new(9, 3, 3000), LAYOUT, 0.0, 1.0, 0.1);
+        slide.blend(GridShape::new(2, 3, 3000), LAYOUT, 0.5, 10.0, 0.1);
         // Cards far down the folder travel hundreds of lines: some cross the window half way.
-        let (blend, sliding) = slide.blend(GridShape::new(2, 3, 3000), ROWS, 0.5, 10.05, 0.1);
+        let (blend, sliding) = slide.blend(GridShape::new(2, 3, 3000), LAYOUT, 0.5, 10.05, 0.1);
         assert!(sliding);
         for (from, to) in [(0.0, 6.5), (100.0, 106.5), (400.25, 405.0), (1000.0, 1003.0), (1350.0, 1400.0)] {
             let found = blend.visible(from, to);

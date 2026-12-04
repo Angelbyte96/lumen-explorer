@@ -81,10 +81,11 @@ pub struct View {
     /// Indices into `entries` that pass the hidden-files and text filters, in display order.
     pub rows: Vec<usize>,
     /// A number that changes whenever `rows` are laid out again: another
-    /// folder or listing, a refresh, a sort, the filter, the hidden files.
-    /// `rows_id` hands it out, so telling the same cards from other ones costs
-    /// one comparison and never hashes the rows of a huge folder.
-    rows_id: u64,
+    /// folder or listing, a refresh, a sort, the filter, the hidden files, a
+    /// count-sort's totals. `layout_generation` hands it out, so telling one
+    /// layout from another costs one comparison and never hashes the rows of a
+    /// huge folder.
+    layout_generation: u64,
     /// Index into `rows`; outlined only while `unselected`.
     pub selected: Option<usize>,
     /// A click on the empty space unselected everything: the cursor stays on
@@ -569,13 +570,15 @@ impl View {
         }
     }
 
-    /// Which rows are on screen and in what order, past how many they are: a
-    /// number that changes whenever they are laid out again (another listing,
-    /// a refresh, a sort, the filter). The Icons view compares it to tell the
-    /// same cards from other ones, so only the same cards ever slide from
-    /// where they were, however cheap it stays for a folder of any size.
-    pub fn rows_id(&self) -> u64 {
-        self.rows_id
+    /// Which layout the rows on screen came from: a number that changes
+    /// whenever they are laid out again -- another listing, a refresh, a sort,
+    /// the filter, the hidden files, a count-sort's totals -- even when the
+    /// cards and their order end up identical. The Icons view compares it and
+    /// cancels a slide in progress on any change, deliberately conservative so
+    /// that a slide never starts from other cards; one comparison, so it stays
+    /// cheap for a folder of any size.
+    pub fn layout_generation(&self) -> u64 {
+        self.layout_generation
     }
 
     /// Folders among the rows shown.
@@ -818,8 +821,9 @@ impl View {
             let top = visible_rows(&self.entries, &self.totals, self.show_hidden, &self.filter, self.sort);
             (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.show_hidden, self.sort);
         }
-        // Laid out afresh: the cards of the frames before are not these ones.
-        self.rows_id = self.rows_id.wrapping_add(1);
+        // Laid out afresh: no slide crosses this rebuild, even one that ends
+        // with the same cards in the same order.
+        self.layout_generation = self.layout_generation.wrapping_add(1);
         self.selected = keep
             .and_then(|path| self.row_of_path(path))
             .or((!self.rows.is_empty()).then_some(0));

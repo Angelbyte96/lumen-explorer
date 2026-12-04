@@ -74,7 +74,7 @@ pub fn show(
     // The cards slide when the row length changes with the size, over the time the icons take to grow;
     // the arrows go by the rows they head for.
     let (now, time) = (ui.input(|i| i.time), zoom_time(ui.ctx()));
-    let (blend, sliding) = slide.blend(shape, view.rows_id(), growth, now, time);
+    let (blend, sliding) = slide.blend(shape, view.layout_generation(), growth, now, time);
     if sliding {
         ui.ctx().request_repaint();
     }
@@ -1228,7 +1228,7 @@ pub(crate) mod tests {
         // Every card is where it belongs at once, and stays there on the next frames.
         let at_once = |drawn: &[Rect]| (0..drawn.len()).all(|i| near(drawn[i], place_in(drawn[0], i, new)));
         let sorted = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at));
-        assert_eq!(sorted.out.shape, GridShape::new(new, 0, 12), "the same cards, in the same rows");
+        assert_eq!(sorted.out.shape, GridShape::new(new, 0, 12), "the same shape (counts per row) after the sort");
         assert!(sorted.texts.iter().any(|(t, ..)| t.starts_with("f0011")), "the last name is on top now");
         assert!(!sorted.texts.iter().any(|(t, ..)| t.starts_with("f0000")), "and the first one is off screen");
         let drawn = cards(&ctx, &sorted);
