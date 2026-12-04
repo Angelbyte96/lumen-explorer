@@ -18,6 +18,8 @@ pub enum FolderMenuEvent {
     CloseTab,
     /// Hidden files (Ctrl+H).
     ToggleHidden,
+    /// File name extensions: Show File Extension of the Options window.
+    ToggleExtensions,
     /// The system's terminal in the folder.
     OpenConsole,
     /// The system's file manager on the folder.
@@ -32,6 +34,8 @@ pub struct FolderState {
     pub subfolders: Option<bool>,
     pub preview: bool,
     pub hidden: bool,
+    /// Show File Extension is on.
+    pub extensions: bool,
     /// More than one tab is open: Close Tab has one to close.
     pub can_close_tab: bool,
     /// A real folder is on screen (not This PC nor the Recycle Bin): a
@@ -59,7 +63,10 @@ fn groups(state: &FolderState) -> [Vec<Item>; 4] {
             item(tr!("Preview Panel"), "Space", Some(state.preview), Some(FolderMenuEvent::TogglePreview)),
         ],
         vec![item(tr!("New Tab"), "Ctrl+T", None, Some(FolderMenuEvent::NewTab)), item(tr!("Close Tab"), "Ctrl+W", None, close_tab)],
-        vec![item(tr!("Hidden Files"), "Ctrl+H", Some(state.hidden), Some(FolderMenuEvent::ToggleHidden))],
+        vec![
+            item(tr!("Hidden Files"), "Ctrl+H", Some(state.hidden), Some(FolderMenuEvent::ToggleHidden)),
+            item(tr!("File Extensions"), "", Some(state.extensions), Some(FolderMenuEvent::ToggleExtensions)),
+        ],
         vec![
             item(tr!("Open Console"), "", None, state.here.then_some(FolderMenuEvent::OpenConsole)),
             item(tr!("Open File Explorer"), "", None, state.here.then_some(FolderMenuEvent::OpenFileExplorer)),
@@ -180,8 +187,8 @@ pub fn show(ui: &mut egui::Ui, state: &FolderState) -> Option<FolderMenuEvent> {
 mod tests {
     use super::*;
 
-    const ALL_ON: FolderState = FolderState { subfolders: Some(true), preview: true, hidden: true, can_close_tab: true, here: true };
-    const ALL_OFF: FolderState = FolderState { subfolders: Some(false), preview: false, hidden: false, can_close_tab: true, here: true };
+    const ALL_ON: FolderState = FolderState { subfolders: Some(true), preview: true, hidden: true, extensions: true, can_close_tab: true, here: true };
+    const ALL_OFF: FolderState = FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: false, can_close_tab: true, here: true };
 
     /// One frame of the button at the right of a bar, with `events`; what it
     /// returned, the texts painted and the filled rects.
@@ -243,7 +250,7 @@ mod tests {
         bar(&ctx, state, pointer_click(at(&texts, row).center())).0
     }
 
-    const ROWS: [&str; 7] = ["Toggle Subfolders", "Preview Panel", "New Tab", "Close Tab", "Hidden Files", "Open Console", "Open File Explorer"];
+    const ROWS: [&str; 8] = ["Toggle Subfolders", "Preview Panel", "New Tab", "Close Tab", "Hidden Files", "File Extensions", "Open Console", "Open File Explorer"];
 
     #[test]
     fn the_menu_lists_its_rows_in_order_with_their_shortcuts_on_the_right() {
@@ -265,7 +272,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let (texts, filled) = open(&ctx, &ALL_ON);
-        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files"] {
+        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions"] {
             assert!(boxed(&texts, &filled, row), "{row} is on: its box is filled");
         }
         for row in ["New Tab", "Close Tab"] {
@@ -273,7 +280,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let (texts, filled) = open(&ctx, &ALL_OFF);
-        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files"] {
+        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions"] {
             assert!(!boxed(&texts, &filled, row), "{row} is off: its box is empty");
         }
     }
@@ -286,6 +293,7 @@ mod tests {
             ("New Tab", FolderMenuEvent::NewTab),
             ("Close Tab", FolderMenuEvent::CloseTab),
             ("Hidden Files", FolderMenuEvent::ToggleHidden),
+            ("File Extensions", FolderMenuEvent::ToggleExtensions),
             ("Open Console", FolderMenuEvent::OpenConsole),
             ("Open File Explorer", FolderMenuEvent::OpenFileExplorer),
         ] {

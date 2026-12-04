@@ -3284,6 +3284,7 @@ impl LumenApp {
             FolderMenuEvent::NewTab => self.handle_action(ctx, Action::NewTab),
             FolderMenuEvent::CloseTab => self.handle_action(ctx, Action::CloseTab),
             FolderMenuEvent::ToggleHidden => self.handle_action(ctx, Action::ToggleHidden),
+            FolderMenuEvent::ToggleExtensions => self.behavior.show_extensions = !self.behavior.show_extensions,
             FolderMenuEvent::OpenConsole | FolderMenuEvent::OpenFileExplorer => {
                 if !self.can_open_here() {
                     return;
@@ -3303,6 +3304,7 @@ impl LumenApp {
             subfolders: (!self.on_marker()).then(|| self.tab.view.is_flat()),
             preview: self.preview_open,
             hidden: self.tab.view.show_hidden,
+            extensions: self.behavior.show_extensions,
             can_close_tab: self.tabs.len() > 1,
             here: self.can_open_here(),
         }
@@ -4272,6 +4274,7 @@ impl eframe::App for LumenApp {
                 // The unfolded folders belong to the Tree view alone.
                 self.tab.view.fold_all();
             }
+            ui::file_list::set_extensions_shown(&ctx, self.behavior.show_extensions);
             let sizes = ui::file_list::Sizes { widths: self.columns, shown: self.shown_columns, order: self.column_order, tree, overscroll: self.behavior.overscroll };
             let growth = self.drawn_growth(&ctx, ctx.input(|i| i.time));
             let lined = match (self.tab.view_size.layout(), growth) {
@@ -4813,14 +4816,19 @@ mod tests {
         use ui::toolbar::{FolderMenuEvent, FolderState};
         let (ctx, mut app, dir) = app_in("app-folder-menu");
         std::fs::write(dir.join(".hidden"), "H").unwrap();
-        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: false, hidden: false, can_close_tab: false, here: true });
+        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: true, can_close_tab: false, here: true });
+        app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleExtensions));
+        assert!(!app.behavior.show_extensions && !app.folder_state().extensions, "File Extensions, as Show File Extension in Options");
+        assert!(app.settings(true).to_text().contains("show_file_extension = false"), "and saved like it");
+        app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleExtensions));
+        assert!(app.behavior.show_extensions, "the same row shows them again");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::TogglePreview));
         assert!(app.preview_open, "Preview Panel, as Space");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleHidden));
         assert!(app.tab.view.show_hidden, "Hidden Files, as Ctrl+H");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::NewTab));
         assert_eq!(app.tabs.len(), 2, "New Tab, as Ctrl+T");
-        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: true, hidden: true, can_close_tab: true, here: true });
+        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: true, hidden: true, extensions: true, can_close_tab: true, here: true });
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::CloseTab));
         assert_eq!(app.tabs.len(), 1, "Close Tab, as Ctrl+W");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleSubfolders));
@@ -11369,6 +11377,17 @@ mod tests {
         window_frame(&ctx, &mut app, vec![]);
         let english: Vec<String> = app.places.iter().map(|p| p.label.clone()).collect();
         assert_eq!(english, ["This PC", "Music", "Trash", "Recycle Bin"], "and back in English");
+    }
+
+    #[test]
+    fn the_show_file_extension_option_reaches_the_names_drawn() {
+        let (ctx, mut app, _dir) = app_in("app-show-extensions");
+        let shown = window_frame(&ctx, &mut app, vec![]);
+        assert!(shown.iter().any(|t| t == "a.txt"), "{shown:?}");
+        app.behavior.show_extensions = false;
+        let hidden = window_frame(&ctx, &mut app, vec![]);
+        assert!(hidden.iter().any(|t| t == "a") && !hidden.iter().any(|t| t == "a.txt"), "{hidden:?}");
+        assert!(hidden.iter().any(|t| t == "sub"), "the folder too: {hidden:?}");
     }
 
     fn window_frame(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) -> Vec<String> {

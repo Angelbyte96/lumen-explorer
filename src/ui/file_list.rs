@@ -480,13 +480,14 @@ pub fn fit_width(ctx: &egui::Context, view: &View, column: usize) -> f32 {
     let measure = body_measure(ctx);
     let header = header_width(ctx, COLUMNS[column].0);
     let icon = icon_side(ctx.fonts_mut(|f| f.row_height(&font))) + style.spacing.item_spacing.x;
+    let extensions = extensions_shown(ctx);
     let widest = view
         .rows
         .iter()
         .map(|&row| {
             let entry = view.entry(row);
             match column {
-                0 => icon + measure(entry.name.clone()),
+                0 => icon + measure(shown_name(entry, extensions).to_owned()),
                 1 => measure(entry.kind().to_string()),
                 2 => measure(entry.modified.map(format_time).unwrap_or_default()),
                 _ => {
@@ -846,11 +847,39 @@ pub fn cursor_row_rect(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|d| d.get_temp(cursor_row_id()))
 }
 
+fn extensions_shown_id() -> egui::Id {
+    egui::Id::new("lumen_extensions_shown")
+}
+
+/// "Show File Extension", set by the window each frame for the names the
+/// views draw; shown until set.
+pub fn set_extensions_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|d| d.insert_temp(extensions_shown_id(), shown));
+}
+
+fn extensions_shown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(extensions_shown_id())).unwrap_or(true)
+}
+
+/// The name a view draws: a file's without its extension (the last dot and
+/// what follows) when they are hidden. A folder, a dot file (".bashrc") and
+/// a name ending in a dot keep the whole name.
+pub fn shown_name(entry: &Entry, extensions: bool) -> &str {
+    if extensions || entry.is_dir {
+        return &entry.name;
+    }
+    match entry.name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => stem,
+        _ => &entry.name,
+    }
+}
+
 /// The entry's name, dimmed when hidden, cut with "…" when too long. The
 /// letters matching the `typed` words are in the link colour.
 pub fn name_label(ui: &mut egui::Ui, entry: &Entry, typed: &str) {
-    let ranges = word_ranges(&entry.name, typed).unwrap_or_default();
-    ranged_name_label(ui, entry, &ranges);
+    let name = shown_name(entry, extensions_shown(ui.ctx()));
+    let ranges = word_ranges(name, typed).unwrap_or_default();
+    ui.add(name_widget(ui, entry, name, &ranges));
 }
 
 /// Flattened (Ctrl+E), the folder an entry from a subfolder is in, dimmed
@@ -876,22 +905,24 @@ pub(crate) fn opens_folder(response: &egui::Response, label: Option<egui::Rect>)
 /// `name_label` without its own tooltip when cut: for a cell whose whole
 /// area already shows the name on hover, so it never shows twice.
 pub fn cell_name_label(ui: &mut egui::Ui, entry: &Entry, typed: &str) {
-    let ranges = word_ranges(&entry.name, typed).unwrap_or_default();
-    ui.add(name_widget(ui, entry, &ranges).show_tooltip_when_elided(false));
+    let name = shown_name(entry, extensions_shown(ui.ctx()));
+    let ranges = word_ranges(name, typed).unwrap_or_default();
+    ui.add(name_widget(ui, entry, name, &ranges).show_tooltip_when_elided(false));
 }
 
-fn name_widget(ui: &egui::Ui, entry: &Entry, ranges: &[std::ops::Range<usize>]) -> egui::Label {
+fn name_widget(ui: &egui::Ui, entry: &Entry, name: &str, ranges: &[std::ops::Range<usize>]) -> egui::Label {
     let visuals = ui.visuals();
     let normal = if entry.hidden { visuals.weak_text_color() } else { visuals.text_color() };
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let job = marked_name(&entry.name, ranges, normal, visuals.hyperlink_color, font);
+    let job = marked_name(name, ranges, normal, visuals.hyperlink_color, font);
     egui::Label::new(job).selectable(false).truncate()
 }
 
 /// [`name_label`] with the letters to mark given, for names found by the
-/// quick jump, whose letters need not be whole words.
+/// quick jump, whose letters need not be whole words. The whole name, as
+/// typed in a path.
 pub fn ranged_name_label(ui: &mut egui::Ui, entry: &Entry, ranges: &[std::ops::Range<usize>]) {
-    ui.add(name_widget(ui, entry, ranges));
+    ui.add(name_widget(ui, entry, &entry.name, ranges));
 }
 
 /// Header labels and the column each one sorts, in display order.
@@ -1535,6 +1566,43 @@ pub(crate) mod tests {
 
         lift(&ctx, &view, on_name(3), below);
         assert_eq!(carried(&ctx), Some(paths(&["d.txt"])), "not in the selection: alone");
+    }
+
+    #[test]
+    fn a_hidden_extension_is_the_last_dot_and_after_of_a_file_name() {
+        let file = |name: &str| entry(name);
+        assert_eq!(shown_name(&file("photo.jpg"), false), "photo");
+        assert_eq!(shown_name(&file("archive.tar.gz"), false), "archive.tar", "only the last one");
+        assert_eq!(shown_name(&file(".bashrc"), false), ".bashrc", "a dot file is all name");
+        assert_eq!(shown_name(&file("README"), false), "README");
+        assert_eq!(shown_name(&file("odd."), false), "odd.", "nothing after the dot: nothing to hide");
+        assert_eq!(shown_name(&folder_entry("my.dir"), false), "my.dir", "a folder keeps its whole name");
+        assert_eq!(shown_name(&file("photo.jpg"), true), "photo.jpg", "shown: the whole name");
+    }
+
+    #[test]
+    fn the_rows_draw_names_without_extensions_while_they_are_hidden() {
+        let ctx = egui::Context::default();
+        let mut view = listed(&["photo.jpg", ".bashrc"]);
+        view.entries.push(folder_entry("my.dir"));
+        view.rows.push(2);
+        let draw = |ctx: &egui::Context| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    show(ui, &view, &[], Sizes::default(), None, None, &FileIcons::default());
+                });
+            });
+            output.textures_delta.clear();
+            texts_of(&output.shapes)
+        };
+        let shown = draw(&ctx);
+        assert!(shown.iter().any(|t| t == "photo.jpg"), "shown by default: {shown:?}");
+        set_extensions_shown(&ctx, false);
+        let hidden = draw(&ctx);
+        assert!(hidden.iter().any(|t| t == "photo") && !hidden.iter().any(|t| t == "photo.jpg"), "{hidden:?}");
+        assert!(hidden.iter().any(|t| t == ".bashrc") && hidden.iter().any(|t| t == "my.dir"), "{hidden:?}");
+        set_extensions_shown(&ctx, true);
+        assert!(draw(&ctx).iter().any(|t| t == "photo.jpg"), "and back");
     }
 
     fn texts_of(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
