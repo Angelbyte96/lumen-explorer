@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::i18n::tr;
 
-use super::entry::{Entry, is_hidden_name};
+use super::entry::{Entry, is_hidden, own_attributes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListError {
@@ -91,10 +91,13 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Found>> {
         // link to a folder behaves like a folder, or the link itself when broken.
         let own = item.metadata().ok();
         let link = own.as_ref().is_some_and(|m| m.file_type().is_symlink());
+        // A link's own attributes count, not the ones of what it points to.
+        let attributes = own_attributes(own.as_ref());
         let meta = if link { std::fs::metadata(&path).ok().or(own) } else { own };
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         let entry = Entry {
-            hidden: is_hidden_name(&name),
+            hidden: is_hidden(&name, attributes),
+            system: attributes.1,
             size: meta.as_ref().filter(|_| !is_dir).map(|m| m.len()),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
             name,
@@ -292,6 +295,40 @@ mod tests {
         assert!(dir.is_dir);
         assert_eq!(dir.size, None);
         assert!(entries.iter().find(|e| e.name == ".hidden.txt").unwrap().hidden);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn no_entry_is_hidden_or_protected_by_attributes_off_windows() {
+        let entries = read_entries(&sample_dir("no-attributes")).unwrap();
+        assert!(entries.iter().all(|e| !e.system), "only Windows records these attributes");
+        assert!(!entries.iter().find(|e| e.name == "zeta.txt").unwrap().hidden);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_hidden_and_system_attributes_are_read_on_windows() {
+        let dir = crate::fs::ops::tests::fresh_fixture("lister-attributes");
+        for name in ["plain.txt", "hidden.txt", "system.txt", "protected.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let attrib = |flags: &[&str], name: &str| {
+            let status = std::process::Command::new("attrib").args(flags).arg(dir.join(name)).status().unwrap();
+            assert!(status.success(), "attrib {flags:?} {name}");
+        };
+        attrib(&["+h"], "hidden.txt");
+        attrib(&["+s"], "system.txt");
+        attrib(&["+h", "+s"], "protected.txt");
+        let entries = read_entries(&dir).unwrap();
+        let flags = |name: &str| entries.iter().find(|e| e.name == name).map(|e| (e.hidden, e.system)).unwrap();
+        assert_eq!(flags("plain.txt"), (false, false));
+        assert_eq!(flags("hidden.txt"), (true, false), "the hidden attribute hides it");
+        assert_eq!(flags("system.txt"), (false, true), "the system attribute alone is shown");
+        assert_eq!(flags("protected.txt"), (true, true), "protected");
+        attrib(&["-h", "-s"], "protected.txt");
+        attrib(&["-h"], "hidden.txt");
+        attrib(&["-s"], "system.txt");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A link named `link` in `dir` to `target`; false when the system does not let

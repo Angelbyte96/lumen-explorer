@@ -42,7 +42,7 @@ impl Subject {
     /// Recycled entries, by the names they had and where they were.
     pub fn recycled(items: &[Recycled]) -> Self {
         if let [item] = items {
-            let shown = Entry { name: item.name.clone(), path: item.original.clone(), is_dir: item.is_dir, size: None, modified: None, hidden: false };
+            let shown = Entry { name: item.name.clone(), path: item.original.clone(), is_dir: item.is_dir, size: None, modified: None, hidden: false, system: false };
             let mut facts = vec![(tr!("Original Location"), item.location.clone())];
             if let Some(deleted) = item.deleted {
                 facts.push((tr!("Date Deleted"), format_time(deleted)));
@@ -209,6 +209,7 @@ mod tests {
             size: (!is_dir).then_some(meta.len()),
             modified: meta.modified().ok(),
             hidden: false,
+            system: false,
         }
     }
 
@@ -253,6 +254,7 @@ mod tests {
             size,
             modified: Some(SystemTime::now()),
             hidden: false,
+            system: false,
         };
         let (a, b, sub, c) = (at("a.txt", false, Some(1024)), at("b.txt", false, Some(1024)), at("sub", true, None), at("c.txt", false, Some(0)));
         let files = Subject::of(&[&a, &b]);

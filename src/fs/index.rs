@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
-use super::entry::is_hidden_name;
+use super::entry::{Attributes, entry_attributes, is_hidden, own_attributes};
 
 /// Folders never crawled: nothing in them is found, nor the folder itself.
 pub const SKIPPED_NAMES: [&str; 4] = ["node_modules", ".git", "target", ".cache"];
@@ -50,6 +50,9 @@ const LINUX_ROOT: [&str; 3] = ["proc", "etc", "usr"];
 const ROOT: u32 = u32::MAX;
 const DIR: u8 = 1;
 const HIDDEN: u8 = 2;
+/// The Windows system attribute, the entry's own: with [`HIDDEN`] it makes a
+/// protected entry.
+const SYSTEM: u8 = 4;
 
 #[derive(Debug, Clone, Copy)]
 struct Node {
@@ -86,6 +89,10 @@ impl Index {
         self.nodes[id as usize].flags & HIDDEN != 0
     }
 
+    pub fn is_system(&self, id: u32) -> bool {
+        self.nodes[id as usize].flags & SYSTEM != 0
+    }
+
     pub fn parent(&self, id: u32) -> Option<u32> {
         Some(self.nodes[id as usize].parent).filter(|&p| p != ROOT)
     }
@@ -105,10 +112,22 @@ impl Index {
     }
 
     /// Adds an entry below `parent` (a root without one, named by its whole
-    /// path). Inside a hidden folder an entry counts as hidden too.
-    pub fn add(&mut self, parent: Option<u32>, name: &str, is_dir: bool) -> u32 {
-        let hidden = parent.is_some_and(|p| self.is_hidden(p) || is_hidden_name(name));
-        let flags = if is_dir { DIR } else { 0 } | if hidden { HIDDEN } else { 0 };
+    /// path), with its own attributes. Inside a hidden folder an entry counts
+    /// as hidden too, and inside a protected (hidden and system) one it counts
+    /// as protected with it.
+    pub fn add(&mut self, parent: Option<u32>, name: &str, is_dir: bool, attributes: Attributes) -> u32 {
+        let inside = parent.filter(|&p| self.is_hidden(p));
+        let hidden = parent.is_some_and(|p| self.is_hidden(p) || is_hidden(name, attributes));
+        let mut flags = if is_dir { DIR } else { 0 };
+        if hidden {
+            flags |= HIDDEN;
+        }
+        // The system attribute of a protected folder covers what it holds, so
+        // a search never surfaces e.g. "System Volume Information\..." alone.
+        let protected = inside.is_some_and(|p| self.is_system(p));
+        if attributes.1 || protected {
+            flags |= SYSTEM;
+        }
         let depth = parent.map_or(0, |p| self.nodes[p as usize].depth.saturating_add(1));
         let id = self.nodes.len() as u32;
         self.nodes.push(Node { start: self.names.len() as u32, len: name.len() as u32, parent: parent.unwrap_or(ROOT), depth, flags });
@@ -191,17 +210,24 @@ fn device(_meta: &std::fs::Metadata) -> Option<u64> {
     None
 }
 
-/// A folder's entries, read before taking the index's lock: name, whether a
-/// folder and,
-/// for a folder to crawl next, its path and device.
-type Found = Vec<(String, bool, Option<(PathBuf, Option<u64>)>)>;
+/// A folder's entry, read before taking the index's lock: its name, whether a
+/// folder, its own attributes and, for a folder to crawl next, its path and
+/// device.
+struct Found {
+    name: String,
+    is_dir: bool,
+    attributes: Attributes,
+    next: Option<(PathBuf, Option<u64>)>,
+}
 
-fn read_folder(path: &Path, parent_dev: Option<u64>, rules: &Rules) -> Found {
+fn read_folder(path: &Path, parent_dev: Option<u64>, rules: &Rules) -> Vec<Found> {
     let Ok(items) = std::fs::read_dir(path) else { return Vec::new() };
     let mut found = Vec::new();
     for item in items.flatten() {
         let Ok(kind) = item.file_type() else { continue };
         let name = item.file_name().to_string_lossy().into_owned();
+        // Off Windows none are read, so a crawl costs what it always did.
+        let attributes = entry_attributes(&item);
         let mut is_dir = false;
         let mut next = None;
         let child = item.path();
@@ -223,11 +249,11 @@ fn read_folder(path: &Path, parent_dev: Option<u64>, rules: &Rules) -> Found {
                 None => std::fs::metadata(&child).is_ok_and(|m| m.is_dir()),
             };
         }
-        found.push((name, is_dir, next));
+        found.push(Found { name, is_dir, attributes, next });
     }
-    let is_linux_root = LINUX_ROOT.iter().all(|top| found.iter().any(|(name, is_dir, _)| *is_dir && name == top));
+    let is_linux_root = LINUX_ROOT.iter().all(|top| found.iter().any(|f| f.is_dir && f.name == *top));
     if rules.share && is_linux_root {
-        found.retain(|(name, ..)| name == "home");
+        found.retain(|f| f.name == "home");
     }
     found
 }
@@ -260,7 +286,7 @@ pub fn crawl(roots: &[PathBuf], rules: &Rules, index: &RwLock<Index>, cancel: &A
         if !meta.is_dir() {
             continue;
         }
-        let id = index.write().expect("index lock").add(None, &root.to_string_lossy(), true);
+        let id = index.write().expect("index lock").add(None, &root.to_string_lossy(), true, own_attributes(Some(&meta)));
         queue.push_back((id, root.clone(), device(&meta)));
     }
     while let Some((parent, path, dev)) = queue.pop_front() {
@@ -269,12 +295,12 @@ pub fn crawl(roots: &[PathBuf], rules: &Rules, index: &RwLock<Index>, cancel: &A
         }
         let found = read_folder(&path, dev, rules);
         let mut index = index.write().expect("index lock");
-        for (name, is_dir, next) in found {
-            let id = index.add(Some(parent), &name, is_dir);
+        for found in found {
+            let id = index.add(Some(parent), &found.name, found.is_dir, found.attributes);
             if rules.share && index.depth(id) >= SHARE_DEPTH {
                 continue;
             }
-            if let Some((path, dev)) = next {
+            if let Some((path, dev)) = found.next {
                 queue.push_back((id, path, dev));
             }
         }
@@ -488,6 +514,24 @@ mod tests {
         assert!(index.is_hidden(find(".hidden")));
         assert!(!index.is_hidden(find("readme.md")));
         assert!(!index.is_dir(find("readme.md")));
+    }
+
+    #[test]
+    fn attributes_become_the_hidden_and_system_flags_and_a_hidden_folder_hides_what_it_holds() {
+        let mut index = Index::default();
+        let root = index.add(None, "/r", true, (false, false));
+        let plain = index.add(Some(root), "a.txt", false, (false, false));
+        let hidden = index.add(Some(root), "desktop.ini", false, (true, false));
+        let protected = index.add(Some(root), "pagefile.sys", false, (true, true));
+        let system = index.add(Some(root), "ntuser.dat", false, (false, true));
+        let folder = index.add(Some(root), "folder", true, (true, false));
+        let inside = index.add(Some(folder), "inside.txt", false, (false, false));
+        assert!(!index.is_hidden(plain) && !index.is_system(plain));
+        assert!(index.is_hidden(hidden) && !index.is_system(hidden), "the hidden attribute hides");
+        assert!(index.is_hidden(protected) && index.is_system(protected), "protected: hidden and system");
+        assert!(!index.is_hidden(system) && index.is_system(system), "the system attribute alone is not hidden");
+        assert!(index.is_hidden(folder) && index.is_hidden(inside), "a hidden folder hides what it holds");
+        assert!(!index.is_system(inside), "the system attribute is the entry's own");
     }
 
     #[test]

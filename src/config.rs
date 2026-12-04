@@ -111,6 +111,7 @@ impl Config {
                 "new_tab_show" => config.behavior.new_tab = NewTab::from_key(value).unwrap_or(config.behavior.new_tab),
                 "language" => config.behavior.language = Language::from_key(value).unwrap_or(config.behavior.language),
                 "show_file_extension" => config.behavior.show_extensions = parse_bool(value).unwrap_or(config.behavior.show_extensions),
+                "show_system_files" => config.behavior.show_system = parse_bool(value).unwrap_or(config.behavior.show_system),
                 _ => {}
             }
         }
@@ -182,6 +183,9 @@ impl Config {
         }
         if behavior.show_extensions != default.show_extensions {
             text += &format!("show_file_extension = {}\n", behavior.show_extensions);
+        }
+        if behavior.show_system != default.show_system {
+            text += &format!("show_system_files = {}\n", behavior.show_system);
         }
         for path in self.bookmarks.iter().filter_map(|p| one_line(p)) {
             text += &format!("bookmark = {path}\n");
@@ -287,6 +291,9 @@ impl Config {
         }
         if was.show_extensions != now.show_extensions {
             kept.show_extensions = now.show_extensions;
+        }
+        if was.show_system != now.show_system {
+            kept.show_system = now.show_system;
         }
         if was.language != now.language {
             kept.language = now.language;
@@ -570,21 +577,22 @@ mod tests {
             new_tab: NewTab::Root,
             language: Language::Spanish,
             show_extensions: false,
+            show_system: true,
         };
-        let lines = "overscroll = true\nreverse_scroll = true\ncharacter_key_action = select_typed_item\nload_on_startup = folder /srv/my files\nnew_tab_show = root\nlanguage = spanish\nshow_file_extension = false\n";
+        let lines = "overscroll = true\nreverse_scroll = true\ncharacter_key_action = select_typed_item\nload_on_startup = folder /srv/my files\nnew_tab_show = root\nlanguage = spanish\nshow_file_extension = false\nshow_system_files = true\n";
         assert_eq!(Config::parse(lines).behavior, behavior);
         let written = Config { behavior: behavior.clone(), ..Config::default() }.to_text();
         assert!(written.contains(lines), "{written}");
         assert_eq!(Config::parse(&written).behavior, behavior);
         let defaults = Config::default().to_text();
-        for key in ["overscroll", "reverse_scroll", "character_key_action", "load_on_startup", "new_tab_show", "language", "show_file_extension"] {
+        for key in ["overscroll", "reverse_scroll", "character_key_action", "load_on_startup", "new_tab_show", "language", "show_file_extension", "show_system_files"] {
             assert!(!defaults.contains(key), "the defaults: no {key} line");
         }
         let others = Behavior { char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, ..Behavior::default() };
         let written = Config { behavior: others.clone(), ..Config::default() }.to_text();
         assert!(written.contains("character_key_action = trigger_hotkey\nload_on_startup = home\nnew_tab_show = home\n"), "{written}");
         assert_eq!(Config::parse(&written).behavior, others);
-        let broken = Config::parse("overscroll = maybe\nreverse_scroll =\ncharacter_key_action = Type In Filter\nload_on_startup = folder\nnew_tab_show = there\nshow_file_extension = no\n");
+        let broken = Config::parse("overscroll = maybe\nreverse_scroll =\ncharacter_key_action = Type In Filter\nload_on_startup = folder\nnew_tab_show = there\nshow_file_extension = no\nshow_system_files = maybe\n");
         assert_eq!(broken.behavior, Behavior::default(), "unknown words keep the defaults");
         assert_eq!(Config::parse("load_on_startup = sometimes\n").behavior.startup, Startup::LastSession);
     }
@@ -595,9 +603,12 @@ mod tests {
         let here = Config { behavior: Behavior { reverse_scroll: true, new_tab: NewTab::Home, language: Language::English, ..Behavior::default() }, ..before.clone() };
         let disk = Config { behavior: Behavior { overscroll: true, startup: Startup::Home, char_key: CharKey::TriggerHotkey, show_extensions: false, ..Behavior::default() }, ..before.clone() };
         let merged = Config::merge(&disk, &before, &here).behavior;
-        assert_eq!(merged, Behavior { overscroll: true, reverse_scroll: true, char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, language: Language::English, show_extensions: false });
+        assert_eq!(merged, Behavior { overscroll: true, reverse_scroll: true, char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, language: Language::English, show_extensions: false, show_system: false });
         let hidden_here = Config { behavior: Behavior { show_extensions: false, ..Behavior::default() }, ..before.clone() };
         assert!(!Config::merge(&before, &before, &hidden_here).behavior.show_extensions, "hidden here: kept");
+        let system_here = Config { behavior: Behavior { show_system: true, ..Behavior::default() }, ..before.clone() };
+        assert!(Config::merge(&before, &before, &system_here).behavior.show_system, "the system files shown here: kept");
+        assert!(Config::merge(&disk, &before, &before).behavior.show_system == disk.behavior.show_system, "and left alone here");
         assert_eq!(Config::merge(&disk, &before, &before).behavior, disk.behavior, "nothing changed here: the other window's stays");
     }
 

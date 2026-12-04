@@ -283,7 +283,7 @@ pub(crate) mod tests {
     }
 
     fn entry(name: &str, is_dir: bool) -> Entry {
-        Entry { name: name.into(), path: PathBuf::from("/x").join(name), is_dir, size: (!is_dir).then_some(2048), modified: None, hidden: false }
+        Entry { name: name.into(), path: PathBuf::from("/x").join(name), is_dir, size: (!is_dir).then_some(2048), modified: None, hidden: false, system: false }
     }
 
     fn listed(dirs: &[&str], files: &[&str]) -> View {
@@ -773,7 +773,7 @@ pub(crate) mod tests {
         let dir = fresh_fixture("dnd-grid-in-place");
         std::fs::write(dir.join("a.txt"), "a").unwrap();
         let mut view = View::default();
-        view.entries = vec![Entry { name: "a.txt".into(), path: dir.join("a.txt"), is_dir: false, size: Some(1), modified: None, hidden: false }];
+        view.entries = vec![Entry { name: "a.txt".into(), path: dir.join("a.txt"), is_dir: false, size: Some(1), modified: None, hidden: false, system: false }];
         view.rows = vec![0];
         view.current = dir.clone();
         let ctx = egui::Context::default();

@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::SystemTime;
 
-use super::entry::is_hidden_name;
+use super::entry::{Attributes, entry_attributes, is_hidden_name};
 use super::preview::{self, IMAGE_LIMIT, Picture};
 use super::{heif, svg, video};
 
@@ -59,6 +59,14 @@ pub fn thumbnail(path: &Path) -> Option<Picture> {
     preview::decode_fit(path, THUMB_SIDE).ok()
 }
 
+/// Whether a peek leaves an entry out, as the listing leaves out a hidden one:
+/// a dot name, or the Windows hidden attribute, which a protected entry
+/// (hidden and system) carries too.
+pub fn peek_skips(name: &str, attributes: Attributes) -> bool {
+    let (hidden, _system) = attributes;
+    is_hidden_name(name) || hidden
+}
+
 /// What `folder` holds: its first file by name (ignoring case) and when it
 /// was modified, else whether it holds folders. Hidden entries are left out.
 pub fn peek(folder: &Path) -> Peek {
@@ -67,7 +75,8 @@ pub fn peek(folder: &Path) -> Peek {
     let mut folders = false;
     for item in items.flatten() {
         let name = item.file_name().to_string_lossy().into_owned();
-        if is_hidden_name(&name) {
+        // Off Windows none are read, so a peek costs what it always did.
+        if peek_skips(&name, entry_attributes(&item)) {
             continue;
         }
         let path = item.path();
@@ -335,6 +344,15 @@ mod tests {
 
     fn job(name: &str) -> Job {
         Job::Peek(PathBuf::from(name), None)
+    }
+
+    #[test]
+    fn a_peek_leaves_out_a_dot_name_and_what_windows_hides_or_protects() {
+        assert!(peek_skips(".env", (false, false)), "a dot name, on every platform");
+        assert!(peek_skips("desktop.ini", (true, false)), "the hidden attribute");
+        assert!(peek_skips("pagefile.sys", (true, true)), "protected: hidden and system");
+        assert!(!peek_skips("notes.txt", (false, false)));
+        assert!(!peek_skips("ntuser.dat", (false, true)), "the system attribute alone is shown as usual");
     }
 
     #[test]

@@ -673,7 +673,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn entry(name: &str, is_dir: bool) -> Entry {
-        Entry { name: name.into(), path: format!("/x/{name}").into(), is_dir, size: None, modified: None, hidden: false }
+        Entry { name: name.into(), path: format!("/x/{name}").into(), is_dir, size: None, modified: None, hidden: false, system: false }
     }
 
     /// `expected` without the items Lumen adds only off Windows (and the separator before Properties).

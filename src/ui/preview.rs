@@ -12,6 +12,7 @@ use crate::app::{Sort, visible_rows};
 use crate::format::{format_size, format_time};
 use crate::fs::Entry;
 use crate::fs::count::Totals;
+use crate::fs::entry::Filters;
 use crate::i18n::tr;
 use crate::ui::file_list::{COLUMNS, column_label, count_cells, count_cols, name_label};
 use crate::ui::icons;
@@ -53,7 +54,7 @@ pub fn show(
     entry: &Entry,
     totals: Option<&Totals>,
     pane: &mut PreviewPane,
-    show_hidden: bool,
+    filters: Filters,
     sort: Sort,
 ) {
     ui.add_space(6.0);
@@ -71,7 +72,7 @@ pub fn show(
                 ui.label(tr!("Loading…"));
             });
         }
-        Some(Content::Folder(Ok(entries))) => folder(ui, entries, show_hidden, sort),
+        Some(Content::Folder(Ok(entries))) => folder(ui, entries, filters, sort),
         Some(Content::Folder(Err(err))) => {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
@@ -136,10 +137,10 @@ pub fn plural(n: u64, noun: &str) -> String {
 }
 
 /// The folder's entries as a read-only table, sorted and filtered for hidden
-/// files like the main list. Only visible rows are laid out, so a huge folder
-/// previews as fast as a small one.
-fn folder(ui: &mut egui::Ui, entries: &[Entry], show_hidden: bool, sort: Sort) {
-    let rows = visible_rows(entries, &HashMap::new(), show_hidden, "", sort);
+/// and system files like the main list. Only visible rows are laid out, so a
+/// huge folder previews as fast as a small one.
+fn folder(ui: &mut egui::Ui, entries: &[Entry], filters: Filters, sort: Sort) {
+    let rows = visible_rows(entries, &HashMap::new(), filters, "", sort);
     if rows.is_empty() {
         ui.weak(tr!("Empty folder"));
         return;
@@ -196,6 +197,7 @@ mod tests {
             size,
             modified: None,
             hidden: false,
+            system: false,
         }
     }
 
@@ -211,6 +213,39 @@ mod tests {
             rgba: vec![0; 8],
         });
         assert_eq!(details(&file("a.png", Some(10)), None, Some(&picture)), "10 B · PNG file · 4000 × 2000 px");
+    }
+
+    #[test]
+    fn the_folder_table_lists_a_protected_entry_only_with_the_system_files_shown() {
+        let entries = vec![
+            file("notes.txt", Some(1)),
+            Entry { hidden: true, ..file("desktop.ini", Some(2)) },
+            Entry { hidden: true, system: true, ..file("pagefile.sys", Some(3)) },
+            Entry { system: true, ..file("ntuser.dat", Some(4)) },
+        ];
+        let folder = Entry { is_dir: true, ..file("folder", None) };
+        let ctx = egui::Context::default();
+        let mut pane = PreviewPane { content: Some(Content::Folder(Ok(entries))), ..PreviewPane::new(&folder) };
+        let mut drawn = |filters: Filters| -> Vec<String> {
+            let (_, shapes) = crate::ui::testing::run(&ctx, vec![], |ui| show(ui, &folder, None, &mut pane, filters, Sort::default()));
+            let mut texts = Vec::new();
+            fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
+                match shape {
+                    egui::epaint::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+                    egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+                    _ => {}
+                }
+            }
+            shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+            texts
+        };
+        let off = drawn(Filters::default());
+        assert!(off.iter().any(|t| t == "notes.txt") && off.iter().any(|t| t == "ntuser.dat"), "the system attribute alone is listed: {off:?}");
+        assert!(!off.iter().any(|t| t == "desktop.ini" || t == "pagefile.sys"), "the hidden ones wait: {off:?}");
+        let hidden = drawn(Filters::HIDDEN);
+        assert!(hidden.iter().any(|t| t == "desktop.ini") && !hidden.iter().any(|t| t == "pagefile.sys"), "Ctrl+H lists the hidden ones alone: {hidden:?}");
+        let all = drawn(Filters::ALL);
+        assert!(all.iter().any(|t| t == "pagefile.sys"), "and Show System Files the protected one: {all:?}");
     }
 
     #[test]

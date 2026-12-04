@@ -14,6 +14,7 @@ use crate::fs::count::{Count, Totals};
 use crate::fs::index::Crawler;
 use crate::fs::watch::{News, Watcher};
 use crate::fs::{self, Entry, Lister, Listing, Readers};
+use crate::fs::entry::Filters;
 use crate::input::{self, Action, Confirm};
 use crate::menu::Command;
 #[cfg(not(windows))]
@@ -92,6 +93,10 @@ pub struct View {
     /// `selected`, outlined, but nothing is selected until a click or a key.
     unselected: bool,
     pub show_hidden: bool,
+    /// "Show System Files": the protected (hidden and system) entries are
+    /// listed with the hidden ones. Kept like `show_hidden`, and set from the
+    /// own option of the window.
+    pub show_system: bool,
     /// Kept across folders, like the hidden-files toggle.
     pub sort: Sort,
     pub last_elapsed: Option<Duration>,
@@ -587,9 +592,28 @@ impl View {
     }
 
     /// Hidden entries that could be shown: flattened, the ones inside too.
+    /// A protected one is left out while Show System Files is off: Ctrl+H
+    /// never shows it.
     pub fn hidden_count(&self) -> usize {
         let listed = if self.is_flat() { &self.kids } else { &self.entries };
-        listed.iter().filter(|e| e.hidden).count()
+        let would_show = Filters { hidden: true, system: self.show_system };
+        listed.iter().filter(|e| e.hidden && would_show.allows(e.hidden, e.system)).count()
+    }
+
+    /// The hidden-files and Show System Files filters as they are now.
+    pub fn filters(&self) -> Filters {
+        Filters { hidden: self.show_hidden, system: self.show_system }
+    }
+
+    /// Shows the protected entries from now on (or leaves them out again),
+    /// keeping the cursor on its entry.
+    pub fn set_show_system(&mut self, show: bool, keep: Option<&Path>) {
+        if self.show_system == show {
+            return;
+        }
+        self.show_system = show;
+        self.rebuild_rows(keep);
+        self.scroll = Some(Scroll::Instant);
     }
 
     /// The entry a `rows` index stands for: one of the folder's own, or one
@@ -812,14 +836,14 @@ impl View {
             // Flattened, `kids` holds every entry listed and `rows` index it.
             self.kids = flat_entries(&self.entries, &self.flat_found, &self.current);
             let offset = self.entries.len();
-            self.rows = visible_rows(&self.kids, &self.totals, self.show_hidden, &self.filter, self.sort)
+            self.rows = visible_rows(&self.kids, &self.totals, self.filters(), &self.filter, self.sort)
                 .into_iter()
                 .map(|i| offset + i)
                 .collect();
             self.depths.clear();
         } else {
-            let top = visible_rows(&self.entries, &self.totals, self.show_hidden, &self.filter, self.sort);
-            (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.show_hidden, self.sort);
+            let top = visible_rows(&self.entries, &self.totals, self.filters(), &self.filter, self.sort);
+            (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.filters(), self.sort);
         }
         // Laid out afresh: no slide crosses this rebuild, even one that ends
         // with the same cards in the same order.
@@ -853,7 +877,7 @@ fn tree_rows(
     top: Vec<usize>,
     tree: &Tree,
     totals: &HashMap<PathBuf, Totals>,
-    show_hidden: bool,
+    filters: Filters,
     sort: Sort,
 ) -> (Vec<usize>, Vec<Entry>, Vec<usize>) {
     if tree.is_empty() {
@@ -867,7 +891,7 @@ fn tree_rows(
         depths.push(depth);
         let entry = if index < entries.len() { &entries[index] } else { &kids[index - entries.len()] };
         let Some(inside) = tree.read(&entry.path).filter(|_| entry.is_dir) else { continue };
-        let order = visible_rows(inside, totals, show_hidden, "", sort);
+        let order = visible_rows(inside, totals, filters, "", sort);
         let first = entries.len() + kids.len();
         kids.extend(order.iter().map(|&j| inside[j].clone()));
         pending.extend((0..order.len()).rev().map(|k| (first + k, depth + 1)));
@@ -903,19 +927,43 @@ fn next_flat(roots: &[PathBuf], current: &Path, picked: &[PathBuf]) -> Vec<PathB
 /// The entries of a flattened view: the folder's own (as listed, fresher
 /// than the walk's) and what the walk found inside its subfolders, in the
 /// lister's order (folders first, by name) so `visible_rows` can rely on it.
-/// What a hidden folder holds is hidden with it, so Ctrl+H hides it too.
+/// What a hidden folder holds is hidden with it, so Ctrl+H hides it too, and
+/// what a protected (hidden and system) folder holds is protected with it,
+/// so the search's Show System Files rule covers the whole subtree.
 fn flat_entries(entries: &[Entry], found: &[Entry], current: &Path) -> Vec<Entry> {
+    // The hidden folders the walk found, and whether each is protected too:
+    // looked up by path, so a walk of many thousand entries stays linear.
+    let hidden_folders: HashMap<&Path, bool> = found.iter().filter(|e| e.is_dir && e.hidden).map(|e| (e.path.as_path(), e.system)).collect();
     let mut all: Vec<Entry> = entries.to_vec();
     all.extend(found.iter().filter(|e| e.path.parent() != Some(current)).map(|e| {
         let mut e = e.clone();
-        let in_hidden = e.path.parent().and_then(|p| p.strip_prefix(current).ok()).is_some_and(|rel| {
-            rel.components().any(|c| crate::fs::entry::is_hidden_name(&c.as_os_str().to_string_lossy()))
-        });
-        e.hidden |= in_hidden;
+        let (hidden, system) = inherited_attributes(&e.path, current, &hidden_folders);
+        e.hidden |= hidden;
+        e.system |= system;
         e
     }));
     all.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.path.to_string_lossy().to_lowercase()));
     all
+}
+
+/// Whether an entry below `current` is inside a hidden folder or a protected
+/// one: the attributes of each folder between `current` and it, as the walk
+/// found them. A dot-named folder counts as hidden too, like the lister's own
+/// rule, so the walk need not have listed it.
+fn inherited_attributes(path: &Path, current: &Path, hidden_folders: &HashMap<&Path, bool>) -> (bool, bool) {
+    let Some(rel) = path.parent().and_then(|parent| parent.strip_prefix(current).ok()) else { return (false, false) };
+    let (mut hidden, mut system) = (false, false);
+    let mut at = current.to_path_buf();
+    for part in rel.components() {
+        at.push(part);
+        hidden |= crate::fs::entry::is_hidden_name(&part.as_os_str().to_string_lossy());
+        if let Some(&protected) = hidden_folders.get(at.as_path()) {
+            hidden = true;
+            // The system attribute alone is no reason to hide what it holds.
+            system |= protected;
+        }
+    }
+    (hidden, system)
 }
 
 /// The folder every one of `paths` is in, when they all share one.
@@ -925,19 +973,20 @@ fn shared_parent(paths: &[PathBuf]) -> Option<&Path> {
     paths.iter().all(|path| path.parent() == Some(parent)).then_some(parent)
 }
 
-/// Indices into `entries` that pass the hidden-files and text filters, in
-/// display order. Shared by the list and the folder preview.
+/// Indices into `entries` that pass the hidden-files, the system-files and
+/// the text filters, in display order. Shared by the list and the folder
+/// preview.
 pub fn visible_rows(
     entries: &[Entry],
     totals: &HashMap<PathBuf, Totals>,
-    show_hidden: bool,
+    filters: Filters,
     filter: &str,
     sort: Sort,
 ) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..entries.len())
         .filter(|&i| {
             let e = &entries[i];
-            (show_hidden || !e.hidden) && crate::ui::path_popup::word_ranges(&e.name, filter).is_some()
+            filters.allows(e.hidden, e.system) && crate::ui::path_popup::word_ranges(&e.name, filter).is_some()
         })
         .collect();
     // Kinds are built once, not on every comparison.
@@ -1416,6 +1465,7 @@ impl Tab {
         if let Some(like) = like {
             view.sort = like.view.sort;
             view.show_hidden = like.view.show_hidden;
+            view.show_system = like.view.show_system;
         }
         Self {
             view,
@@ -1758,6 +1808,7 @@ impl LumenApp {
         // The startup listing has not landed yet: it is sorted with these.
         app.tab.view.sort = config.sort;
         app.tab.view.show_hidden = config.show_hidden;
+        app.tab.view.show_system = config.behavior.show_system;
         app.sidebar_open = config.sidebar;
         app.preview_open = config.preview;
         app.tab.view_size = config.view;
@@ -3285,6 +3336,10 @@ impl LumenApp {
             FolderMenuEvent::CloseTab => self.handle_action(ctx, Action::CloseTab),
             FolderMenuEvent::ToggleHidden => self.handle_action(ctx, Action::ToggleHidden),
             FolderMenuEvent::ToggleExtensions => self.behavior.show_extensions = !self.behavior.show_extensions,
+            FolderMenuEvent::ToggleSystem => {
+                self.behavior.show_system = !self.behavior.show_system;
+                self.sync_show_system();
+            }
             FolderMenuEvent::OpenConsole | FolderMenuEvent::OpenFileExplorer => {
                 if !self.can_open_here() {
                     return;
@@ -3305,8 +3360,25 @@ impl LumenApp {
             preview: self.preview_open,
             hidden: self.tab.view.show_hidden,
             extensions: self.behavior.show_extensions,
+            system: self.behavior.show_system,
             can_close_tab: self.tabs.len() > 1,
             here: self.can_open_here(),
+        }
+    }
+
+    /// Applies the Show System Files option to the rows of every tab: the
+    /// protected entries are listed from now on, or left out again. The
+    /// option is one for the window, so the tabs not on screen follow it too.
+    fn sync_show_system(&mut self) {
+        let show = self.behavior.show_system;
+        if self.tab.view.show_system == show && self.tabs.iter().flatten().all(|tab| tab.view.show_system == show) {
+            return;
+        }
+        let keep = self.tab.view.selected_entry().map(|e| e.path.clone());
+        self.tab.view.set_show_system(show, keep.as_deref());
+        for tab in self.tabs.iter_mut().flatten() {
+            let keep = tab.view.selected_entry().map(|e| e.path.clone());
+            tab.view.set_show_system(show, keep.as_deref());
         }
     }
 
@@ -4221,7 +4293,7 @@ impl eframe::App for LumenApp {
                             entry,
                             self.tab.view.totals.get(&entry.path),
                             pane,
-                            self.tab.view.show_hidden,
+                            self.tab.view.filters(),
                             self.tab.view.sort,
                         );
                     }
@@ -4357,13 +4429,14 @@ impl eframe::App for LumenApp {
         }
 
         let home = fs::home_dir();
-        let shown = self.tab.view.show_hidden;
+        let filters = self.tab.view.filters();
         let current = self.tab.view.current.clone();
-        if let Some(event) = self.path_popup.show(&ctx, list.response.rect, &current, home.as_deref(), shown, || self.visits.scores(unix_now())) {
+        if let Some(event) = self.path_popup.show(&ctx, list.response.rect, &current, home.as_deref(), filters, || self.visits.scores(unix_now())) {
             self.handle_popup(&ctx, event);
         }
         // A scheme or a language chosen shows from now on; end_frame saves it with the other settings.
-        self.options.show(&ctx, &mut self.schemes, &mut self.behavior, &current);
+        self.options.show(&ctx, &mut self.schemes, &mut self.behavior, &current, cfg!(windows));
+        self.sync_show_system();
         self.rename_for_language();
         if let Some(i) = self.tab_search.show(&ctx, &self.tab_entries(Instant::now())) {
             self.select_tab(&ctx, i);
@@ -4816,19 +4889,25 @@ mod tests {
         use ui::toolbar::{FolderMenuEvent, FolderState};
         let (ctx, mut app, dir) = app_in("app-folder-menu");
         std::fs::write(dir.join(".hidden"), "H").unwrap();
-        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: true, can_close_tab: false, here: true });
+        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: true, system: false, can_close_tab: false, here: true });
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleExtensions));
         assert!(!app.behavior.show_extensions && !app.folder_state().extensions, "File Extensions, as Show File Extension in Options");
         assert!(app.settings(true).to_text().contains("show_file_extension = false"), "and saved like it");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleExtensions));
         assert!(app.behavior.show_extensions, "the same row shows them again");
+        app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleSystem));
+        assert!(app.behavior.show_system && app.folder_state().system, "System Files, as Show System Files in Options");
+        assert!(app.tab.view.show_system, "the list lists them from now on");
+        assert!(app.settings(true).to_text().contains("show_system_files = true"), "and saved like it");
+        app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleSystem));
+        assert!(!app.behavior.show_system && !app.tab.view.show_system, "the same row hides them again");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::TogglePreview));
         assert!(app.preview_open, "Preview Panel, as Space");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleHidden));
         assert!(app.tab.view.show_hidden, "Hidden Files, as Ctrl+H");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::NewTab));
         assert_eq!(app.tabs.len(), 2, "New Tab, as Ctrl+T");
-        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: true, hidden: true, extensions: true, can_close_tab: true, here: true });
+        assert_eq!(app.folder_state(), FolderState { subfolders: Some(false), preview: true, hidden: true, extensions: true, system: false, can_close_tab: true, here: true });
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::CloseTab));
         assert_eq!(app.tabs.len(), 1, "Close Tab, as Ctrl+W");
         app.handle_toolbar(&ctx, ToolbarEvent::Folder(FolderMenuEvent::ToggleSubfolders));
@@ -5355,7 +5434,7 @@ mod tests {
         app.path_popup.open();
         let input = egui::RawInput { time: Some(5.0), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..egui::RawInput::default() };
         ctx.run_ui(input, |root| {
-            egui::CentralPanel::default().show(root, |ui| app.path_popup.show(ui.ctx(), ui.max_rect(), &dir, None, false, Vec::new));
+            egui::CentralPanel::default().show(root, |ui| app.path_popup.show(ui.ctx(), ui.max_rect(), &dir, None, Filters::default(), Vec::new));
         })
         .drop_without_applying_deltas();
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1, "five seconds old, yet renewed");
@@ -9350,7 +9429,7 @@ mod tests {
                     app.handle_toolbar(root.ctx(), ToolbarEvent::EditPath);
                 }
                 egui::CentralPanel::default().show(root, |ui| {
-                    if let Some(event) = app.path_popup.show(ui.ctx(), ui.max_rect(), &dir, None, false, Vec::new) {
+                    if let Some(event) = app.path_popup.show(ui.ctx(), ui.max_rect(), &dir, None, Filters::default(), Vec::new) {
                         app.handle_popup(ui.ctx(), event);
                     }
                 });
@@ -9527,6 +9606,7 @@ mod tests {
             size: (!is_dir).then_some(1),
             modified: None,
             hidden: name.starts_with('.'),
+            system: false,
         }
     }
 
@@ -9556,7 +9636,12 @@ mod tests {
     fn nested(rel: &str, is_dir: bool) -> Entry {
         let path = PathBuf::from("/x").join(rel);
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        Entry { hidden: name.starts_with('.'), size: (!is_dir).then_some(1), modified: None, name, path, is_dir }
+        Entry { hidden: name.starts_with('.'), system: false, size: (!is_dir).then_some(1), modified: None, name, path, is_dir }
+    }
+
+    /// An entry below `/x` at `rel` with the attributes given.
+    fn flagged(rel: &str, is_dir: bool, hidden: bool, system: bool) -> Entry {
+        Entry { hidden, system, ..nested(rel, is_dir) }
     }
 
     /// `loaded_view` flattened, with what its walk found below `/x`.
@@ -9606,6 +9691,57 @@ mod tests {
         assert_eq!(v.hidden_count(), 4, ".git, .env, and the two inside .git");
         v.toggle_hidden();
         assert!(row_paths(&v).contains(&".git/objects/pack".to_owned()), "Ctrl+H shows them");
+    }
+
+    #[test]
+    fn what_an_attribute_hidden_or_protected_folder_holds_follows_it_in_the_flat_view() {
+        // The folder's own listing holds the folders, as the lister reads them.
+        let mut v = View::default();
+        let entries = vec![
+            entry(".git", true),
+            flagged("recovery", true, true, false),
+            entry("src", true),
+            flagged("system32", true, false, true),
+            flagged("volume", true, true, true),
+            entry(".env", false),
+            entry("a.txt", false),
+            entry("b.txt", false),
+        ];
+        v.apply_listing(ok_listing("/x", entries), None);
+        v.set_flat(vec![PathBuf::from("/x")]);
+        // And the walk found them again, with what they hold.
+        let found = vec![
+            flagged("recovery", true, true, false),
+            flagged("recovery/notes.txt", false, false, false),
+            flagged("src", true, false, false),
+            flagged("src/main.rs", false, false, false),
+            flagged("system32", true, false, true),
+            flagged("system32/driver.sys", false, false, false),
+            flagged("volume", true, true, true),
+            flagged("volume/tracking.log", false, false, false),
+            flagged("a.txt", false, false, false),
+        ];
+        v.apply_flat(&[PathBuf::from("/x")], found);
+        assert_eq!(
+            row_paths(&v),
+            ["src", "system32", "a.txt", "b.txt", "system32/driver.sys", "src/main.rs"],
+            "a system-only folder is no hidden one"
+        );
+        assert_eq!(v.hidden_count(), 4, ".git and .env above, recovery and what it holds: the protected ones wait");
+        v.toggle_hidden();
+        assert_eq!(
+            row_paths(&v),
+            [".git", "recovery", "src", "system32", ".env", "a.txt", "b.txt", "system32/driver.sys", "src/main.rs", "recovery/notes.txt"],
+            "Ctrl+H shows the attribute-hidden folder and what it holds, never the protected one"
+        );
+        assert_eq!(v.hidden_count(), 4, "the protected ones still wait for Show System Files");
+        v.set_show_system(true, None);
+        assert!(
+            row_paths(&v).contains(&"volume/tracking.log".to_owned()),
+            "Show System Files lists a protected folder and everything under it: {:?}",
+            row_paths(&v)
+        );
+        assert_eq!(v.hidden_count(), 6);
     }
 
     #[test]
@@ -10084,12 +10220,29 @@ mod tests {
     fn visible_rows_sort_and_hide_like_the_list_for_any_entries() {
         let v = sortable_view();
         let size_desc = Sort { column: SortColumn::Size, descending: true };
-        let rows = visible_rows(&v.entries, &HashMap::new(), false, "", size_desc);
+        let rows = visible_rows(&v.entries, &HashMap::new(), Filters::default(), "", size_desc);
         let names: Vec<&str> = rows.iter().map(|&i| v.entries[i].name.as_str()).collect();
         assert_eq!(names, ["a_dir", "b_dir", "a.txt", "b.txt", "d.txt", "c.txt"]);
         let entries = vec![entry(".git", true), entry("src", true), entry("a.txt", false)];
-        assert_eq!(visible_rows(&entries, &HashMap::new(), false, "", Sort::default()), [1, 2]);
-        assert_eq!(visible_rows(&entries, &HashMap::new(), true, "", Sort::default()), [0, 1, 2]);
+        assert_eq!(visible_rows(&entries, &HashMap::new(), Filters::default(), "", Sort::default()), [1, 2]);
+        assert_eq!(visible_rows(&entries, &HashMap::new(), Filters::HIDDEN, "", Sort::default()), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_protected_entry_is_listed_only_with_the_system_files_shown() {
+        let entries = vec![
+            entry("notes.txt", false),
+            entry(".env", false),
+            Entry { hidden: true, ..entry("desktop.ini", false) },
+            Entry { hidden: true, system: true, ..entry("pagefile.sys", false) },
+            Entry { system: true, ..entry("ntuser.dat", false) },
+        ];
+        let names = |filters: Filters| -> Vec<String> {
+            visible_rows(&entries, &HashMap::new(), filters, "", Sort::default()).into_iter().map(|i| entries[i].name.clone()).collect()
+        };
+        assert_eq!(names(Filters::default()), ["notes.txt", "ntuser.dat"], "the system attribute alone is shown as usual");
+        assert_eq!(names(Filters::HIDDEN), ["notes.txt", ".env", "desktop.ini", "ntuser.dat"], "Ctrl+H shows the hidden ones alone");
+        assert_eq!(names(Filters::ALL), ["notes.txt", ".env", "desktop.ini", "pagefile.sys", "ntuser.dat"], "and Show System Files the protected ones");
     }
 
     fn totals(bytes: u64, folders: u64, files: u64) -> Totals {
@@ -10101,7 +10254,7 @@ mod tests {
         let mut v = sortable_view();
         v.totals.insert(p("/x/a_dir"), totals(500, 1, 9));
         v.totals.insert(p("/x/b_dir"), totals(20, 3, 2));
-        let by = |column| visible_rows(&v.entries, &v.totals, false, "", Sort { column, descending: false });
+        let by = |column| visible_rows(&v.entries, &v.totals, Filters::default(), "", Sort { column, descending: false });
         let names = |rows: Vec<usize>| -> Vec<String> { rows.iter().map(|&i| v.entries[i].name.clone()).collect() };
         assert_eq!(names(by(SortColumn::Size))[..2], ["b_dir", "a_dir"]);
         assert_eq!(names(by(SortColumn::Folders))[..2], ["a_dir", "b_dir"]);
@@ -10846,6 +10999,30 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_lists_a_protected_child_only_with_the_system_files_shown() {
+        let mut v = loaded_view();
+        v.toggle_open(0);
+        let mut entries = vec![
+            flagged("src/deep", true, false, false),
+            flagged("src/main.rs", false, false, false),
+            flagged("src/pagefile.sys", false, true, true),
+            flagged("src/ntuser.dat", false, false, true),
+            flagged("src/.hidden", false, true, false),
+        ];
+        fs::lister::sort_entries(&mut entries);
+        v.apply_kids(ok_listing("/x/src", entries));
+        assert_eq!(row_names(&v), ["src", "deep", "main.rs", "ntuser.dat", "a.txt", "b.txt"], "a system-only one shown, the hidden and the protected left out");
+        v.toggle_hidden();
+        assert_eq!(row_names(&v), [".git", "src", "deep", ".hidden", "main.rs", "ntuser.dat", ".env", "a.txt", "b.txt"], "Ctrl+H shows the hidden ones alone");
+        v.set_show_system(true, None);
+        assert_eq!(
+            row_names(&v),
+            [".git", "src", "deep", ".hidden", "main.rs", "ntuser.dat", "pagefile.sys", ".env", "a.txt", "b.txt"],
+            "Show System Files the protected one too"
+        );
+    }
+
+    #[test]
     fn folding_a_folder_hides_its_children_and_a_cursor_inside_goes_to_the_folder() {
         let mut v = unfolded_view();
         v.select_row(2);
@@ -11388,6 +11565,15 @@ mod tests {
         let hidden = window_frame(&ctx, &mut app, vec![]);
         assert!(hidden.iter().any(|t| t == "a") && !hidden.iter().any(|t| t == "a.txt"), "{hidden:?}");
         assert!(hidden.iter().any(|t| t == "sub"), "the folder too: {hidden:?}");
+    }
+
+    #[test]
+    fn the_show_system_files_option_reaches_the_list() {
+        let (ctx, mut app, _dir) = app_in("app-show-system");
+        assert!(!app.tab.view.show_system, "off by default");
+        app.behavior.show_system = true;
+        window_frame(&ctx, &mut app, vec![]);
+        assert!(app.tab.view.show_system, "the rows list the protected entries from the next frame");
     }
 
     fn window_frame(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) -> Vec<String> {

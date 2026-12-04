@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 
+use super::entry::Filters;
 use super::index::Index;
 
 /// One result: the entry, its path and the name's letters to mark.
@@ -24,8 +25,10 @@ pub struct Hit {
     pub id: u32,
     pub path: PathBuf,
     pub is_dir: bool,
-    /// Hidden itself or inside a hidden folder.
+    /// Hidden itself, inside a hidden folder, or by its Windows hidden attribute.
     pub hidden: bool,
+    /// The Windows system attribute: with `hidden` it makes a protected entry.
+    pub system: bool,
     /// Byte ranges of the name that matched; empty for an entry listed
     /// because it is in the first folder found.
     pub ranges: Vec<Range<usize>>,
@@ -184,11 +187,12 @@ impl PartialEq for Ranked {
 impl Eq for Ranked {}
 
 /// The best `limit` hits for `query`. Hidden entries (and all inside hidden
-/// folders) only when shown or when the query starts with a dot. `frecent`
-/// holds visited folders and their scores.
+/// folders) only when shown or when the query starts with a dot; protected
+/// ones need Show System Files too. `frecent` holds visited folders and their
+/// scores.
 #[cfg(test)]
-pub fn search(index: &Index, query: &str, show_hidden: bool, frecent: &[(PathBuf, f64)], limit: usize) -> Vec<Hit> {
-    search_unless(index, query, show_hidden, frecent, limit, &|| false).expect("never stopped")
+pub fn search(index: &Index, query: &str, filters: Filters, frecent: &[(PathBuf, f64)], limit: usize) -> Vec<Hit> {
+    search_unless(index, query, filters, frecent, limit, &|| false).expect("never stopped")
 }
 
 /// Entries scanned between two looks at `stop`.
@@ -197,7 +201,7 @@ const STOP_EVERY: u32 = 4096;
 /// The best `limit` hits for `query`, like `search`, or None once `stop`
 /// says a newer search replaced it, so typing fast never leaves old scans
 /// of the whole index running.
-fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(PathBuf, f64)], limit: usize, stop: &dyn Fn() -> bool) -> Option<Vec<Hit>> {
+fn search_unless(index: &Index, query: &str, filters: Filters, frecent: &[(PathBuf, f64)], limit: usize, stop: &dyn Fn() -> bool) -> Option<Vec<Hit>> {
     let typed: String = query.trim().chars().map(fold).collect();
     let compact: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.is_empty() || limit == 0 {
@@ -205,7 +209,9 @@ fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(Path
     }
     let letters_typed: Vec<char> = compact.chars().collect();
     let ascii = compact.is_ascii().then_some(compact.as_bytes());
-    let hidden_ok = show_hidden || typed.starts_with('.');
+    // A query typed with a dot asks for the hidden ones, never for a
+    // protected one: that waits for Show System Files.
+    let filters = Filters { hidden: filters.hidden || typed.starts_with('.'), ..filters };
     // Only an entry named like a visited folder needs its path looked up.
     let frecent_names: HashSet<&str> = frecent.iter().filter_map(|(p, _)| p.file_name()?.to_str()).collect();
 
@@ -218,7 +224,7 @@ fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(Path
             return None;
         }
         // Roots ("/", "C:\") are where the search looks, not results.
-        if index.parent(id).is_none() || (!hidden_ok && index.is_hidden(id)) {
+        if index.parent(id).is_none() || !filters.allows(index.is_hidden(id), index.is_system(id)) {
             continue;
         }
         let name = index.name(id);
@@ -249,17 +255,18 @@ fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(Path
             path: index.path(f.id),
             is_dir: index.is_dir(f.id),
             hidden: index.is_hidden(f.id),
+            system: index.is_system(f.id),
             ranges: letters(index.name(f.id), query).unwrap_or_default(),
         })
         .collect();
     if let Some(folder) = hits.iter().find(|h| h.is_dir).map(|h| h.id) {
         let mut inside: Vec<u32> = (0..index.len() as u32)
-            .filter(|&id| index.parent(id) == Some(folder) && (hidden_ok || !index.is_hidden(id)))
+            .filter(|&id| index.parent(id) == Some(folder) && filters.allows(index.is_hidden(id), index.is_system(id)))
             .filter(|&id| !hits.iter().any(|h| h.id == id))
             .collect();
         inside.sort_by_cached_key(|&id| (!index.is_dir(id), index.name(id).to_lowercase()));
         for id in inside.into_iter().take(limit - hits.len()) {
-            hits.push(Hit { id, path: index.path(id), is_dir: index.is_dir(id), hidden: index.is_hidden(id), ranges: Vec::new() });
+            hits.push(Hit { id, path: index.path(id), is_dir: index.is_dir(id), hidden: index.is_hidden(id), system: index.is_system(id), ranges: Vec::new() });
         }
     }
     Some(hits)
@@ -292,7 +299,7 @@ impl Searcher {
 
     /// Starts a search; `on_done` runs on its thread when the answer is ready
     /// (the UI uses it to request a repaint).
-    pub fn request(&mut self, query: String, show_hidden: bool, frecent: Vec<(PathBuf, f64)>, limit: usize, on_done: impl FnOnce() + Send + 'static) -> u64 {
+    pub fn request(&mut self, query: String, filters: Filters, frecent: Vec<(PathBuf, f64)>, limit: usize, on_done: impl FnOnce() + Send + 'static) -> u64 {
         self.latest_id += 1;
         let id = self.latest_id;
         self.latest.store(id, AtomicOrdering::Relaxed);
@@ -300,7 +307,7 @@ impl Searcher {
         thread::spawn(move || {
             let replaced = || latest.load(AtomicOrdering::Relaxed) != id;
             // A replaced search's answer would be dropped anyway.
-            let Some(hits) = search_unless(&index.read().expect("index lock"), &query, show_hidden, &frecent, limit, &replaced) else {
+            let Some(hits) = search_unless(&index.read().expect("index lock"), &query, filters, &frecent, limit, &replaced) else {
                 return;
             };
             // The receiver only disappears when the app is closing.
@@ -336,14 +343,14 @@ mod tests {
     /// An index from paths below one root "/r"; folders end with a slash.
     fn index(paths: &[&str]) -> Index {
         let mut index = Index::default();
-        let root = index.add(None, "/r", true);
+        let root = index.add(None, "/r", true, (false, false));
         let mut ids: Vec<(String, u32)> = vec![(String::new(), root)];
         for path in paths {
             let is_dir = path.ends_with('/');
             let path = path.trim_end_matches('/');
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             let parent = ids.iter().find(|(p, _)| p == parent).expect("parent listed first").1;
-            let id = index.add(Some(parent), name, is_dir);
+            let id = index.add(Some(parent), name, is_dir, (false, false));
             ids.push((path.to_string(), id));
         }
         index
@@ -369,14 +376,14 @@ mod tests {
         assert_eq!(letters("Videos", "vídeos"), Some(vec![0..6]));
         assert_eq!(letters("Música", "MUSICA"), Some(vec![0..7]));
         let index = index(&["Vídeos/", "Imágenes/", "videos.txt"]);
-        assert_eq!(names(&index, &search(&index, "videos", false, &[], 10)), ["Vídeos", "videos.txt"], "the whole name first");
-        assert_eq!(names(&index, &search(&index, "imagenes", false, &[], 10)), ["Imágenes"]);
+        assert_eq!(names(&index, &search(&index, "videos", Filters::default(), &[], 10)), ["Vídeos", "videos.txt"], "the whole name first");
+        assert_eq!(names(&index, &search(&index, "imagenes", Filters::default(), &[], 10)), ["Imágenes"]);
     }
 
     #[test]
     fn the_whole_name_then_its_start_then_together_then_apart() {
         let index = index(&["Windows NT/", "my-downloads/", "Downloads/", "down/"]);
-        let hits = search(&index, "down", false, &[], 10);
+        let hits = search(&index, "down", Filters::default(), &[], 10);
         assert_eq!(names(&index, &hits), ["down", "Downloads", "my-downloads", "Windows NT"]);
         assert_eq!(hits[1].path, PathBuf::from("/r/Downloads"));
         assert!(hits[1].is_dir);
@@ -386,14 +393,14 @@ mod tests {
     #[test]
     fn among_equal_matches_the_shallowest_comes_first_and_a_visited_folder_before_all() {
         let index = index(&["a/", "a/b/", "a/b/Downloads/", "c/", "c/Downloads/", "Downloads.txt"]);
-        let hits = search(&index, "downloads", false, &[], 10);
+        let hits = search(&index, "downloads", Filters::default(), &[], 10);
         assert_eq!(hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>()[..3], [
             PathBuf::from("/r/c/Downloads"),
             PathBuf::from("/r/a/b/Downloads"),
             PathBuf::from("/r/Downloads.txt"),
         ]);
         let frecent = [(PathBuf::from("/r/a/b/Downloads"), 10.0)];
-        let hits = search(&index, "downloads", false, &frecent, 10);
+        let hits = search(&index, "downloads", Filters::default(), &frecent, 10);
         assert_eq!(hits[0].path, PathBuf::from("/r/a/b/Downloads"));
     }
 
@@ -401,40 +408,40 @@ mod tests {
     fn a_visited_folder_beats_a_better_match() {
         let index = index(&["Downloads/", "down/"]);
         let frecent = [(PathBuf::from("/r/Downloads"), 10.0)];
-        assert_eq!(names(&index, &search(&index, "down", false, &frecent, 10)), ["Downloads", "down"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &frecent, 10)), ["Downloads", "down"]);
     }
 
     #[test]
     fn hidden_entries_and_all_inside_hidden_folders_only_when_shown_or_typed_with_a_dot() {
         let index = index(&[".config/", ".config/lumen/", "lumen.txt"]);
-        assert_eq!(names(&index, &search(&index, "lumen", false, &[], 10)), ["lumen.txt"]);
-        assert_eq!(names(&index, &search(&index, "lumen", true, &[], 10)), ["lumen", "lumen.txt"]);
-        assert_eq!(names(&index, &search(&index, ".conf", false, &[], 10)), [".config", "lumen"], "and what it holds");
+        assert_eq!(names(&index, &search(&index, "lumen", Filters::default(), &[], 10)), ["lumen.txt"]);
+        assert_eq!(names(&index, &search(&index, "lumen", Filters::HIDDEN, &[], 10)), ["lumen", "lumen.txt"]);
+        assert_eq!(names(&index, &search(&index, ".conf", Filters::default(), &[], 10)), [".config", "lumen"], "and what it holds");
     }
 
     #[test]
     fn what_is_in_the_first_folder_found_follows_the_matches_up_to_the_limit() {
         let index = index(&["Downloads/", "Downloads/song.mp3", "Downloads/photos/", "Windows NT/", "x/", "x/a.txt"]);
-        let hits = search(&index, "down", false, &[], 10);
+        let hits = search(&index, "down", Filters::default(), &[], 10);
         assert_eq!(names(&index, &hits), ["Downloads", "Windows NT", "photos", "song.mp3"]);
         assert!(hits[2].ranges.is_empty(), "listed for its folder, not for a match");
-        assert_eq!(search(&index, "down", false, &[], 3).len(), 3);
+        assert_eq!(search(&index, "down", Filters::default(), &[], 3).len(), 3);
     }
 
     #[test]
     fn a_search_told_to_stop_gives_up_and_otherwise_finds_the_same() {
         let index = index(&["Downloads/", "Windows NT/"]);
-        assert!(search_unless(&index, "down", false, &[], 10, &|| true).is_none(), "a replaced search stops");
-        let kept = search_unless(&index, "down", false, &[], 10, &|| false).expect("not stopped");
-        assert_eq!(names(&index, &kept), names(&index, &search(&index, "down", false, &[], 10)));
+        assert!(search_unless(&index, "down", Filters::default(), &[], 10, &|| true).is_none(), "a replaced search stops");
+        let kept = search_unless(&index, "down", Filters::default(), &[], 10, &|| false).expect("not stopped");
+        assert_eq!(names(&index, &kept), names(&index, &search(&index, "down", Filters::default(), &[], 10)));
     }
 
     #[test]
     fn only_the_newest_request_is_answered() {
         let shared = Arc::new(RwLock::new(index(&["Downloads/", "Windows NT/"])));
         let mut searcher = Searcher::new(shared.clone());
-        searcher.request("zzz".into(), false, Vec::new(), 10, || {});
-        let newest = searcher.request("down".into(), false, Vec::new(), 10, || {});
+        searcher.request("zzz".into(), Filters::default(), Vec::new(), 10, || {});
+        let newest = searcher.request("down".into(), Filters::default(), Vec::new(), 10, || {});
         let start = std::time::Instant::now();
         let answer = loop {
             if let Some(answer) = searcher.poll() {
@@ -450,11 +457,47 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_carries_the_hidden_and_system_attributes_of_its_entry() {
+        let mut index = Index::default();
+        let root = index.add(None, "/r", true, (false, false));
+        index.add(Some(root), "pagefile.sys", false, (true, true));
+        index.add(Some(root), "ntuser.dat", false, (false, true));
+        assert!(search(&index, "pagefile", Filters::default(), &[], 10).is_empty(), "no filter: nothing hidden");
+        assert!(search(&index, "pagefile", Filters::HIDDEN, &[], 10).is_empty(), "a protected entry waits for the system files");
+        let hits = search(&index, "pagefile", Filters::ALL, &[], 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].hidden && hits[0].system);
+        let hits = search(&index, "ntuser", Filters::default(), &[], 10);
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].hidden && hits[0].system, "the system attribute alone");
+    }
+
+    #[test]
+    fn a_protected_folder_and_what_it_holds_need_the_system_files_shown() {
+        let mut index = Index::default();
+        let root = index.add(None, "/r", true, (false, false));
+        let volume = index.add(Some(root), "System Volume Information", true, (true, true));
+        let tracking = index.add(Some(volume), "tracking.log", false, (false, false));
+        index.add(Some(root), "notes.txt", false, (false, false));
+        assert!(index.is_system(volume), "the folder is a system one");
+        assert!(index.is_hidden(tracking) && index.is_system(tracking), "and what it holds is protected with it");
+        assert!(search(&index, "tracking", Filters::default(), &[], 10).is_empty());
+        assert!(search(&index, "tracking", Filters::HIDDEN, &[], 10).is_empty(), "not even with Ctrl+H");
+        assert!(search(&index, "volume", Filters::HIDDEN, &[], 10).is_empty(), "the folder itself neither");
+        assert_eq!(names(&index, &search(&index, "tracking", Filters::ALL, &[], 10)), ["tracking.log"]);
+        assert_eq!(
+            names(&index, &search(&index, "volume", Filters::ALL, &[], 10)),
+            ["System Volume Information", "tracking.log"],
+            "the folder, then what the first one found holds"
+        );
+    }
+
+    #[test]
     fn nothing_typed_or_nothing_matching_finds_nothing() {
         let index = index(&["Downloads/"]);
-        assert!(search(&index, "", false, &[], 10).is_empty());
-        assert!(search(&index, "  ", false, &[], 10).is_empty());
-        assert!(search(&index, "zzz", false, &[], 10).is_empty());
+        assert!(search(&index, "", Filters::default(), &[], 10).is_empty());
+        assert!(search(&index, "  ", Filters::default(), &[], 10).is_empty());
+        assert!(search(&index, "zzz", Filters::default(), &[], 10).is_empty());
     }
 
     /// A million names, timed: `cargo test --release search_is_fast -- --ignored --nocapture`.
@@ -462,13 +505,13 @@ mod tests {
     #[ignore = "timing"]
     fn search_is_fast_on_a_million_entries() {
         let mut index = Index::default();
-        let root = index.add(None, "/r", true);
+        let root = index.add(None, "/r", true, (false, false));
         for i in 0..1_000_000u32 {
-            index.add(Some(root), &format!("file number {i} of some folder.txt"), false);
+            index.add(Some(root), &format!("file number {i} of some folder.txt"), false, (false, false));
         }
         for query in ["d", "down", "number 99", "zzz", "d", "d"] {
             let start = std::time::Instant::now();
-            let hits = search(&index, query, false, &[], 50);
+            let hits = search(&index, query, Filters::default(), &[], 50);
             eprintln!("{query:>10}: {} hits in {:?}", hits.len(), start.elapsed());
         }
     }

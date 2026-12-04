@@ -415,7 +415,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str) -> Entry {
-        Entry { name: name.into(), path: PathBuf::from(name), is_dir: false, size: Some(1), modified: None, hidden: false }
+        Entry { name: name.into(), path: PathBuf::from(name), is_dir: false, size: Some(1), modified: None, hidden: false, system: false }
     }
 
     #[test]
@@ -576,7 +576,7 @@ mod tests {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         let path = PathBuf::from(root).join("explorer.exe");
         let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        Entry { name: "explorer.exe".into(), path, is_dir: false, size: Some(1), modified, hidden: false }
+        Entry { name: "explorer.exe".into(), path, is_dir: false, size: Some(1), modified, hidden: false, system: false }
     }
 
     #[cfg(windows)]

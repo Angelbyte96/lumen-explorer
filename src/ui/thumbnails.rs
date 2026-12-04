@@ -101,7 +101,7 @@ impl Thumbnails {
                     return Held::Picture(texture, size);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Held::File(Entry { name, path: path.clone(), is_dir: false, size: None, modified: *modified, hidden: false })
+                Held::File(Entry { name, path: path.clone(), is_dir: false, size: None, modified: *modified, hidden: false, system: false })
             }
         }
     }
@@ -248,7 +248,7 @@ mod tests {
 
     fn file(path: &Path, modified: Option<SystemTime>) -> Entry {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        Entry { name, path: path.to_path_buf(), is_dir: false, size: Some(1), modified, hidden: false }
+        Entry { name, path: path.to_path_buf(), is_dir: false, size: Some(1), modified, hidden: false, system: false }
     }
 
     /// Draws (asks) and polls until `entry` has a picture.

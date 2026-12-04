@@ -115,6 +115,10 @@ pub struct Behavior {
     /// "Show File Extension": off, a file's name is drawn without the last
     /// dot and what follows it.
     pub show_extensions: bool,
+    /// "Show System Files": on Windows, the entries that hold both the hidden
+    /// and the system attribute (Explorer's protected ones) are listed, with
+    /// the hidden files; off, they are left out even with Ctrl+H.
+    pub show_system: bool,
 }
 
 impl Default for Behavior {
@@ -127,6 +131,7 @@ impl Default for Behavior {
             new_tab: NewTab::default(),
             language: Language::default(),
             show_extensions: true,
+            show_system: false,
         }
     }
 }

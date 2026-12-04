@@ -127,7 +127,7 @@ mod tests {
     use crate::fs::Entry;
 
     fn entry(name: &str, is_dir: bool) -> Entry {
-        Entry { name: name.into(), path: PathBuf::from("/x").join(name), is_dir, size: Some(1), modified: None, hidden: false }
+        Entry { name: name.into(), path: PathBuf::from("/x").join(name), is_dir, size: Some(1), modified: None, hidden: false, system: false }
     }
 
     fn listed(dirs: &[&str], files: &[String]) -> View {
