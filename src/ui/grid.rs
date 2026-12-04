@@ -62,6 +62,137 @@ impl GridShape {
     }
 }
 
+/// How the cards are drawn this frame: the layouts they are mixed from, each
+/// a row length and how much it counts (the weights add up to 1). Settled,
+/// that is the one layout of the grid; mid-slide a card sits between where
+/// each layout puts it. A card's line and place are linear in the layout,
+/// so mixing them mixes the places on screen whatever the card's size is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    shape: GridShape,
+    mix: Vec<(usize, f32)>,
+}
+
+impl Blend {
+    pub fn settled(shape: GridShape) -> Self {
+        Self { shape, mix: vec![(shape.per_line, 1.0)] }
+    }
+
+    fn layouts(&self) -> impl Iterator<Item = (GridShape, f32)> + '_ {
+        self.mix.iter().map(|&(per_line, weight)| (GridShape::new(per_line, self.shape.folders, self.shape.total), weight))
+    }
+
+    /// Cell `i`'s line and place along it, as drawn (fractions mid-slide).
+    pub fn cell(&self, i: usize) -> (f32, f32) {
+        self.layouts().fold((0.0, 0.0), |(line, place), (shape, weight)| {
+            let (l, p) = shape.cell(i);
+            (line + weight * l as f32, place + weight * p as f32)
+        })
+    }
+
+    /// The lines as drawn.
+    pub fn lines(&self) -> f32 {
+        self.layouts().map(|(shape, weight)| weight * shape.lines() as f32).sum()
+    }
+
+    /// The cards drawn on a line (as a fraction) that ends after `from` and
+    /// starts before `to`, as a range of entries. Every layout puts a later
+    /// card on the same line or a later one, so the mix does too: the cards
+    /// are found by halving, not by looking at each one.
+    pub fn visible(&self, from: f32, to: f32) -> std::ops::Range<usize> {
+        let first = self.first_where(|i| self.cell(i).0 + 1.0 > from);
+        let end = self.first_where(|i| self.cell(i).0 >= to);
+        first..end.max(first)
+    }
+
+    /// The first entry for which `reached` holds, once it holds it holds on (`total` if never).
+    fn first_where(&self, reached: impl Fn(usize) -> bool) -> usize {
+        let (mut lo, mut hi) = (0, self.shape.total);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if reached(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        lo
+    }
+}
+
+/// What a grid remembers between frames to slide its cards when the row
+/// length changes along with the size of the cards: the shape and the card
+/// growth it last drew, and the slide in progress. Pure and driven by
+/// explicit times, so it tests without a clock.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Slide {
+    last: Option<(GridShape, f32)>,
+    flow: Option<Flow>,
+}
+
+/// A slide: the cards go from the layouts of `from` (each with its weight) to
+/// the one of `to`, easing, from `since`.
+#[derive(Debug, Clone, PartialEq)]
+struct Flow {
+    from: Vec<(usize, f32)>,
+    to: usize,
+    since: f64,
+}
+
+impl Flow {
+    /// The layouts the cards are mixed from at `now`, and their weights.
+    fn mixed(&self, now: f64, time: f64) -> Vec<(usize, f32)> {
+        let done = crate::ui::view_size::eased(self.since, now, time);
+        let mut mix: Vec<(usize, f32)> = Vec::with_capacity(self.from.len() + 1);
+        for (per_line, weight) in self.from.iter().map(|&(p, w)| (p, w * (1.0 - done))).chain([(self.to, done)]) {
+            match mix.iter_mut().find(|m| m.0 == per_line) {
+                Some(same) => same.1 += weight,
+                None if weight > 0.0 => mix.push((per_line, weight)),
+                None => {}
+            }
+        }
+        mix
+    }
+}
+
+impl Slide {
+    /// Forgets what was drawn: the next frame shows the cards where they are.
+    /// For when the grid was not on screen, or another tab or folder is.
+    pub fn snap(&mut self) {
+        self.last = None;
+        self.flow = None;
+    }
+
+    /// How to draw the cards at `now` for this frame's `shape` and card
+    /// `growth`, and whether they are still sliding. A slide starts when the
+    /// row length changes while the cards change size (a zoom), not for a
+    /// window resize alone; a new row length mid-slide goes on from where the
+    /// cards are drawn. `time` is how long a slide takes; 0 shows the cards
+    /// where they belong at once. Other entries (a folder, a filter) are other
+    /// cards, so they never slide from the ones before.
+    pub fn blend(&mut self, shape: GridShape, growth: f32, now: f64, time: f64) -> (Blend, bool) {
+        let last = self.last.replace((shape, growth));
+        let same_cards = last.is_some_and(|(before, _)| before.folders == shape.folders && before.total == shape.total);
+        if time <= 0.0 || !same_cards || self.flow.as_ref().is_some_and(|flow| crate::ui::view_size::eased(flow.since, now, time) >= 1.0) {
+            self.flow = None;
+        }
+        if let (Some((before, grown)), true, true) = (last, same_cards, time > 0.0)
+            && before.per_line != shape.per_line
+            && (grown != growth || self.flow.is_some())
+        {
+            let from = match self.flow.take() {
+                Some(flow) => flow.mixed(now, time),
+                None => vec![(before.per_line, 1.0)],
+            };
+            self.flow = Some(Flow { from, to: shape.per_line, since: now });
+        }
+        match &self.flow {
+            Some(flow) => (Blend { shape, mix: flow.mixed(now, time) }, true),
+            None => (Blend::settled(shape), false),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +228,90 @@ mod tests {
         assert_eq!(g.along(4, 1), 5, "the last folder to the first file");
         assert_eq!(g.along(0, -1), 0);
         assert_eq!(g.along(8, 1), 8);
+    }
+
+    /// Where cell `i` is drawn at `now`, in lines and places, for a 10 file grid.
+    fn drawn(slide: &mut Slide, per_line: usize, growth: f32, now: f64, i: usize) -> ((f32, f32), bool) {
+        let (blend, sliding) = slide.blend(GridShape::new(per_line, 0, 10), growth, now, 0.1);
+        (blend.cell(i), sliding)
+    }
+
+    #[test]
+    fn cards_slide_from_their_old_place_to_the_new_when_the_row_length_changes_with_the_size() {
+        let mut slide = Slide::default();
+        assert_eq!(drawn(&mut slide, 5, 0.0, 1.0, 7), ((1.0, 2.0), false), "the first frame shows the cards where they are");
+        assert_eq!(drawn(&mut slide, 5, 0.0, 2.0, 7), ((1.0, 2.0), false));
+        // Bigger cards, 3 a row: cell 7 goes from line 1, place 2 to line 2, place 1.
+        assert_eq!(drawn(&mut slide, 3, 0.5, 10.0, 7), ((1.0, 2.0), true), "the frame of the change draws the old place");
+        let ((a_line, a_place), _) = drawn(&mut slide, 3, 0.5, 10.02, 7);
+        let ((b_line, b_place), still) = drawn(&mut slide, 3, 0.5, 10.05, 7);
+        assert!(still && 1.0 < a_line && a_line < b_line && b_line < 2.0, "down, ahead of a straight line: {a_line} then {b_line}");
+        assert!(1.0 < b_place && b_place < a_place && a_place < 2.0, "and back along the row: {a_place} then {b_place}");
+        assert!(a_line > 1.0 + 0.02 / 0.1, "out cubic: ahead of a straight line ({a_line})");
+        assert_eq!(drawn(&mut slide, 3, 0.5, 10.1, 7), ((2.0, 1.0), false), "exactly the new place when the time is up");
+        assert_eq!(drawn(&mut slide, 3, 0.5, 11.0, 7), ((2.0, 1.0), false));
+        assert_eq!(drawn(&mut slide, 3, 0.5, 10.05, 0).0, (0.0, 0.0), "a card that keeps its place stays");
+    }
+
+    #[test]
+    fn a_new_row_length_mid_slide_goes_on_from_where_each_card_is_drawn() {
+        let mut slide = Slide::default();
+        drawn(&mut slide, 5, 0.0, 1.0, 7);
+        drawn(&mut slide, 3, 0.5, 10.0, 7);
+        let (mid, _) = drawn(&mut slide, 3, 0.5, 10.04, 7);
+        // Turned back to 5 a row half way: no jump to either end.
+        assert_eq!(drawn(&mut slide, 5, 0.0, 10.04, 7), (mid, true), "the frame of the change keeps the drawn place");
+        let (back, _) = drawn(&mut slide, 5, 0.0, 10.07, 7);
+        assert!(back.0 < mid.0 && back.0 > 1.0, "heads back to its old line: {back:?} from {mid:?}");
+        assert_eq!(drawn(&mut slide, 5, 0.0, 11.0, 7), ((1.0, 2.0), false));
+        // And a third length: still from where it is.
+        drawn(&mut slide, 4, 0.2, 20.0, 7);
+        let (mid, _) = drawn(&mut slide, 4, 0.2, 20.03, 7);
+        assert_eq!(drawn(&mut slide, 2, 0.8, 20.03, 7), (mid, true));
+    }
+
+    #[test]
+    fn cards_do_not_slide_without_a_size_change_with_no_time_after_a_snap_or_for_other_entries() {
+        let mut slide = Slide::default();
+        drawn(&mut slide, 5, 0.0, 1.0, 7);
+        assert_eq!(drawn(&mut slide, 3, 0.0, 2.0, 7), ((2.0, 1.0), false), "a narrower window, same size: at once");
+        assert!(!slide.blend(GridShape::new(3, 0, 10), 0.0, 2.0, 0.1).1);
+        assert_eq!(slide.blend(GridShape::new(5, 0, 10), 0.5, 3.0, 0.0).0.cell(7), (1.0, 2.0), "no time: at once");
+        slide.snap();
+        assert_eq!(drawn(&mut slide, 3, 0.9, 4.0, 7), ((2.0, 1.0), false), "after a snap: not from before");
+        // Other entries (another folder, a filter) are not the same cards.
+        let (blend, sliding) = slide.blend(GridShape::new(2, 0, 7), 0.4, 5.0, 0.1);
+        assert_eq!((blend.cell(6), sliding), ((3.0, 0.0), false));
+        let (blend, sliding) = slide.blend(GridShape::new(4, 1, 7), 0.9, 6.0, 0.1);
+        assert_eq!((blend.cell(6), sliding), ((2.0, 1.0), false));
+    }
+
+    #[test]
+    fn the_lines_drawn_ease_with_the_cards() {
+        let mut slide = Slide::default();
+        slide.blend(GridShape::new(5, 0, 10), 0.0, 1.0, 0.1);
+        let (start, _) = slide.blend(GridShape::new(2, 0, 10), 0.5, 10.0, 0.1);
+        assert_eq!(start.lines(), 2.0, "the old two lines at first");
+        let (mid, _) = slide.blend(GridShape::new(2, 0, 10), 0.5, 10.05, 0.1);
+        assert!(mid.lines() > 2.0 && mid.lines() < 5.0);
+        assert_eq!(slide.blend(GridShape::new(2, 0, 10), 0.5, 10.1, 0.1).0.lines(), 5.0);
+    }
+
+    #[test]
+    fn the_cards_drawn_inside_a_stretch_of_lines_are_found_even_when_they_cross_it_mid_slide() {
+        let mut slide = Slide::default();
+        slide.blend(GridShape::new(9, 3, 3000), 0.0, 1.0, 0.1);
+        slide.blend(GridShape::new(2, 3, 3000), 0.5, 10.0, 0.1);
+        // Cards far down the folder travel hundreds of lines: some cross the window half way.
+        let (blend, sliding) = slide.blend(GridShape::new(2, 3, 3000), 0.5, 10.05, 0.1);
+        assert!(sliding);
+        for (from, to) in [(0.0, 6.5), (100.0, 106.5), (400.25, 405.0), (1000.0, 1003.0), (1350.0, 1400.0)] {
+            let found = blend.visible(from, to);
+            let all: Vec<usize> = (0..3000).filter(|&i| blend.cell(i).0 + 1.0 > from && blend.cell(i).0 < to).collect();
+            assert_eq!(found.collect::<Vec<_>>(), all, "lines {from} to {to}");
+            assert!(!all.is_empty());
+        }
+        let settled = Blend::settled(GridShape::new(4, 0, 100));
+        assert_eq!(settled.visible(2.0, 3.0), 8..12, "only line 2 ends after 2.0 and starts before 3.0");
     }
 }
