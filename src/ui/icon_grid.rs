@@ -6,12 +6,12 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Rect, vec2};
 
-use crate::app::{Scroll, View};
+use crate::app::{Scroll, View, zoom_time};
 use crate::format::format_size;
 use crate::ui::dnd;
 use crate::ui::file_icons::FileIcons;
 use crate::ui::file_list::{self, ListEvent, RenameEdit};
-use crate::ui::grid::GridShape;
+use crate::ui::grid::{GridShape, Slide};
 use crate::ui::icons;
 use crate::ui::thumbnails::{Held, Thumbnails};
 
@@ -57,6 +57,7 @@ pub fn show(
     view: &View,
     cut: &[PathBuf],
     growth: f32,
+    slide: &mut Slide,
     scroll: Option<Scroll>,
     mut edit: Option<&mut RenameEdit>,
     art: Art,
@@ -70,74 +71,79 @@ pub fn show(
     file_list::focus_stop(ui, whole);
     let shape = GridShape::new(per_row(whole.width() - 2.0 * GAP, card.x), view.folder_count(), view.rows.len());
     let pitch = card.y + GAP;
+    // The cards slide when the row length changes with the size, over the time the icons take to grow;
+    // the arrows go by the rows they head for.
+    let (now, time) = (ui.input(|i| i.time), zoom_time(ui.ctx()));
+    let (blend, sliding) = slide.blend(shape, view.layout_generation(), growth, now, time);
+    if sliding {
+        ui.ctx().request_repaint();
+    }
     let mut event = None;
     ui.ctx().data_mut(|d| d.remove::<Rect>(file_list::cursor_row_id()));
 
     egui::ScrollArea::vertical().id_salt("lumen_icon_grid").auto_shrink(false).show_viewport(ui, |ui, viewport| {
         // Scroll Beyond Last Item: room to bring the last line to the top.
         let beyond = if overscroll && shape.total > 0 { (whole.height() - pitch).max(0.0) } else { 0.0 };
-        let height = shape.lines() as f32 * pitch + GAP + beyond;
+        let height = blend.lines() * pitch + GAP + beyond;
         let (content, background) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(viewport.height())), egui::Sense::click());
         let origin = content.min + vec2(GAP, GAP);
+        // Where a card is drawn this frame: clicks, picking, drags and scrolling all go by it.
         let place = |i: usize| {
-            let (line, at) = shape.cell(i);
-            Rect::from_min_size(origin + vec2(at as f32 * (card.x + GAP), line as f32 * pitch), card)
+            let (line, at) = blend.cell(i);
+            Rect::from_min_size(origin + vec2(at * (card.x + GAP), line * pitch), card)
         };
         if let Some(_scroll) = scroll
             && let Some(sel) = view.selected.filter(|s| *s < shape.total)
         {
             ui.scroll_to_rect(place(sel).expand(GAP / 2.0), None);
         }
-        let first = ((viewport.min.y - GAP) / pitch).floor().max(0.0) as usize;
-        let last = ((viewport.max.y / pitch).ceil() as usize).min(shape.lines());
+        let visible = blend.visible((viewport.min.y - GAP) / pitch, viewport.max.y / pitch);
         let (clip, mut covered) = (ui.clip_rect(), false);
-        for line in first..last {
-            for i in shape.line(line) {
-                let entry = view.entry(view.rows[i]);
-                let rect = place(i);
-                let over = dnd::over(ui.ctx(), clip, rect, entry.is_dir.then_some(entry.path.as_path()));
-                covered |= over.inside && entry.is_dir;
-                let response = ui.interact(rect, egui::Id::new(("lumen_card", i)), egui::Sense::click_and_drag());
-                if !edit.as_deref().is_some_and(|e| e.path == entry.path) {
-                    dnd::start(&response, || dnd::carry(view, i));
+        for i in visible {
+            let entry = view.entry(view.rows[i]);
+            let rect = place(i);
+            let over = dnd::over(ui.ctx(), clip, rect, entry.is_dir.then_some(entry.path.as_path()));
+            covered |= over.inside && entry.is_dir;
+            let response = ui.interact(rect, egui::Id::new(("lumen_card", i)), egui::Sense::click_and_drag());
+            if !edit.as_deref().is_some_and(|e| e.path == entry.path) {
+                dnd::start(&response, || dnd::carry(view, i));
+            }
+            paint_cell(ui, view, i, rect, &response);
+            if over.lit {
+                ui.painter().add(dnd::lit_shape(ui.ctx(), rect));
+            }
+            let inner = rect.shrink2(vec2(PAD / 2.0, PAD));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+                if cut.contains(&entry.path) {
+                    ui.set_opacity(file_list::CUT_OPACITY);
                 }
-                paint_cell(ui, view, i, rect, &response);
-                if over.lit {
-                    ui.painter().add(dnd::lit_shape(ui.ctx(), rect));
+                if entry.is_dir {
+                    // Drawn by Lumen, never with the theme's folder icon.
+                    let held = thumbs.held(entry);
+                    let own = match &held {
+                        Held::File(file) => file_icons.texture(file),
+                        _ => None,
+                    };
+                    icons::folder_with(ui, icon, &held, own);
+                } else {
+                    match thumbs.picture(entry) {
+                        Some((texture, size)) => icons::picture(ui, icon, texture, size),
+                        None => icons::show(ui, entry, icon, file_icons.texture(entry)),
+                    };
                 }
-                let inner = rect.shrink2(vec2(PAD / 2.0, PAD));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
-                    if cut.contains(&entry.path) {
-                        ui.set_opacity(file_list::CUT_OPACITY);
+                ui.add_space(6.0);
+                if let Some(edit) = edit.as_deref_mut().filter(|e| e.path == entry.path) {
+                    if let Some(submit) = file_list::rename_field(ui, edit) {
+                        event = Some(ListEvent::RenameEnded(submit));
                     }
-                    if entry.is_dir {
-                        // Drawn by Lumen, never with the theme's folder icon.
-                        let held = thumbs.held(entry);
-                        let own = match &held {
-                            Held::File(file) => file_icons.texture(file),
-                            _ => None,
-                        };
-                        icons::folder_with(ui, icon, &held, own);
-                    } else {
-                        match thumbs.picture(entry) {
-                            Some((texture, size)) => icons::picture(ui, icon, texture, size),
-                            None => icons::show(ui, entry, icon, file_icons.texture(entry)),
-                        };
-                    }
-                    ui.add_space(6.0);
-                    if let Some(edit) = edit.as_deref_mut().filter(|e| e.path == entry.path) {
-                        if let Some(submit) = file_list::rename_field(ui, edit) {
-                            event = Some(ListEvent::RenameEnded(submit));
-                        }
-                    } else {
-                        file_list::cell_name_label(ui, entry, view.filter());
-                    }
-                    let size = if entry.is_dir { view.totals.get(&entry.path).map(|t| t.bytes) } else { entry.size };
-                    ui.add(egui::Label::new(egui::RichText::new(size.map(format_size).unwrap_or_default()).weak()).selectable(false));
-                });
-                if let Some(clicked) = cell_event(&response.on_hover_text(&entry.name), i) {
-                    event = Some(clicked);
+                } else {
+                    file_list::cell_name_label(ui, entry, view.filter());
                 }
+                let size = if entry.is_dir { view.totals.get(&entry.path).map(|t| t.bytes) } else { entry.size };
+                ui.add(egui::Label::new(egui::RichText::new(size.map(format_size).unwrap_or_default()).weak()).selectable(false));
+            });
+            if let Some(clicked) = cell_event(&response.on_hover_text(&entry.name), i) {
+                event = Some(clicked);
             }
         }
         if !covered {
@@ -304,14 +310,32 @@ pub(crate) mod tests {
     }
 
     fn draw_keys(ctx: &egui::Context, view: &View, growth: f32, events: Vec<egui::Event>, time: Option<f64>, modifiers: egui::Modifiers) -> Drawn {
-        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 480.0));
+        draw_sliding(ctx, view, growth, &mut Slide::default(), Sliding { events, time, modifiers, ..Sliding::default() })
+    }
+
+    /// What a frame of `draw_sliding` is given besides the view, the growth and the slide.
+    #[derive(Default)]
+    struct Sliding {
+        events: Vec<egui::Event>,
+        time: Option<f64>,
+        modifiers: egui::Modifiers,
+        /// The window's width; 640 when 0.
+        width: f32,
+        scroll: Option<Scroll>,
+    }
+
+    fn draw_sliding(ctx: &egui::Context, view: &View, growth: f32, slide: &mut Slide, frame: Sliding) -> Drawn {
+        let width = if frame.width > 0.0 { frame.width } else { 640.0 };
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 480.0));
         // The keys held stay held until a frame says otherwise.
-        let events = std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect();
-        let input = egui::RawInput { screen_rect: Some(screen), events, time, ..Default::default() };
+        let events = std::iter::once(egui::Event::ModifiersChanged(frame.modifiers)).chain(frame.events).collect();
+        let input = egui::RawInput { screen_rect: Some(screen), events, time: frame.time, ..Default::default() };
         let mut out = None;
-        let mut output = ctx.run_ui(input, |ui| {
-            out = Some(show(ui, view, &[], growth, None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false));
-            crate::ui::dnd::finish(ui.ctx());
+        let mut output = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| {
+                out = Some(show(ui, view, &[], growth, slide, frame.scroll, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false));
+                crate::ui::dnd::finish(ui.ctx());
+            });
         });
         output.textures_delta.clear();
         let texts = output
@@ -398,7 +422,7 @@ pub(crate) mod tests {
             let mut shapes = Vec::new();
             for _ in 0..2 {
                 let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                    show(ui, view, &[], 0.0, None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false);
+                    show(ui, view, &[], 0.0, &mut Slide::default(), None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false);
                 });
                 output.textures_delta.clear();
                 shapes = output.shapes;
@@ -428,7 +452,7 @@ pub(crate) mod tests {
         for _ in 0..3 {
             let input = egui::RawInput { screen_rect: Some(screen), events: vec![egui::Event::PointerMoved(at)], ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
-                show(ui, &view, &[], 0.0, None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false);
+                show(ui, &view, &[], 0.0, &mut Slide::default(), None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, false);
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -451,7 +475,7 @@ pub(crate) mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                show(ui, &view, &[], 1.0, None, None, Art { file_icons: &FileIcons::default(), thumbs: &thumbs }, false);
+                show(ui, &view, &[], 1.0, &mut Slide::default(), None, None, Art { file_icons: &FileIcons::default(), thumbs: &thumbs }, false);
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -478,7 +502,7 @@ pub(crate) mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                show(ui, &view, &[], 1.0, None, None, Art { file_icons: &FileIcons::default(), thumbs: &thumbs }, false);
+                show(ui, &view, &[], 1.0, &mut Slide::default(), None, None, Art { file_icons: &FileIcons::default(), thumbs: &thumbs }, false);
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -849,7 +873,7 @@ pub(crate) mod tests {
         let mut shapes = Vec::new();
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                show(ui, view, &[], growth, None, None, Art { file_icons, thumbs }, false);
+                show(ui, view, &[], growth, &mut Slide::default(), None, None, Art { file_icons, thumbs }, false);
             });
             output.textures_delta.clear();
             shapes = output.shapes;
@@ -1035,7 +1059,7 @@ pub(crate) mod tests {
         for (n, events) in std::iter::once(vec![egui::Event::PointerMoved(screen.center())]).chain(std::iter::once(vec![wheel])).chain((0..40).map(|_| vec![])).enumerate() {
             let input = egui::RawInput { screen_rect: Some(screen), events, time: Some(n as f64 / 60.0), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
-                show(ui, &view, &[], 0.0, None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, overscroll);
+                show(ui, &view, &[], 0.0, &mut Slide::default(), None, None, Art { file_icons: &FileIcons::default(), thumbs: &Thumbnails::default() }, overscroll);
             });
             output.textures_delta.clear();
             top = output
@@ -1056,5 +1080,226 @@ pub(crate) mod tests {
         assert!(off > 480.0 - 200.0, "the last card sits at the bottom of the window: {off}");
         let on = last_card_top_after_scrolling_down(true);
         assert!(on < 200.0, "the last card can be scrolled up to the top: {on}");
+    }
+
+    // --- Sliding cards ---
+
+    /// `n` files with every card picked, so each visible card's rect is drawn as a fill.
+    fn all_picked(n: usize) -> View {
+        let names: Vec<String> = (0..n).map(|i| format!("f{i:04}.txt")).collect();
+        let mut view = listed(&[], &names.iter().map(String::as_str).collect::<Vec<_>>());
+        view.select_row(0);
+        view.extend_to(n - 1);
+        view
+    }
+
+    /// The rects of the cards on screen, from the first.
+    fn cards(ctx: &egui::Context, drawn: &Drawn) -> Vec<Rect> {
+        let picked = crate::ui::theme::row_picked(&ctx.global_style().visuals);
+        drawn.fills.iter().filter(|(_, c)| *c == picked).map(|(r, _)| *r).collect()
+    }
+
+    /// Where card `i` sits in a layout of `per_row` cards a row, from card 0's rect (same card size).
+    fn place_in(first: Rect, i: usize, per_row: usize) -> Rect {
+        let at = vec2((i % per_row) as f32 * (first.width() + GAP), (i / per_row) as f32 * (first.height() + GAP));
+        first.translate(at)
+    }
+
+    fn near(a: Rect, b: Rect) -> bool {
+        (a.min - b.min).length() < 0.01 && (a.size() - b.size()).length() < 0.01
+    }
+
+    fn at_time(time: f64) -> Sliding {
+        Sliding { time: Some(time), ..Sliding::default() }
+    }
+
+    /// A slide that has long shown `growth` in a 12 card grid; and the cards' row length then.
+    fn long_shown(ctx: &egui::Context, view: &View, growth: f32, slide: &mut Slide) -> usize {
+        draw_sliding(ctx, view, growth, slide, at_time(1.0));
+        draw_sliding(ctx, view, growth, slide, at_time(2.0)).out.shape.per_line
+    }
+
+    const T: f64 = crate::app::ZOOM_TIME;
+
+    #[test]
+    fn a_card_whose_row_changes_is_drawn_between_its_old_and_new_place_and_ends_exactly_on_the_new() {
+        let ctx = egui::Context::default();
+        let view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        let start = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
+        let new = start.out.shape.per_line;
+        assert!(new < old, "bigger cards, fewer a row: {old} then {new}");
+        let drawn = cards(&ctx, &start);
+        assert!(drawn.len() >= 9, "cards on screen: {}", drawn.len());
+        for i in [5, 8] {
+            assert!(near(drawn[i], place_in(drawn[0], i, old)), "the frame of the change still draws card {i} where it was: {:?}", drawn[i]);
+        }
+        let mid = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0 + T / 2.0));
+        let drawn = cards(&ctx, &mid);
+        for i in [5, 8] {
+            let (from, to) = (place_in(drawn[0], i, old), place_in(drawn[0], i, new));
+            let (lo, hi) = (from.min.x.min(to.min.x), from.min.x.max(to.min.x));
+            assert!(lo < drawn[i].min.x && drawn[i].min.x < hi, "card {i} across, between {from:?} and {to:?}: {:?}", drawn[i]);
+            let (lo, hi) = (from.min.y.min(to.min.y), from.min.y.max(to.min.y));
+            assert!(lo < drawn[i].min.y && drawn[i].min.y < hi, "card {i} down, between {from:?} and {to:?}: {:?}", drawn[i]);
+        }
+        assert!(near(drawn[1], place_in(drawn[0], 1, new)), "a card that keeps its place stays");
+        let end = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0 + T));
+        let drawn = cards(&ctx, &end);
+        for i in 0..9 {
+            assert!(near(drawn[i], place_in(drawn[0], i, new)), "card {i} ends on its new place: {:?}", drawn[i]);
+        }
+    }
+
+    #[test]
+    fn a_new_row_length_mid_slide_slides_on_from_where_each_card_is_drawn_then() {
+        let ctx = egui::Context::default();
+        let view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        let new = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0)).out.shape.per_line;
+        let at = 10.0 + T / 4.0;
+        let a = cards(&ctx, &draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at)));
+        let e = crate::ui::view_size::eased(10.0, at, T);
+        // Back to the small cards half way: every card goes on from the place it is drawn at.
+        let turn = draw_sliding(&ctx, &view, 0.0, &mut slide, at_time(at));
+        assert_eq!(turn.out.shape.per_line, old);
+        let b = cards(&ctx, &turn);
+        assert_ne!(a[0].size(), b[0].size(), "the cards are small again");
+        for i in [5, 8] {
+            let (from, to) = (place_in(b[0], i, old), place_in(b[0], i, new));
+            let drawn = Rect::from_min_size(from.min + (to.min - from.min) * e, b[0].size());
+            assert!(near(b[i], drawn), "card {i} not jumping to either end: {:?} for {drawn:?}", b[i]);
+        }
+        let later = cards(&ctx, &draw_sliding(&ctx, &view, 0.0, &mut slide, at_time(at + T / 2.0)));
+        assert!(later[5].min.y < b[5].min.y.max(place_in(b[0], 5, new).min.y) && later[5].min.y >= place_in(b[0], 5, old).min.y - 0.01, "heading back");
+        let end = draw_sliding(&ctx, &view, 0.0, &mut slide, at_time(at + T));
+        let drawn = cards(&ctx, &end);
+        assert!(near(drawn[5], place_in(drawn[0], 5, old)));
+    }
+
+    #[test]
+    fn cards_do_not_slide_for_a_window_resize_with_no_animation_time_or_right_after_a_snap() {
+        let ctx = egui::Context::default();
+        let view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        // A narrower window with the same size: the row is shorter, the cards are where they belong.
+        let narrow = draw_sliding(&ctx, &view, 0.0, &mut slide, Sliding { width: 400.0, ..at_time(10.0) });
+        let new = narrow.out.shape.per_line;
+        assert!(new < old);
+        let drawn = cards(&ctx, &narrow);
+        assert!(near(drawn[7], place_in(drawn[0], 7, new)), "a resize is not a zoom: {:?}", drawn[7]);
+        let after = draw_sliding(&ctx, &view, 0.0, &mut slide, Sliding { width: 400.0, ..at_time(10.01) });
+        assert!(near(cards(&ctx, &after)[7], place_in(drawn[0], 7, new)), "and nothing slides after it");
+
+        let mut slide = Slide::default();
+        long_shown(&ctx, &view, 0.0, &mut slide);
+        slide.snap();
+        let snapped = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
+        let drawn = cards(&ctx, &snapped);
+        assert!(near(drawn[5], place_in(drawn[0], 5, snapped.out.shape.per_line)), "after a snap: at once");
+
+        let mut slide = Slide::default();
+        long_shown(&ctx, &view, 0.0, &mut slide);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let now = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
+        let drawn = cards(&ctx, &now);
+        assert!(near(drawn[5], place_in(drawn[0], 5, now.out.shape.per_line)), "animation time 0: at once");
+    }
+
+    #[test]
+    fn a_sort_that_keeps_the_counts_mid_slide_draws_the_cards_where_they_belong_at_once() {
+        use crate::app::SortColumn;
+        let ctx = egui::Context::default();
+        let mut view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        let new = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0)).out.shape.per_line;
+        assert!(new < old, "bigger cards, fewer a row: {old} then {new}");
+        let at = 10.0 + T / 4.0;
+        let before = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at));
+        let drawn = cards(&ctx, &before);
+        assert!(before.texts.iter().any(|(t, ..)| t.starts_with("f0000")), "the first card holds the first name");
+        assert!(!near(drawn[8], place_in(drawn[0], 8, new)), "mid-slide, card 8 is on its way: {:?}", drawn[8]);
+        // The same cards in another order: sorted by name, the other way round.
+        view.sort_by(SortColumn::Name);
+        // Every card is where it belongs at once, and stays there on the next frames.
+        let at_once = |drawn: &[Rect]| (0..drawn.len()).all(|i| near(drawn[i], place_in(drawn[0], i, new)));
+        let sorted = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at));
+        assert_eq!(sorted.out.shape, GridShape::new(new, 0, 12), "the same shape (counts per row) after the sort");
+        assert!(sorted.texts.iter().any(|(t, ..)| t.starts_with("f0011")), "the last name is on top now");
+        assert!(!sorted.texts.iter().any(|(t, ..)| t.starts_with("f0000")), "and the first one is off screen");
+        let drawn = cards(&ctx, &sorted);
+        assert!(at_once(&drawn), "not slid from the other order: {drawn:?}");
+        let after = cards(&ctx, &draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(at + 0.001)));
+        assert!(at_once(&after), "settled: {after:?}");
+    }
+
+    #[test]
+    fn a_click_mid_slide_picks_the_card_where_it_is_drawn() {
+        let ctx = egui::Context::default();
+        let view = all_picked(12);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
+        let time = 10.0 + T / 2.0;
+        let mid = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(time));
+        let new = mid.out.shape.per_line;
+        let drawn = cards(&ctx, &mid);
+        let last = drawn.len() - 1;
+        assert!(!near(drawn[last], place_in(drawn[0], last, old)) && !near(drawn[last], place_in(drawn[0], last, new)), "mid-slide: {:?}", drawn[last]);
+        let at = drawn[last].center();
+        draw_sliding(&ctx, &view, 0.5, &mut slide, Sliding { events: vec![egui::Event::PointerMoved(at)], ..at_time(time) });
+        let press = draw_sliding(&ctx, &view, 0.5, &mut slide, Sliding { events: vec![button(at, true)], ..at_time(time) });
+        assert!(press.out.event.is_none());
+        let release = draw_sliding(&ctx, &view, 0.5, &mut slide, Sliding { events: vec![button(at, false)], ..at_time(time) });
+        assert!(matches!(release.out.event, Some(ListEvent::Select(i)) if i == last), "the card drawn there: {:?}", release.out.event.is_some());
+        // The keyboard's rows are the ones the cards are heading for.
+        assert_eq!(release.out.shape.per_line, new);
+    }
+
+    #[test]
+    fn scroll_to_selection_brings_the_card_where_it_is_drawn_into_view() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::none());
+        let mut view = all_picked(300);
+        view.select_row(250);
+        let mut slide = Slide::default();
+        long_shown(&ctx, &view, 0.0, &mut slide);
+        draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0));
+        let time = 10.0 + T / 2.0;
+        draw_sliding(&ctx, &view, 0.5, &mut slide, Sliding { scroll: Some(Scroll::Instant), ..at_time(time) });
+        draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(time));
+        let after = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(time));
+        let picked = crate::ui::theme::row_picked(&ctx.global_style().visuals);
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 480.0));
+        let on_screen: Vec<Rect> = after.fills.iter().filter(|(r, c)| *c == picked && r.intersects(window)).map(|(r, _)| *r).collect();
+        assert_eq!(on_screen.len(), 1, "the selected card is on screen: {:?}", after.fills.iter().filter(|(_, c)| *c == picked).collect::<Vec<_>>());
+        assert!(on_screen[0].min.y > 0.0 && on_screen[0].max.y <= 480.0 + 1.0, "all of it: {:?}", on_screen[0]);
+    }
+
+    #[test]
+    fn a_huge_folder_draws_the_cards_drawn_inside_the_window_mid_slide_and_only_those() {
+        let ctx = egui::Context::default();
+        let view = all_picked(3000);
+        let mut slide = Slide::default();
+        let old = long_shown(&ctx, &view, 0.0, &mut slide);
+        let new = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0)).out.shape.per_line;
+        let mid = draw_sliding(&ctx, &view, 0.5, &mut slide, at_time(10.0 + T / 2.0));
+        let drawn = cards(&ctx, &mid);
+        assert!(drawn.len() < 60, "only the visible cards: {}", drawn.len());
+        let e = crate::ui::view_size::eased(10.0, 10.0 + T / 2.0, T);
+        let expected = |i: usize| {
+            let (from, to) = (place_in(drawn[0], i, old), place_in(drawn[0], i, new));
+            Rect::from_min_size(from.min + (to.min - from.min) * e, drawn[0].size())
+        };
+        let window = Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 480.0));
+        let inside: Vec<usize> = (0..3000).filter(|i| expected(*i).intersects(window)).collect();
+        assert!(inside.len() >= 6, "{} cards inside", inside.len());
+        for i in inside {
+            assert!(drawn.iter().any(|r| near(*r, expected(i))), "card {i} is drawn inside the window at {:?}", expected(i));
+        }
     }
 }

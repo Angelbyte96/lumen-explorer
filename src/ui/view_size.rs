@@ -123,15 +123,24 @@ struct Ease {
     since: f64,
 }
 
+/// How far an easing that began at `since` has come at `now`, 0.0 to 1.0, out
+/// cubic: quick at first, settling into the end. `time` seconds long; 0 is
+/// done at once.
+pub fn eased(since: f64, now: f64, time: f64) -> f32 {
+    let done = if time > 0.0 { ((now - since) / time).clamp(0.0, 1.0) } else { 1.0 };
+    if done >= 1.0 {
+        return 1.0;
+    }
+    1.0 - (1.0 - done as f32).powi(3)
+}
+
 impl Ease {
     /// The growth `now`, `time` seconds after `since`.
     fn at(&self, now: f64, time: f64) -> f32 {
-        let done = if time > 0.0 { ((now - self.since) / time).clamp(0.0, 1.0) } else { 1.0 };
-        if done >= 1.0 {
+        let eased = eased(self.since, now, time);
+        if eased >= 1.0 {
             return self.to;
         }
-        // Out cubic: quick at first, settling into the new size.
-        let eased = 1.0 - (1.0 - done as f32).powi(3);
         self.from + (self.to - self.from) * eased
     }
 }

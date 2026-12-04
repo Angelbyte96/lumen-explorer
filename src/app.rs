@@ -80,6 +80,12 @@ pub struct View {
     pub entries: Vec<Entry>,
     /// Indices into `entries` that pass the hidden-files and text filters, in display order.
     pub rows: Vec<usize>,
+    /// A number that changes whenever `rows` are laid out again: another
+    /// folder or listing, a refresh, a sort, the filter, the hidden files, a
+    /// count-sort's totals. `layout_generation` hands it out, so telling one
+    /// layout from another costs one comparison and never hashes the rows of a
+    /// huge folder.
+    layout_generation: u64,
     /// Index into `rows`; outlined only while `unselected`.
     pub selected: Option<usize>,
     /// A click on the empty space unselected everything: the cursor stays on
@@ -564,6 +570,17 @@ impl View {
         }
     }
 
+    /// Which layout the rows on screen came from: a number that changes
+    /// whenever they are laid out again -- another listing, a refresh, a sort,
+    /// the filter, the hidden files, a count-sort's totals -- even when the
+    /// cards and their order end up identical. The Icons view compares it and
+    /// cancels a slide in progress on any change, deliberately conservative so
+    /// that a slide never starts from other cards; one comparison, so it stays
+    /// cheap for a folder of any size.
+    pub fn layout_generation(&self) -> u64 {
+        self.layout_generation
+    }
+
     /// Folders among the rows shown.
     pub fn folder_count(&self) -> usize {
         self.rows.iter().filter(|&&i| self.entry(i).is_dir).count()
@@ -804,6 +821,9 @@ impl View {
             let top = visible_rows(&self.entries, &self.totals, self.show_hidden, &self.filter, self.sort);
             (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.show_hidden, self.sort);
         }
+        // Laid out afresh: no slide crosses this rebuild, even one that ends
+        // with the same cards in the same order.
+        self.layout_generation = self.layout_generation.wrapping_add(1);
         self.selected = keep
             .and_then(|path| self.row_of_path(path))
             .or((!self.rows.is_empty()).then_some(0));
@@ -979,7 +999,16 @@ pub enum NavKind {
 const VIEW_FADE: f64 = 0.12;
 /// How long the icons of the grid take to grow or shrink to a new size, in
 /// seconds: the same short time as the fade of a new view.
-const ZOOM_TIME: f64 = VIEW_FADE;
+pub(crate) const ZOOM_TIME: f64 = VIEW_FADE;
+
+/// How long the icon grid has to ease its size and its cards this frame:
+/// `ZOOM_TIME`, or none at all when the theme turns animations off (egui's
+/// `animation_time` is 0). The one place both go by, so the icons growing and
+/// the cards sliding always stop together.
+pub(crate) fn zoom_time(ctx: &egui::Context) -> f64 {
+    if ctx.global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 }
+}
+
 /// How often the side panel reads the mounted disks again (free space moves).
 const DISKS_INTERVAL: Duration = Duration::from_secs(5);
 /// How often the drive letters are looked at, which is cheap: a drive plugged
@@ -1536,6 +1565,8 @@ pub struct LumenApp {
     shown_layout: (ui::view_size::Layout, f64),
     /// The icon growth drawn while it eases to the tab's view size.
     zoom: ui::view_size::Zoom,
+    /// What the icon grid remembers to slide its cards when the row length changes.
+    slide: ui::grid::Slide,
     /// The list's column widths.
     columns: ui::file_list::Widths,
     /// Which list columns are shown.
@@ -1673,6 +1704,7 @@ impl LumenApp {
             folder_opened_at: None,
             shown_layout: (ui::view_size::Layout::Details, f64::NEG_INFINITY),
             zoom: ui::view_size::Zoom::default(),
+            slide: ui::grid::Slide::default(),
             columns: ui::file_list::DEFAULT_WIDTHS,
             shown_columns: ui::file_list::ALL_SHOWN,
             column_order: ui::file_list::DEFAULT_ORDER,
@@ -3123,7 +3155,7 @@ impl LumenApp {
     /// What belongs to the tab on screen and must not follow it into the background.
     fn leave_tab(&mut self) {
         self.tab.used = Instant::now();
-        self.zoom.snap();
+        self.snap_icon_animations();
         self.cancel_count();
         self.rename = None;
         self.hold_absorbed = false;
@@ -3456,7 +3488,7 @@ impl LumenApp {
             let look = self.folder_views.rule_for(&listing.path).map_or(self.default_look, |rule| rule.look);
             self.tab.view_size = look.view;
             // Another folder's own size shows at once, not eased from this one's.
-            self.zoom.snap();
+            self.snap_icon_animations();
             self.tab.view.sort = look.sort;
             self.tab.look_for = Some((listing.path.clone(), look));
         }
@@ -3809,17 +3841,23 @@ impl LumenApp {
         0.35 + 0.65 * done
     }
 
+    /// Forgets what the icon grid drew: neither its size nor its cards ease
+    /// from it, whatever shows next appears at once.
+    fn snap_icon_animations(&mut self) {
+        self.zoom.snap();
+        self.slide.snap();
+    }
+
     /// The icon growth to draw at time `now`: the tab's view size once the
     /// icons have eased to it (`None` below the grid). A change of size
     /// eases from what was drawn; entering the grid, or an animation time of
     /// 0, shows it at once. Asks for the next frame only while easing.
     fn drawn_growth(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
         let Some(target) = self.tab.view_size.growth() else {
-            self.zoom.snap();
+            self.snap_icon_animations();
             return None;
         };
-        let time = if ctx.global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 };
-        let (growth, easing) = self.zoom.drawn(target, now, time);
+        let (growth, easing) = self.zoom.drawn(target, now, zoom_time(ctx));
         if easing {
             ctx.request_repaint();
         }
@@ -4200,7 +4238,7 @@ impl eframe::App for LumenApp {
                 self.refresh_disks(&ctx);
                 ctx.request_repaint_after(DISKS_WATCH);
                 self.fit_this_pc(&ctx, ui.available_rect_before_wrap().width());
-                self.zoom.snap();
+                self.snap_icon_animations();
                 if let Some(event) = ui::drives_view::show(ui, &self.drives, self.tab.drive.as_deref(), self.drive_sort, &self.drive_columns) {
                     self.handle_drives(&ctx, event);
                 }
@@ -4209,7 +4247,7 @@ impl eframe::App for LumenApp {
             if self.on_recycle_bin() {
                 // The bins' entries, read when shown, instead of a folder's list.
                 self.fit_recycle_bin(&ctx, ui.available_rect_before_wrap().width());
-                self.zoom.snap();
+                self.snap_icon_animations();
                 let look = recycle_view::Look {
                     picks: &self.tab.recycle,
                     sort: self.recycle_sort,
@@ -4237,7 +4275,7 @@ impl eframe::App for LumenApp {
             let sizes = ui::file_list::Sizes { widths: self.columns, shown: self.shown_columns, order: self.column_order, tree, overscroll: self.behavior.overscroll };
             let growth = self.drawn_growth(&ctx, ctx.input(|i| i.time));
             let lined = match (self.tab.view_size.layout(), growth) {
-                (_, Some(growth)) => Some(ui::icon_grid::show(ui, &self.tab.view, &cut, growth, scroll, self.rename.as_mut(), ui::icon_grid::Art { file_icons: &self.file_icons, thumbs: &self.thumbnails }, self.behavior.overscroll)),
+                (_, Some(growth)) => Some(ui::icon_grid::show(ui, &self.tab.view, &cut, growth, &mut self.slide, scroll, self.rename.as_mut(), ui::icon_grid::Art { file_icons: &self.file_icons, thumbs: &self.thumbnails }, self.behavior.overscroll)),
                 (ui::view_size::Layout::List, _) => Some(ui::list_view::show(ui, &self.tab.view, &cut, scroll, self.rename.as_mut(), &self.file_icons, self.behavior.overscroll)),
                 _ => None,
             };
@@ -7488,6 +7526,10 @@ mod tests {
         repaint: bool,
         /// The zoom itself asked for the next frame: it was still easing.
         easing: bool,
+        /// The slide of the cards asked for the next frame: they were still moving.
+        sliding: bool,
+        /// Every file's name as drawn, in order.
+        names: Vec<(String, egui::Rect)>,
     }
 
     /// A window frame at egui time `time` with `events`, in a folder of files named `file-NNN.txt`.
@@ -7506,7 +7548,8 @@ mod tests {
         let files: Vec<egui::Rect> = texts.iter().filter(|(t, _)| t.starts_with("file-")).map(|(_, r)| *r).collect();
         let first = texts.iter().find(|(t, _)| t == "file-000.txt").map(|(_, r)| *r).expect("the first file is drawn");
         let per_row = files.iter().filter(|r| (r.top() - first.top()).abs() < 0.5).count();
-        ZoomFrame { top: first.top(), per_row, first, repaint, easing: app.zoom.easing() }
+        let names = texts.into_iter().filter(|(t, _)| t.starts_with("file-")).collect();
+        ZoomFrame { top: first.top(), per_row, first, repaint, easing: app.zoom.easing(), sliding: app.slide.sliding(), names }
     }
 
     fn zoom_frame(ctx: &egui::Context, app: &mut LumenApp, time: f64) -> ZoomFrame {
@@ -7631,7 +7674,8 @@ mod tests {
         let mid = zoom_frame(&ctx, &mut app, 10.04);
         let xl = settled_at("app-zoom-keys-xl", 100);
         assert!(mid.top > m.top && mid.top < xl.top);
-        assert_eq!(app.grid.map(|g| g.per_line), Some(mid.per_row), "the arrows use the row length drawn this frame");
+        let rows = app.grid.map(|g| g.per_line).unwrap();
+        assert!(rows <= mid.per_row, "the arrows use the row length the cards are sliding to ({rows}), the rows drawn are on their way ({})", mid.per_row);
         assert!(m.per_row > xl.per_row, "fewer cards fit as they grow ({} to {})", m.per_row, xl.per_row);
 
         // A click on the first file, drawn mid-way: its card is where it is drawn.
@@ -7646,13 +7690,112 @@ mod tests {
         // Down moves a row of the drawn length, Right one card.
         app.handle_action(&ctx, Action::Move(1));
         let down = app.tab.view.selected.unwrap();
-        assert_eq!(down, app.tab.view.rows.iter().position(|&i| app.tab.view.entry(i).name == "file-000.txt").unwrap() + mid.per_row);
+        assert_eq!(down, app.tab.view.rows.iter().position(|&i| app.tab.view.entry(i).name == "file-000.txt").unwrap() + rows);
         app.handle_action(&ctx, Action::Side(1));
         assert_eq!(app.tab.view.selected, Some(down + 1));
         app.tab.view.scroll = Some(Scroll::Instant);
         let after = zoom_frame(&ctx, &mut app, 10.06);
         assert!(after.top > mid.top, "still animating after the keys");
         assert!(app.tab.view.selected.is_some());
+    }
+
+    /// Frames of the zoom every 4 ms from `from` to the end of the easing and a bit more; the first one
+    /// where the cards are drawn in rows of another length than the grid is heading for, if any.
+    fn first_lagging_frame(ctx: &egui::Context, app: &mut LumenApp, from: f64) -> Option<(f64, ZoomFrame)> {
+        for step in 0..40 {
+            let time = from + f64::from(step) * 0.004;
+            let frame = zoom_frame(ctx, app, time);
+            if app.grid.is_some_and(|g| g.per_line != frame.per_row) {
+                return Some((time, frame));
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn when_a_size_change_changes_the_row_length_the_cards_slide_and_clicks_and_keys_follow_what_is_drawn() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-slide", 30);
+        let m = zoom_frame(&ctx, &mut app, 4.0);
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        let (time, start) = first_lagging_frame(&ctx, &mut app, 10.004).expect("the row length changed on some frame of the zoom, and the cards lagged behind it");
+        let target = app.grid.unwrap().per_line;
+        assert!(start.per_row > target && start.per_row < m.per_row + 1, "still in the old rows: {} (heading for {target})", start.per_row);
+        assert!(start.sliding, "sliding: the slide asks for the next frame");
+        assert!(start.repaint, "and that frame is drawn at once");
+
+        // Mid-slide: a click on the last card drawn, where it is drawn, picks it.
+        let mid = zoom_frame(&ctx, &mut app, time + ZOOM_TIME / 2.0);
+        assert!(mid.sliding);
+        // A click where a card is drawn picks that card (the one on top where cards overlap mid-slide):
+        // some card that has moved from where it began is picked by a click on its name as drawn.
+        let at = time + ZOOM_TIME / 2.0;
+        let mut candidates: Vec<(String, egui::Rect)> = mid.names.iter().filter(|(_, r)| ctx.content_rect().contains(r.center())).cloned().collect();
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut picked = None;
+        for (name, rect) in candidates {
+            let button = |pressed| egui::Event::PointerButton { pos: rect.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            zoom_frame_with(&ctx, &mut app, at, vec![egui::Event::PointerMoved(rect.center())]);
+            zoom_frame_with(&ctx, &mut app, at, vec![button(true)]);
+            zoom_frame_with(&ctx, &mut app, at, vec![button(false)]);
+            if app.tab.view.selected_entry().is_some_and(|e| e.name == name) {
+                picked = Some((name, rect));
+                break;
+            }
+        }
+        let (name, rect) = picked.expect("a click on a card where it is drawn picks it");
+        let began = start.names.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).expect("it was drawn when the slide began");
+        assert!((rect.min - began.min).length() > 1.0, "{name} had moved from {began:?} to {rect:?}");
+
+        // The arrows count the rows the cards are heading for.
+        let (index, rows) = (app.tab.view.selected.unwrap(), app.grid.unwrap().per_line);
+        app.handle_action(&ctx, Action::Move(1));
+        assert_eq!(app.tab.view.selected, Some(index + rows));
+        app.handle_action(&ctx, Action::Side(1));
+        assert_eq!(app.tab.view.selected, Some(index + rows + 1));
+
+        assert_eq!(app.tab.view_size, ViewSize::new(100), "the stored size is the target throughout");
+    }
+
+    #[test]
+    fn cards_do_not_slide_entering_the_grid_from_the_list_or_with_no_animation_time() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-slide-list", 20);
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        assert!(first_lagging_frame(&ctx, &mut app, 10.004).is_none(), "List to XL Icons: no sliding");
+
+        let (ctx, mut app) = zoomed_app("app-slide-no-time", 30);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        assert!(first_lagging_frame(&ctx, &mut app, 10.004).is_none(), "animation time 0: no sliding");
+    }
+
+    #[test]
+    fn a_size_change_during_the_slide_goes_on_without_jumping_and_ends_in_the_rows_of_the_target() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-slide-retarget", 30);
+        let m = zoom_frame(&ctx, &mut app, 4.0);
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        let (time, _) = first_lagging_frame(&ctx, &mut app, 10.004).expect("a slide");
+        zoom_frame(&ctx, &mut app, time + 0.02);
+        app.tab.view_size = ViewSize::new(30);
+        let turned = zoom_frame(&ctx, &mut app, time + 0.02);
+        assert!(turned.sliding || turned.easing, "turned back: still moving");
+        for later in 1..4 {
+            zoom_frame(&ctx, &mut app, time + f64::from(later));
+        }
+        let end = zoom_frame(&ctx, &mut app, time + 4.0);
+        assert_eq!((end.per_row, end.top), (m.per_row, m.top), "back to where it began");
+        // Settled: neither the zoom nor the slide asks for a frame (background
+        // work, such as Windows' shell icons, may still ask for one of its own).
+        ctx.request_repaint();
+        let settled = zoom_frame(&ctx, &mut app, time + 5.0);
+        assert!(settled.repaint, "the background asked for a frame: the whole window draws again");
+        assert!(!settled.sliding && !settled.easing, "nothing asked for once the cards have settled");
     }
 
     #[test]
