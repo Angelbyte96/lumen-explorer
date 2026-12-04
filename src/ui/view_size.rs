@@ -107,7 +107,14 @@ impl ViewSize {
 /// out. A new size mid-way eases on from the growth drawn at that moment.
 /// Pure and driven by explicit times, so it tests without a clock.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Zoom(Option<Ease>);
+pub struct Zoom {
+    ease: Option<Ease>,
+    /// Whether [`Zoom::drawn`] last found the growth still on its way, so that
+    /// frame asked for the next one. How the tests read the zoom's own repaint
+    /// need, apart from the rest of the app's.
+    #[cfg(test)]
+    easing: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Ease {
@@ -133,21 +140,37 @@ impl Zoom {
     /// Forgets what was drawn: the next growth shows at once. For when the
     /// grid was not on screen, or another folder or tab brings its own size.
     pub fn snap(&mut self) {
-        self.0 = None;
+        self.ease = None;
+        #[cfg(test)]
+        {
+            self.easing = false;
+        }
+    }
+
+    /// Whether the growth last drawn was still on its way, so that frame asked
+    /// for the next one: what a grid at its size does not do.
+    #[cfg(test)]
+    pub fn easing(self) -> bool {
+        self.easing
     }
 
     /// The growth to draw at `now` while heading to `target`, and whether it
     /// is still on its way. `time` is how long an easing takes; 0 shows
     /// `target` at once. The first call after `snap` shows `target` at once.
     pub fn drawn(&mut self, target: f32, now: f64, time: f64) -> (f32, bool) {
-        let ease = match self.0 {
+        let ease = match self.ease {
             Some(ease) if time > 0.0 && ease.to == target => ease,
             Some(ease) if time > 0.0 => Ease { from: ease.at(now, time), to: target, since: now },
             _ => Ease { from: target, to: target, since: now },
         };
-        self.0 = Some(ease);
+        self.ease = Some(ease);
         let growth = ease.at(now, time);
-        (growth, growth != target)
+        let easing = growth != target;
+        #[cfg(test)]
+        {
+            self.easing = easing;
+        }
+        (growth, easing)
     }
 }
 
@@ -185,6 +208,23 @@ mod tests {
         assert_eq!(zoom.drawn(1.0, 2.0, 0.1), (1.0, false), "after a snap: no easing from before");
         assert_eq!(zoom.drawn(0.25, 3.0, 0.0), (0.25, false), "no time: at once");
         assert_eq!(zoom.drawn(0.75, 3.0, 0.1), (0.25, true), "and easing carries on from there once time is back");
+    }
+
+    #[test]
+    fn the_drawn_growth_says_whether_that_frame_asks_for_the_next_one() {
+        const TIME: f64 = 0.1;
+        let mut zoom = Zoom::default();
+        assert!(!zoom.easing(), "nothing drawn yet: nothing to wait for");
+        zoom.drawn(0.0, 1.0, TIME);
+        assert!(!zoom.easing(), "the first size shows at once");
+        zoom.drawn(1.0, 10.0, TIME);
+        assert!(zoom.easing(), "a new size eases: that frame asks for the next one");
+        zoom.drawn(1.0, 10.5, TIME);
+        assert!(!zoom.easing(), "settled: the zoom asks for nothing");
+        zoom.snap();
+        assert!(!zoom.easing(), "forgotten: nothing is on its way");
+        zoom.drawn(1.0, 11.0, 0.0);
+        assert!(!zoom.easing(), "no animation time: at once");
     }
 
     #[test]
