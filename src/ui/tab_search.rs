@@ -280,6 +280,19 @@ mod tests {
         crate::ui::testing::assert_picked_see_through(&ctx, &shapes);
     }
 
+    #[test]
+    fn the_selected_search_reads_in_the_strong_text_on_the_see_through_accent() {
+        let entries = tabs();
+        let (ctx, mut search) = opened(&entries);
+        step(&ctx, &mut search, &entries, vec![Event::Text("docs".into())]);
+        step(&ctx, &mut search, &entries, key_with(Key::A, Modifiers::COMMAND));
+        let mut shapes = Vec::new();
+        for _ in 0..60 {
+            shapes = run(&ctx, vec![], |ui| search.show(ui.ctx(), &entries)).1;
+        }
+        crate::ui::testing::assert_selection_see_through(&ctx, &shapes, "docs");
+    }
+
     fn key_with(key: Key, modifiers: Modifiers) -> Vec<Event> {
         let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         vec![event(true), event(false)]

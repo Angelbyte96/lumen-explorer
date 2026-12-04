@@ -169,8 +169,9 @@ pub mod testing {
         assert!(!fills.contains(&visuals.selection.bg_fill), "no solid accent: {fills:?}");
     }
 
-    /// The selected part of the field showing `text` is painted like a picked
-    /// row: the see-through accent behind, the ordinary text colour on it.
+    /// The selected part of the popup field showing `text` is painted in
+    /// [`crate::ui::theme::popup_text_selection`]: the see-through accent
+    /// behind, the strong text colour on it.
     pub fn assert_selection_see_through(ctx: &egui::Context, shapes: &[egui::epaint::ClippedShape], text: &str) {
         fn find(shape: &egui::Shape, text: &str) -> Option<std::sync::Arc<egui::Galley>> {
             match shape {
@@ -182,7 +183,9 @@ pub mod testing {
         let galley = shapes.iter().find_map(|s| find(&s.shape, text)).unwrap_or_else(|| panic!("{text:?} not painted"));
         let colors: Vec<egui::Color32> = galley.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter().map(|v| v.color)).collect();
         let visuals = ctx.global_style().visuals.clone();
-        assert!(colors.contains(&crate::ui::theme::row_picked(&visuals)), "see-through accent behind: {colors:?}");
+        let (fill, selected) = crate::ui::theme::popup_text_selection(&visuals);
+        assert!(colors.contains(&fill), "see-through accent behind: {colors:?}");
+        assert!(colors.contains(&selected), "strong text on it: {colors:?}");
         assert!(!colors.contains(&visuals.selection.bg_fill), "no solid accent: {colors:?}");
         assert!(!colors.contains(&visuals.selection.stroke.color), "not the on-accent text: {colors:?}");
     }
