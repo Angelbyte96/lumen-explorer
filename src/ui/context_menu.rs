@@ -195,7 +195,9 @@ impl ContextMenu {
             let visuals = ui.visuals();
             let color = if item.enabled { visuals.text_color() } else { visuals.weak_text_color() };
             let job = marked_name(&row.label, &row.marks, color, visuals.hyperlink_color, font.clone());
-            let fill = if cursor == Some(index) { visuals.selection.bg_fill } else { egui::Color32::TRANSPARENT };
+            // See-through, like the path popup's picked row, so the marked letters
+            // (in the link colour, which some schemes share with the accent) still read.
+            let fill = if cursor == Some(index) { crate::ui::theme::row_picked(visuals) } else { egui::Color32::TRANSPARENT };
             let marker = match &item.kind {
                 Kind::Sub(_) if self.menu.rows().get(index + 1).is_some_and(|next| next.depth > row.depth) => OPEN,
                 Kind::Sub(_) => CLOSED,
@@ -295,6 +297,52 @@ mod tests {
             ],
             egui::pos2(100.0, 100.0),
         )
+    }
+
+    /// The cursor row is lit with the see-through accent, like the path
+    /// popup's, and the letters the search marked keep the link colour on it:
+    /// on egui's solid accent they matched it in some schemes.
+    #[test]
+    fn the_cursor_row_is_lit_see_through_and_its_marked_letters_keep_the_link_colour() {
+        for scheme in [crate::ui::theme::Scheme::Sirius, crate::ui::theme::Scheme::Gentleman] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(scheme.visuals(egui::Theme::Dark));
+            let visuals = ctx.global_style().visuals.clone();
+            let mut menu = sample();
+            step(&ctx, &mut menu, vec![]);
+            step(&ctx, &mut menu, vec![Event::Text("op".into())]);
+            let mut shapes = Vec::new();
+            // Long enough for the menu to finish fading in.
+            for frame in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), time: Some(frame as f64), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    menu.show(ui.ctx());
+                });
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            assert_eq!(menu.menu.cursor(), Some(0), "the match is the cursor");
+            let row = row_rect(&ctx, 0);
+            let fills: Vec<egui::Color32> = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.contains(row.center()) && r.fill.a() > 0 => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            let name = scheme.name();
+            assert!(fills.contains(&crate::ui::theme::row_picked(&visuals)), "{name}: the cursor row is lit see-through: {fills:?}");
+            assert!(!fills.contains(&visuals.selection.bg_fill), "{name}: no solid accent behind it: {fills:?}");
+            let sections = shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Open" => Some(t.galley.job.sections.iter().map(|s| (s.byte_range.clone(), s.format.color)).collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .expect("the label is drawn");
+            assert_eq!(sections.first().map(|(_, c)| *c), Some(visuals.hyperlink_color), "{name}: the typed letters are marked: {sections:?}");
+            assert_eq!(sections.last().map(|(_, c)| *c), Some(visuals.text_color()), "{name}: the rest keeps the text colour: {sections:?}");
+        }
     }
 
     fn step(ctx: &egui::Context, menu: &mut ContextMenu, events: Vec<Event>) -> Option<MenuEvent> {

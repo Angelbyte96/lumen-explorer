@@ -245,11 +245,23 @@ pub fn show(ui: &mut egui::Ui, rows: &[DriveRow], selected: Option<&Path>, sort:
             })
             .body(|mut body| {
                 file_list::light_hovered_rows(body.ui_mut());
+                let clip = body.ui_mut().clip_rect();
                 body.rows(row_height, rows.len(), |mut row| {
                     let i = row.index();
                     let drive = &rows[i];
-                    row.set_selected(selected == Some(drive.path.as_path()));
+                    // A picked drive is lit cell by cell like a picked row of the
+                    // list, not with egui's solid accent (`set_selected`): the
+                    // Percent Full bar reads the accent from the same colours, and
+                    // the text would turn to the on-accent colour.
+                    let picked = selected == Some(drive.path.as_path());
+                    if picked {
+                        row.set_hovered(false);
+                    }
+                    let mut picked_slots = Vec::new();
                     row.col(|ui| {
+                        if picked {
+                            picked_slots.push(file_list::picked_cell_slot(ui));
+                        }
                         file_list::edge_cell(ui, 0, COLUMNS.len(), |ui| {
                             // Not selectable, or the text would take the row's click.
                             ui.add(egui::Label::new(DISK).selectable(false));
@@ -259,6 +271,9 @@ pub fn show(ui: &mut egui::Ui, rows: &[DriveRow], selected: Option<&Path>, sort:
                     // Only Size is right-aligned: Free Space beside it would read as one column.
                     for (text, right) in [(drive.kind, false), (&drive.fs, false), (&drive.free, false), (&drive.size, true)] {
                         row.col(|ui| {
+                            if picked {
+                                picked_slots.push(file_list::picked_cell_slot(ui));
+                            }
                             if right {
                                 file_list::number_cell(ui, text);
                             } else {
@@ -267,6 +282,9 @@ pub fn show(ui: &mut egui::Ui, rows: &[DriveRow], selected: Option<&Path>, sort:
                         });
                     }
                     row.col(|ui| {
+                        if picked {
+                            picked_slots.push(file_list::picked_cell_slot(ui));
+                        }
                         file_list::edge_cell(ui, COLUMNS.len() - 1, COLUMNS.len(), |ui| {
                             if let Some(used) = drive.used {
                                 let width = ui.available_width();
@@ -275,6 +293,7 @@ pub fn show(ui: &mut egui::Ui, rows: &[DriveRow], selected: Option<&Path>, sort:
                         });
                     });
                     let response = row.response();
+                    file_list::paint_picked_cells(&response, clip, picked_slots);
                     if response.secondary_clicked() {
                         event = Some(DrivesEvent::Menu(i));
                     } else if response.double_clicked() {
@@ -729,6 +748,58 @@ mod tests {
             };
             assert_eq!(shown_in("54.3%"), [on_accent], "over the filled part, selected {selected:?}");
             assert_eq!(shown_in("0%"), [plain], "over the empty track, selected {selected:?}");
+        }
+    }
+
+    /// A selected drive is lit like a picked row of Details, cell by cell: the
+    /// see-through accent, not egui's solid one, and its name keeps its colours.
+    /// (Not the whole body's selection colour: the Percent Full bar reads it.)
+    #[test]
+    fn a_selected_drive_is_lit_like_a_picked_cell_and_its_name_keeps_its_colours() {
+        fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::epaint::ClippedShape> {
+            shapes
+                .into_iter()
+                .flat_map(|egui::epaint::ClippedShape { clip_rect, shape }| match shape {
+                    egui::Shape::Vec(parts) => flat(parts.into_iter().map(|shape| egui::epaint::ClippedShape { clip_rect, shape }).collect()),
+                    shape => vec![egui::epaint::ClippedShape { clip_rect, shape }],
+                })
+                .collect()
+        }
+        let rows = two_drives();
+        // A striped row and a plain one.
+        for (picked, name) in [("C:\\", "Windows (C:)"), ("D:\\", "Unidad de USB (D:)")] {
+            let ctx = egui::Context::default();
+            // A scheme whose stripes are opaque.
+            ctx.set_visuals(crate::ui::theme::Scheme::Gentleman.visuals(egui::Theme::Dark));
+            let visuals = ctx.global_style().visuals.clone();
+            let shapes = flat(settled(&ctx, &rows, Some(Path::new(picked))));
+            let plain = flat(settled(&ctx, &rows, None));
+            let text = |shapes: &[egui::epaint::ClippedShape]| {
+                shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some(t.clone()),
+                    _ => None,
+                })
+            };
+            let label = text(&shapes).expect("the name is drawn");
+            let y = label.pos.y + label.galley.size().y / 2.0;
+            let fill = crate::ui::theme::row_picked(&visuals);
+            // On the name and on a later cell (the Percent Full bar has the accent on purpose).
+            let size = text_rect(&shapes, if picked == "C:\\" { "461.2 GB" } else { "1.8 GB" });
+            for at in [egui::pos2(label.pos.x, y), egui::pos2(size.min.x, y)] {
+                let rects: Vec<&egui::epaint::RectShape> = shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.rect.contains(at) && s.clip_rect.contains(at) && r.fill.a() > 0 => Some(r),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(rects.iter().any(|r| r.fill == fill), "{picked} at {at:?}: lit with the see-through accent: {rects:?}");
+                assert!(rects.iter().all(|r| r.fill != visuals.selection.bg_fill), "{picked} at {at:?}: no solid accent behind the row: {rects:?}");
+            }
+            let colour = |t: &egui::epaint::TextShape| t.override_text_color.unwrap_or(t.fallback_color);
+            let (lit, unlit) = (colour(&label), colour(&text(&plain).unwrap()));
+            assert_ne!(lit, crate::ui::theme::on_accent(&visuals), "{picked}: the name is not drawn in the on-accent colour");
+            assert_eq!(lit, unlit, "{picked}: the name keeps the colour it has unselected");
         }
     }
 
