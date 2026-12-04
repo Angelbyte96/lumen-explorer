@@ -305,6 +305,32 @@ mod tests {
         assert!(!entries.iter().find(|e| e.name == "zeta.txt").unwrap().hidden);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_hidden_and_system_attributes_are_read_on_windows() {
+        let dir = crate::fs::ops::tests::fresh_fixture("lister-attributes");
+        for name in ["plain.txt", "hidden.txt", "system.txt", "protected.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let attrib = |flags: &[&str], name: &str| {
+            let status = std::process::Command::new("attrib").args(flags).arg(dir.join(name)).status().unwrap();
+            assert!(status.success(), "attrib {flags:?} {name}");
+        };
+        attrib(&["+h"], "hidden.txt");
+        attrib(&["+s"], "system.txt");
+        attrib(&["+h", "+s"], "protected.txt");
+        let entries = read_entries(&dir).unwrap();
+        let flags = |name: &str| entries.iter().find(|e| e.name == name).map(|e| (e.hidden, e.system)).unwrap();
+        assert_eq!(flags("plain.txt"), (false, false));
+        assert_eq!(flags("hidden.txt"), (true, false), "the hidden attribute hides it");
+        assert_eq!(flags("system.txt"), (false, true), "the system attribute alone is shown");
+        assert_eq!(flags("protected.txt"), (true, true), "protected");
+        attrib(&["-h", "-s"], "protected.txt");
+        attrib(&["-h"], "hidden.txt");
+        attrib(&["-s"], "system.txt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A link named `link` in `dir` to `target`; false when the system does not let
     /// this user make links (Windows without Developer Mode).
     fn link(dir: &Path, target: &Path, folder: bool) -> bool {
