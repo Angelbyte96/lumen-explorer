@@ -977,6 +977,9 @@ pub enum NavKind {
 /// How long a newly picked view takes to fade in, in seconds: short, so the
 /// switch still feels instant.
 const VIEW_FADE: f64 = 0.12;
+/// How long the icons of the grid take to grow or shrink to a new size, in
+/// seconds: the same short time as the fade of a new view.
+const ZOOM_TIME: f64 = VIEW_FADE;
 /// How often the side panel reads the mounted disks again (free space moves).
 const DISKS_INTERVAL: Duration = Duration::from_secs(5);
 /// How often the drive letters are looked at, which is cheap: a drive plugged
@@ -1531,6 +1534,8 @@ pub struct LumenApp {
     /// The view last drawn and when (egui time, seconds) the list started
     /// showing it: a new view fades in for `VIEW_FADE`.
     shown_layout: (ui::view_size::Layout, f64),
+    /// The icon growth drawn while it eases to the tab's view size.
+    zoom: ui::view_size::Zoom,
     /// The list's column widths.
     columns: ui::file_list::Widths,
     /// Which list columns are shown.
@@ -1667,6 +1672,7 @@ impl LumenApp {
             grid: None,
             folder_opened_at: None,
             shown_layout: (ui::view_size::Layout::Details, f64::NEG_INFINITY),
+            zoom: ui::view_size::Zoom::default(),
             columns: ui::file_list::DEFAULT_WIDTHS,
             shown_columns: ui::file_list::ALL_SHOWN,
             column_order: ui::file_list::DEFAULT_ORDER,
@@ -3117,6 +3123,7 @@ impl LumenApp {
     /// What belongs to the tab on screen and must not follow it into the background.
     fn leave_tab(&mut self) {
         self.tab.used = Instant::now();
+        self.zoom.snap();
         self.cancel_count();
         self.rename = None;
         self.hold_absorbed = false;
@@ -3448,6 +3455,8 @@ impl LumenApp {
         if listing.result.is_ok() && self.tab.look_for.as_ref().is_none_or(|(folder, _)| *folder != listing.path) {
             let look = self.folder_views.rule_for(&listing.path).map_or(self.default_look, |rule| rule.look);
             self.tab.view_size = look.view;
+            // Another folder's own size shows at once, not eased from this one's.
+            self.zoom.snap();
             self.tab.view.sort = look.sort;
             self.tab.look_for = Some((listing.path.clone(), look));
         }
@@ -3798,6 +3807,23 @@ impl LumenApp {
         }
         let done = ((now - self.shown_layout.1) / VIEW_FADE).clamp(0.0, 1.0) as f32;
         0.35 + 0.65 * done
+    }
+
+    /// The icon growth to draw at time `now`: the tab's view size once the
+    /// icons have eased to it (`None` below the grid). A change of size
+    /// eases from what was drawn; entering the grid, or an animation time of
+    /// 0, shows it at once. Asks for the next frame only while easing.
+    fn drawn_growth(&mut self, ctx: &egui::Context, now: f64) -> Option<f32> {
+        let Some(target) = self.tab.view_size.growth() else {
+            self.zoom.snap();
+            return None;
+        };
+        let time = if ctx.global_style().animation_time > 0.0 { ZOOM_TIME } else { 0.0 };
+        let (growth, easing) = self.zoom.drawn(target, now, time);
+        if easing {
+            ctx.request_repaint();
+        }
+        Some(growth)
     }
 
     /// Select Typed Item: `c` joins the prefix typed in quick succession and
@@ -4174,6 +4200,7 @@ impl eframe::App for LumenApp {
                 self.refresh_disks(&ctx);
                 ctx.request_repaint_after(DISKS_WATCH);
                 self.fit_this_pc(&ctx, ui.available_rect_before_wrap().width());
+                self.zoom.snap();
                 if let Some(event) = ui::drives_view::show(ui, &self.drives, self.tab.drive.as_deref(), self.drive_sort, &self.drive_columns) {
                     self.handle_drives(&ctx, event);
                 }
@@ -4182,6 +4209,7 @@ impl eframe::App for LumenApp {
             if self.on_recycle_bin() {
                 // The bins' entries, read when shown, instead of a folder's list.
                 self.fit_recycle_bin(&ctx, ui.available_rect_before_wrap().width());
+                self.zoom.snap();
                 let look = recycle_view::Look {
                     picks: &self.tab.recycle,
                     sort: self.recycle_sort,
@@ -4207,7 +4235,8 @@ impl eframe::App for LumenApp {
                 self.tab.view.fold_all();
             }
             let sizes = ui::file_list::Sizes { widths: self.columns, shown: self.shown_columns, order: self.column_order, tree, overscroll: self.behavior.overscroll };
-            let lined = match (self.tab.view_size.layout(), self.tab.view_size.growth()) {
+            let growth = self.drawn_growth(&ctx, ctx.input(|i| i.time));
+            let lined = match (self.tab.view_size.layout(), growth) {
                 (_, Some(growth)) => Some(ui::icon_grid::show(ui, &self.tab.view, &cut, growth, scroll, self.rename.as_mut(), ui::icon_grid::Art { file_icons: &self.file_icons, thumbs: &self.thumbnails }, self.behavior.overscroll)),
                 (ui::view_size::Layout::List, _) => Some(ui::list_view::show(ui, &self.tab.view, &cut, scroll, self.rename.as_mut(), &self.file_icons, self.behavior.overscroll)),
                 _ => None,
@@ -7443,6 +7472,187 @@ mod tests {
         assert!(app.list_opacity(20.0) < 1.0, "List to M Icons is another view");
         app.tab.view_size = ViewSize::new(80);
         assert_eq!(app.list_opacity(20.0 + VIEW_FADE), 1.0, "M to XL grows the icons, no new fade");
+    }
+
+    /// What one window frame of the Icons view drew, and asked for.
+    struct ZoomFrame {
+        /// How far down the first file's name sits: the icon's side and the air above it.
+        top: f32,
+        /// Cards drawn along the first row of files.
+        per_row: usize,
+        /// The first file's name, as drawn.
+        first: egui::Rect,
+        /// The next frame was asked for at once. Anything in the app may ask for
+        /// one (on Windows the shell's icons, a thumbnail or a disk read), so a
+        /// settled grid may still find this true.
+        repaint: bool,
+        /// The zoom itself asked for the next frame: it was still easing.
+        easing: bool,
+    }
+
+    /// A window frame at egui time `time` with `events`, in a folder of files named `file-NNN.txt`.
+    fn zoom_frame_with(ctx: &egui::Context, app: &mut LumenApp, time: f64, events: Vec<egui::Event>) -> ZoomFrame {
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput { time: Some(time), events, screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        output.textures_delta.clear();
+        let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2())));
+            }
+        }
+        let files: Vec<egui::Rect> = texts.iter().filter(|(t, _)| t.starts_with("file-")).map(|(_, r)| *r).collect();
+        let first = texts.iter().find(|(t, _)| t == "file-000.txt").map(|(_, r)| *r).expect("the first file is drawn");
+        let per_row = files.iter().filter(|r| (r.top() - first.top()).abs() < 0.5).count();
+        ZoomFrame { top: first.top(), per_row, first, repaint, easing: app.zoom.easing() }
+    }
+
+    fn zoom_frame(ctx: &egui::Context, app: &mut LumenApp, time: f64) -> ZoomFrame {
+        zoom_frame_with(ctx, app, time, vec![])
+    }
+
+    /// An app in the Icons view at `percent`, settled long ago.
+    fn zoomed_app(name: &str, percent: u8) -> (egui::Context, LumenApp) {
+        let dir = crate::fs::ops::tests::fresh_fixture(name);
+        for n in 0..100 {
+            std::fs::write(dir.join(format!("file-{n:03}.txt")), "x").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut app = LumenApp::new(&ctx, dir.clone(), false);
+        let listing = Listing { id: 0, path: dir.clone(), result: Ok(fs::lister::read_entries(&dir).unwrap()), elapsed: Duration::ZERO };
+        app.tab.view.apply_listing(listing, None);
+        app.tab.shown_id = app.tab.lister.latest_id();
+        app.tab.look_for = Some((dir, Look::default()));
+        app.tab.view_size = ui::view_size::ViewSize::new(percent);
+        for time in [1.0, 2.0, 3.0] {
+            zoom_frame(&ctx, &mut app, time);
+        }
+        (ctx, app)
+    }
+
+    /// What a grid that has long shown `percent` draws.
+    fn settled_at(name: &str, percent: u8) -> ZoomFrame {
+        let (ctx, mut app) = zoomed_app(name, percent);
+        zoom_frame(&ctx, &mut app, 4.0)
+    }
+
+    /// Proves the frame-wide repaint need is not the zoom's: something else in
+    /// the app asking for a frame (on Windows the shell's icons, a thumbnail, a
+    /// disk read) makes the whole window draw again, while the zoom, settled,
+    /// has nothing to ask for. The T1 assertions read that need of the zoom's,
+    /// so they hold on every platform.
+    #[test]
+    fn a_frame_the_background_asks_for_is_not_the_zoom_asking_for_one() {
+        let (ctx, mut app) = zoomed_app("app-zoom-background", 30);
+        ctx.request_repaint();
+        let asked = zoom_frame(&ctx, &mut app, 4.0);
+        assert!(asked.repaint, "the background asked for a frame: the whole window draws again");
+        assert!(!asked.easing, "the zoom asked for none: it draws the size it has");
+    }
+
+    #[test]
+    fn changing_the_icon_size_eases_the_drawn_cards_to_the_new_size_and_asks_for_frames_only_meanwhile() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-zoom-ease", 30);
+        let m = zoom_frame(&ctx, &mut app, 4.0);
+        assert!(!m.easing, "settled: the zoom asks for no frame");
+        let xl = settled_at("app-zoom-ease-xl", 100).top;
+        assert!(xl > m.top + 100.0, "XL cards are far taller: {xl} against {}", m.top);
+
+        app.tab.view_size = ViewSize::new(100);
+        let start = zoom_frame(&ctx, &mut app, 10.0);
+        assert_eq!(start.top, m.top, "the change frame starts from the old size");
+        assert!(start.easing, "animating: the zoom asks for the next frame");
+        assert!(start.repaint, "and that frame is drawn at once");
+        let mid = zoom_frame(&ctx, &mut app, 10.04);
+        assert!(mid.top > m.top && mid.top < xl, "mid-animation, between old and new: {} in ({}, {xl})", mid.top, m.top);
+        assert!(mid.easing);
+        let later = zoom_frame(&ctx, &mut app, 10.08);
+        assert!(later.top > mid.top && later.top <= xl, "still growing: {} after {}", later.top, mid.top);
+        let done = zoom_frame(&ctx, &mut app, 10.5);
+        assert_eq!(done.top, xl, "ends exactly at the target");
+        assert!(!zoom_frame(&ctx, &mut app, 10.6).easing, "settled again: the zoom asks for no frame");
+        assert_eq!(app.tab.view_size, ViewSize::new(100), "the stored size is the target throughout");
+
+        app.tab.view_size = ViewSize::new(30);
+        zoom_frame(&ctx, &mut app, 20.0);
+        assert!(zoom_frame(&ctx, &mut app, 20.04).top < xl, "shrinking eases too");
+        assert_eq!(zoom_frame(&ctx, &mut app, 20.5).top, m.top);
+    }
+
+    #[test]
+    fn a_change_during_the_animation_goes_on_from_the_size_drawn_then() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-zoom-retarget", 30);
+        let m = zoom_frame(&ctx, &mut app, 4.0).top;
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        let mid = zoom_frame(&ctx, &mut app, 10.05).top;
+        assert!(mid > m);
+        // Turned back half way: no jump to either end.
+        app.tab.view_size = ViewSize::new(30);
+        assert_eq!(zoom_frame(&ctx, &mut app, 10.05).top, mid, "the frame of the change keeps the size drawn");
+        let back = zoom_frame(&ctx, &mut app, 10.08).top;
+        assert!(back < mid && back > m, "heads back from {mid}: {back}");
+        assert_eq!(zoom_frame(&ctx, &mut app, 11.0).top, m);
+    }
+
+    #[test]
+    fn entering_the_grid_from_the_list_or_with_no_animation_time_shows_the_new_size_at_once() {
+        use ui::view_size::ViewSize;
+        let xl = settled_at("app-zoom-ref", 100).top;
+        let (ctx, mut app) = zoomed_app("app-zoom-from-list", 20);
+        app.tab.view_size = ViewSize::new(100);
+        let first = zoom_frame(&ctx, &mut app, 10.0);
+        assert_eq!(first.top, xl, "List to XL Icons: only the view's fade, no growing");
+        // Inside the grid, a later change of size is the one that eases.
+        app.tab.view_size = ViewSize::new(30);
+        zoom_frame(&ctx, &mut app, 11.0);
+        let mid = zoom_frame(&ctx, &mut app, 11.04).top;
+        assert!(mid < xl && mid > zoom_frame(&ctx, &mut app, 12.0).top, "XL to M inside the grid eases: {mid}");
+
+        let (ctx, mut app) = zoomed_app("app-zoom-no-time", 30);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        app.tab.view_size = ViewSize::new(100);
+        let now = zoom_frame(&ctx, &mut app, 10.0);
+        assert_eq!(now.top, xl, "animation time 0: no easing");
+        assert!(!zoom_frame(&ctx, &mut app, 10.01).easing, "no time: the zoom asks for no frame");
+    }
+
+    #[test]
+    fn selection_scrolling_and_the_arrows_work_and_match_the_drawing_mid_animation() {
+        use ui::view_size::ViewSize;
+        let (ctx, mut app) = zoomed_app("app-zoom-keys", 30);
+        let m = zoom_frame(&ctx, &mut app, 4.0);
+        app.tab.view_size = ViewSize::new(100);
+        zoom_frame(&ctx, &mut app, 10.0);
+        let mid = zoom_frame(&ctx, &mut app, 10.04);
+        let xl = settled_at("app-zoom-keys-xl", 100);
+        assert!(mid.top > m.top && mid.top < xl.top);
+        assert_eq!(app.grid.map(|g| g.per_line), Some(mid.per_row), "the arrows use the row length drawn this frame");
+        assert!(m.per_row > xl.per_row, "fewer cards fit as they grow ({} to {})", m.per_row, xl.per_row);
+
+        // A click on the first file, drawn mid-way: its card is where it is drawn.
+        let at = mid.first.center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        zoom_frame_with(&ctx, &mut app, 10.04, vec![egui::Event::PointerMoved(at)]);
+        zoom_frame_with(&ctx, &mut app, 10.04, vec![button(true)]);
+        zoom_frame_with(&ctx, &mut app, 10.04, vec![button(false)]);
+        let name = |app: &LumenApp| app.tab.view.selected_entry().map(|e| e.name.clone());
+        assert_eq!(name(&app).as_deref(), Some("file-000.txt"), "clicked mid-animation");
+
+        // Down moves a row of the drawn length, Right one card.
+        app.handle_action(&ctx, Action::Move(1));
+        let down = app.tab.view.selected.unwrap();
+        assert_eq!(down, app.tab.view.rows.iter().position(|&i| app.tab.view.entry(i).name == "file-000.txt").unwrap() + mid.per_row);
+        app.handle_action(&ctx, Action::Side(1));
+        assert_eq!(app.tab.view.selected, Some(down + 1));
+        app.tab.view.scroll = Some(Scroll::Instant);
+        let after = zoom_frame(&ctx, &mut app, 10.06);
+        assert!(after.top > mid.top, "still animating after the keys");
+        assert!(app.tab.view.selected.is_some());
     }
 
     #[test]

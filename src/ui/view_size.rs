@@ -102,9 +102,130 @@ impl ViewSize {
     }
 }
 
+/// The icon growth as drawn while it eases from one size to the next: the
+/// slider's position jumps, the grid's icons follow over a short time, easing
+/// out. A new size mid-way eases on from the growth drawn at that moment.
+/// Pure and driven by explicit times, so it tests without a clock.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Zoom {
+    ease: Option<Ease>,
+    /// Whether [`Zoom::drawn`] last found the growth still on its way, so that
+    /// frame asked for the next one. How the tests read the zoom's own repaint
+    /// need, apart from the rest of the app's.
+    #[cfg(test)]
+    easing: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ease {
+    from: f32,
+    to: f32,
+    since: f64,
+}
+
+impl Ease {
+    /// The growth `now`, `time` seconds after `since`.
+    fn at(&self, now: f64, time: f64) -> f32 {
+        let done = if time > 0.0 { ((now - self.since) / time).clamp(0.0, 1.0) } else { 1.0 };
+        if done >= 1.0 {
+            return self.to;
+        }
+        // Out cubic: quick at first, settling into the new size.
+        let eased = 1.0 - (1.0 - done as f32).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+}
+
+impl Zoom {
+    /// Forgets what was drawn: the next growth shows at once. For when the
+    /// grid was not on screen, or another folder or tab brings its own size.
+    pub fn snap(&mut self) {
+        self.ease = None;
+        #[cfg(test)]
+        {
+            self.easing = false;
+        }
+    }
+
+    /// Whether the growth last drawn was still on its way, so that frame asked
+    /// for the next one: what a grid at its size does not do.
+    #[cfg(test)]
+    pub fn easing(self) -> bool {
+        self.easing
+    }
+
+    /// The growth to draw at `now` while heading to `target`, and whether it
+    /// is still on its way. `time` is how long an easing takes; 0 shows
+    /// `target` at once. The first call after `snap` shows `target` at once.
+    pub fn drawn(&mut self, target: f32, now: f64, time: f64) -> (f32, bool) {
+        let ease = match self.ease {
+            Some(ease) if time > 0.0 && ease.to == target => ease,
+            Some(ease) if time > 0.0 => Ease { from: ease.at(now, time), to: target, since: now },
+            _ => Ease { from: target, to: target, since: now },
+        };
+        self.ease = Some(ease);
+        let growth = ease.at(now, time);
+        let easing = growth != target;
+        #[cfg(test)]
+        {
+            self.easing = easing;
+        }
+        (growth, easing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drawn_growth_eases_from_the_old_size_to_the_new_and_a_new_size_goes_on_from_where_it_is() {
+        const TIME: f64 = 0.1;
+        let mut zoom = Zoom::default();
+        assert_eq!(zoom.drawn(0.0, 5.0, TIME), (0.0, false), "the first size shows at once");
+        assert_eq!(zoom.drawn(0.0, 6.0, TIME), (0.0, false));
+        assert_eq!(zoom.drawn(1.0, 10.0, TIME), (0.0, true), "a new size starts from the old one");
+        let (a, _) = zoom.drawn(1.0, 10.02, TIME);
+        let (b, still) = zoom.drawn(1.0, 10.05, TIME);
+        assert!(0.0 < a && a < b && b < 1.0 && still, "easing up: {a} then {b}");
+        assert!(a > 0.02 / TIME as f32, "out cubic: ahead of a straight line ({a})");
+        assert_eq!(zoom.drawn(1.0, 10.1, TIME), (1.0, false), "exactly the new size when the time is up");
+        assert_eq!(zoom.drawn(1.0, 99.0, TIME), (1.0, false));
+
+        zoom.drawn(0.0, 20.0, TIME);
+        let (mid, _) = zoom.drawn(0.0, 20.04, TIME);
+        assert_eq!(zoom.drawn(0.5, 20.04, TIME).0, mid, "a change mid-way: no jump");
+        let (next, _) = zoom.drawn(0.5, 20.06, TIME);
+        assert!(next > mid && next < 0.5, "turns round, heading for 0.5 from {mid}: {next}");
+        assert_eq!(zoom.drawn(0.5, 20.2, TIME), (0.5, false));
+    }
+
+    #[test]
+    fn the_drawn_growth_shows_the_target_at_once_after_a_snap_or_with_no_time() {
+        let mut zoom = Zoom::default();
+        zoom.drawn(0.0, 1.0, 0.1);
+        zoom.snap();
+        assert_eq!(zoom.drawn(1.0, 2.0, 0.1), (1.0, false), "after a snap: no easing from before");
+        assert_eq!(zoom.drawn(0.25, 3.0, 0.0), (0.25, false), "no time: at once");
+        assert_eq!(zoom.drawn(0.75, 3.0, 0.1), (0.25, true), "and easing carries on from there once time is back");
+    }
+
+    #[test]
+    fn the_drawn_growth_says_whether_that_frame_asks_for_the_next_one() {
+        const TIME: f64 = 0.1;
+        let mut zoom = Zoom::default();
+        assert!(!zoom.easing(), "nothing drawn yet: nothing to wait for");
+        zoom.drawn(0.0, 1.0, TIME);
+        assert!(!zoom.easing(), "the first size shows at once");
+        zoom.drawn(1.0, 10.0, TIME);
+        assert!(zoom.easing(), "a new size eases: that frame asks for the next one");
+        zoom.drawn(1.0, 10.5, TIME);
+        assert!(!zoom.easing(), "settled: the zoom asks for nothing");
+        zoom.snap();
+        assert!(!zoom.easing(), "forgotten: nothing is on its way");
+        zoom.drawn(1.0, 11.0, 0.0);
+        assert!(!zoom.easing(), "no animation time: at once");
+    }
 
     #[test]
     fn each_stop_names_its_view() {
