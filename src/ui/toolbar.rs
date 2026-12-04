@@ -149,14 +149,14 @@ pub fn show(ui: &mut egui::Ui, nav: &Nav<'_>) -> Option<ToolbarEvent> {
                     event = Some(go);
                 }
             });
-            if let Some(chosen) = crate::ui::folder_menu::show(ui, &nav.folder) {
+            if let Some(chosen) = crate::ui::folder_menu::show(ui, &nav.folder, cfg!(windows)) {
                 event = Some(ToolbarEvent::Folder(chosen));
             }
             return;
         };
         // The ⋮ and Empty Trash at the right end; the crumbs take what is left of the bar.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(chosen) = crate::ui::folder_menu::show(ui, &nav.folder) {
+            if let Some(chosen) = crate::ui::folder_menu::show(ui, &nav.folder, cfg!(windows)) {
                 event = Some(ToolbarEvent::Folder(chosen));
             }
             let button = ui.add_enabled(enabled, egui::Button::new(tr!("Empty Trash")));

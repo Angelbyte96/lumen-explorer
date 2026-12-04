@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use crate::fs::entry::Filters;
 use crate::fs::index::Crawler;
 use crate::fs::search::{Hit, Searcher};
 use crate::fs::{self, Entry};
@@ -99,7 +100,7 @@ impl Row {
 /// What the last search asked, to know when to ask again.
 struct Asked {
     query: String,
-    show_hidden: bool,
+    filters: Filters,
     /// Entries indexed and whether the crawl was over when it was asked.
     items: usize,
     done: bool,
@@ -165,7 +166,7 @@ impl Jump {
     /// Takes in a finished search and asks again when `query` changed or the
     /// crawl found more (at most twice a second) or ended since the last one.
     /// Returns whether an answer for the latest ask is still due.
-    fn refresh(&mut self, ctx: &egui::Context, query: &str, show_hidden: bool, frecent: impl FnOnce() -> Vec<(PathBuf, f64)>) -> bool {
+    fn refresh(&mut self, ctx: &egui::Context, query: &str, filters: Filters, frecent: impl FnOnce() -> Vec<(PathBuf, f64)>) -> bool {
         if let Some(answer) = self.searcher.poll() {
             self.shown = answer.id;
             self.hits = answer.hits;
@@ -177,12 +178,12 @@ impl Jump {
         let done = self.crawler.is_done();
         let now = ctx.input(|i| i.time);
         let stale = self.asked.as_ref().is_none_or(|a| {
-            a.query != query || a.show_hidden != show_hidden || (!a.done && (done || (self.items > a.items && now - a.at >= REFRESH_SECS)))
+            a.query != query || a.filters != filters || (!a.done && (done || (self.items > a.items && now - a.at >= REFRESH_SECS)))
         });
         if stale {
             let repaint = ctx.clone();
-            self.searcher.request(query.to_owned(), show_hidden, frecent(), RESULTS, move || repaint.request_repaint());
-            self.asked = Some(Asked { query: query.to_owned(), show_hidden, items: self.items, done, at: now });
+            self.searcher.request(query.to_owned(), filters, frecent(), RESULTS, move || repaint.request_repaint());
+            self.asked = Some(Asked { query: query.to_owned(), filters, items: self.items, done, at: now });
         }
         if !done {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(REFRESH_SECS));
@@ -301,7 +302,7 @@ impl PathPopup {
         anchor: egui::Rect,
         current: &Path,
         home: Option<&Path>,
-        show_hidden: bool,
+        filters: Filters,
         frecent: impl FnOnce() -> Vec<(PathBuf, f64)>,
     ) -> Option<PopupEvent> {
         if !self.open {
@@ -333,7 +334,7 @@ impl PathPopup {
         let mut moves = Vec::new();
         let rows: Vec<Row> = match &mut self.jump {
             Some(jump) if global => {
-                let pending = jump.refresh(ctx, self.text.trim(), show_hidden, frecent);
+                let pending = jump.refresh(ctx, self.text.trim(), filters, frecent);
                 indexing = jump.indexing();
                 if pending {
                     // A key that uses a row waits for the answer, or it would
@@ -364,7 +365,7 @@ impl PathPopup {
                     Err(_) => Vec::new(),
                 };
                 error = self.listing.as_ref().and_then(|(_, r)| r.as_ref().err().cloned());
-                matches(&entries, &typed, show_hidden)
+                matches(&entries, &typed, filters)
                     .into_iter()
                     .map(|i| Row { ranges: word_ranges(&entries[i].name, &typed).unwrap_or_default(), entry: entries[i].clone(), parent: None })
                     .collect()
@@ -635,14 +636,14 @@ fn split_input_on(text: &str, windows: bool) -> (&str, &str) {
 /// Indices of the entries to list for `typed`: names holding every typed word
 /// (see [`word_ranges`]); the name typed in full first, then those starting
 /// with the first word, each group in folder order. Hidden entries only when
-/// shown, or when typed with a dot.
-pub fn matches(entries: &[Entry], typed: &str, show_hidden: bool) -> Vec<usize> {
+/// shown, or when typed with a dot; protected ones need Show System Files too.
+pub fn matches(entries: &[Entry], typed: &str, filters: Filters) -> Vec<usize> {
     let first = typed.split_whitespace().next().unwrap_or("").to_lowercase();
-    let hidden_ok = show_hidden || first.starts_with('.');
+    let filters = Filters { hidden: filters.hidden || first.starts_with('.'), ..filters };
     let mut rows: Vec<usize> = entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| (hidden_ok || !e.hidden) && word_ranges(&e.name, typed).is_some())
+        .filter(|(_, e)| filters.allows(e.hidden, e.system) && word_ranges(&e.name, typed).is_some())
         .map(|(i, _)| i)
         .collect();
     rows.sort_by_key(|&i| {
@@ -766,6 +767,40 @@ mod tests {
         assert_eq!(row.entry.name, "pagefile.sys");
     }
 
+    #[test]
+    fn a_protected_entry_matches_only_with_the_system_files_shown() {
+        let entries = vec![
+            e("notes.txt", false),
+            Entry { hidden: true, ..e("desktop.ini", false) },
+            Entry { hidden: true, system: true, ..e("pagefile.sys", false) },
+            Entry { system: true, ..e("ntuser.dat", false) },
+        ];
+        let names = |filters: Filters| -> Vec<String> { matches(&entries, "", filters).into_iter().map(|i| entries[i].name.clone()).collect() };
+        assert_eq!(names(Filters::default()), ["notes.txt", "ntuser.dat"]);
+        assert_eq!(names(Filters::HIDDEN), ["notes.txt", "desktop.ini", "ntuser.dat"], "Ctrl+H lists the hidden ones");
+        assert_eq!(matches(&entries, "pagefile", Filters::HIDDEN), Vec::<usize>::new(), "a protected one waits for the system files");
+        assert_eq!(matches(&entries, "pagefile", Filters::ALL).len(), 1);
+        assert!(matches(&entries, ".pag", Filters::HIDDEN).is_empty(), "nor does a typed dot show it");
+    }
+
+    #[test]
+    fn protected_hits_are_searched_again_once_the_system_files_are_shown() {
+        let mut index = Index::default();
+        let root = index.add(None, "/r", true, (false, false));
+        index.add(Some(root), "pagefile.sys", false, (true, true));
+        let ctx = egui::Context::default();
+        let mut popup = PathPopup::with_crawler(Crawler::fixed(index, true), Box::new(|_| panic!("the crawl is over")));
+        popup.open();
+        // The box on its first frame fills with the folder's path, selected: typing replaces it.
+        step(&ctx, &mut popup, Path::new("/r"), vec![]);
+        let shapes = typed(&ctx, &mut popup, Path::new("/r"), "pagefile", &[]);
+        assert!(names(&ctx, &shapes).is_empty(), "off, no hit");
+        shown_with(&ctx, &mut popup, Path::new("/r"), Vec::new(), &[], Filters::ALL);
+        assert!(popup.is_searching(), "the change asks the index again");
+        let shapes = answered_with(&ctx, &mut popup, Path::new("/r"), &[], Filters::ALL);
+        assert_eq!(names(&ctx, &shapes), ["pagefile.sys"]);
+    }
+
     fn key(key: Key, modifiers: Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
     }
@@ -788,7 +823,7 @@ mod tests {
     }
 
     fn step(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, events: Vec<Event>) -> Option<PopupEvent> {
-        frame(ctx, events, |ui| popup.show(ui.ctx(), SCREEN, dir, None, false, Vec::new))
+        frame(ctx, events, |ui| popup.show(ui.ctx(), SCREEN, dir, None, Filters::default(), Vec::new))
     }
 
     fn go(path: PathBuf, select: Option<&str>, new_tab: bool) -> Option<PopupEvent> {
@@ -827,7 +862,7 @@ mod tests {
         let (ctx, mut popup, dir) = opened("popup-centre");
         let list = egui::Rect::from_min_max(egui::pos2(200.0, 60.0), SCREEN.max);
         for _ in 0..3 {
-            frame(&ctx, vec![], |ui| popup.show(ui.ctx(), list, &dir, None, false, Vec::new));
+            frame(&ctx, vec![], |ui| popup.show(ui.ctx(), list, &dir, None, Filters::default(), Vec::new));
         }
         let area = ctx.memory(|m| m.area_rect(egui::Id::new("lumen_path_popup_area"))).expect("shown");
         assert!((area.center().x - SCREEN.center().x).abs() < 1.0, "centred: {area:?}");
@@ -855,7 +890,7 @@ mod tests {
         step(&ctx, &mut popup, &dir, vec![]);
         let row = ctx.read_response(row_id(1)).expect("drawn").rect.center(); // sub/, a.txt, b.txt
         assert_eq!(
-            click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)),
+            click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)),
             Some(PopupEvent::Open(dir.join("a.txt")))
         );
         assert!(!popup.is_open());
@@ -868,7 +903,7 @@ mod tests {
         // Past the box's fade-in, which thins every colour it paints.
         let mut shapes = Vec::new();
         for _ in 0..60 {
-            shapes = crate::ui::testing::run(&ctx, vec![], |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)).1;
+            shapes = crate::ui::testing::run(&ctx, vec![], |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)).1;
         }
         crate::ui::testing::assert_picked_see_through(&ctx, &shapes);
     }
@@ -878,7 +913,7 @@ mod tests {
         let (ctx, mut popup, dir) = opened("popup-selection-look");
         let mut shapes = Vec::new();
         for _ in 0..60 {
-            shapes = crate::ui::testing::run(&ctx, vec![], |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)).1;
+            shapes = crate::ui::testing::run(&ctx, vec![], |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)).1;
         }
         crate::ui::testing::assert_selection_see_through(&ctx, &shapes, &initial_text(&dir));
     }
@@ -911,15 +946,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use eframe::egui::{Color32, epaint::ClippedShape};
 
-    /// One frame with these events, and what it painted.
-    fn shown(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, events: Vec<Event>, frecent: &[(PathBuf, f64)]) -> (Option<PopupEvent>, Vec<ClippedShape>) {
+    /// One frame with these events, and what it painted, with `filters`.
+    fn shown_with(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, events: Vec<Event>, frecent: &[(PathBuf, f64)], filters: Filters) -> (Option<PopupEvent>, Vec<ClippedShape>) {
         let mut event = None;
         let input = egui::RawInput { events, screen_rect: Some(SCREEN), ..egui::RawInput::default() };
         let mut output = ctx.run_ui(input, |root| {
-            egui::CentralPanel::default().show(root, |ui| event = popup.show(ui.ctx(), SCREEN, dir, None, false, || frecent.to_vec()));
+            egui::CentralPanel::default().show(root, |ui| event = popup.show(ui.ctx(), SCREEN, dir, None, filters, || frecent.to_vec()));
         });
         output.textures_delta.clear();
         (event, output.shapes)
+    }
+
+    /// One frame with these events, and what it painted: nothing hidden.
+    fn shown(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, events: Vec<Event>, frecent: &[(PathBuf, f64)]) -> (Option<PopupEvent>, Vec<ClippedShape>) {
+        shown_with(ctx, popup, dir, events, frecent, Filters::default())
     }
 
     /// Types `query` and runs frames until the search it started has answered;
@@ -931,10 +971,15 @@ mod tests {
 
     /// Runs frames until the search asked for has answered.
     fn answered(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, frecent: &[(PathBuf, f64)]) -> Vec<ClippedShape> {
+        answered_with(ctx, popup, dir, frecent, Filters::default())
+    }
+
+    /// Runs frames with `filters` until the search they ask for has answered.
+    fn answered_with(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, frecent: &[(PathBuf, f64)], filters: Filters) -> Vec<ClippedShape> {
         for _ in 0..400 {
-            shown(ctx, popup, dir, vec![], frecent);
+            shown_with(ctx, popup, dir, vec![], frecent, filters);
             if !popup.is_searching() {
-                return shown(ctx, popup, dir, vec![], frecent).1;
+                return shown_with(ctx, popup, dir, vec![], frecent, filters).1;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1123,7 +1168,7 @@ mod tests {
         let (ctx, mut popup, dir, _) = indexed("popup-global-click", true);
         typed(&ctx, &mut popup, &dir, "down", &[]);
         let row = ctx.read_response(row_id(1)).expect("drawn").rect.center();
-        let used = click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new));
+        let used = click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new));
         assert_eq!(used, Some(PopupEvent::Open(dir.join("docs/down-notes.txt"))));
         assert!(!popup.is_open());
     }
@@ -1208,7 +1253,7 @@ mod tests {
             time += 1.0 / 60.0;
             let input = egui::RawInput { events, time: Some(time), screen_rect: Some(SCREEN), ..Default::default() };
             ctx.run_ui(input, |root| {
-                egui::CentralPanel::default().show(root, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new));
+                egui::CentralPanel::default().show(root, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new));
             })
             .drop_without_applying_deltas();
         };
@@ -1250,7 +1295,7 @@ mod tests {
         step(&ctx, &mut popup, &dir, vec![]);
         assert_eq!(popup.text(), initial_text(&dir), "opened again: the path, not the old text");
         let outside = SCREEN.left_bottom() + egui::vec2(5.0, -5.0);
-        assert_eq!(click(&ctx, outside, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)), None);
+        assert_eq!(click(&ctx, outside, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)), None);
         assert!(!popup.is_open());
     }
 
@@ -1259,16 +1304,16 @@ mod tests {
         let (ctx, mut popup, dir) = opened("popup-click");
         let at = |id| ctx.read_response(id).expect("drawn").rect.center();
         let up = at(button_id("up"));
-        click(&ctx, up, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new));
+        click(&ctx, up, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new));
         assert_eq!(popup.text(), initial_text(dir.parent().unwrap()), "↑ edits the field to the parent");
         assert!(popup.is_open());
         let back = at(button_id("back"));
-        assert_eq!(click(&ctx, back, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)), Some(PopupEvent::Back));
+        assert_eq!(click(&ctx, back, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)), Some(PopupEvent::Back));
         popup.open();
         step(&ctx, &mut popup, &dir, vec![]);
         step(&ctx, &mut popup, &dir, vec![]);
         let row = at(row_id(0)); // sub/, folders first
-        assert_eq!(click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, false, Vec::new)), go(dir.join("sub"), None, false));
+        assert_eq!(click(&ctx, row, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new)), go(dir.join("sub"), None, false));
     }
 
     #[test]
@@ -1319,11 +1364,11 @@ mod tests {
     fn rows_starting_with_the_typed_name_come_first_then_those_containing_it() {
         let entries = [e("Descargas", true), e("Documentos", true), e(".config", true), e("desc.txt", false), e("my_desc.md", false)];
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| entries[i].name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(matches(&entries, "DESC", false)), ["Descargas", "desc.txt", "my_desc.md"]);
-        assert_eq!(names(matches(&entries, "", false)), ["Descargas", "Documentos", "desc.txt", "my_desc.md"]);
-        assert_eq!(names(matches(&entries, ".c", false)), [".config"], "a leading dot asks for hidden ones");
-        assert_eq!(matches(&entries, "", true).len(), 5);
-        assert!(matches(&entries, "zzz", false).is_empty());
+        assert_eq!(names(matches(&entries, "DESC", Filters::default())), ["Descargas", "desc.txt", "my_desc.md"]);
+        assert_eq!(names(matches(&entries, "", Filters::default())), ["Descargas", "Documentos", "desc.txt", "my_desc.md"]);
+        assert_eq!(names(matches(&entries, ".c", Filters::default())), [".config"], "a leading dot asks for hidden ones");
+        assert_eq!(matches(&entries, "", Filters::HIDDEN).len(), 5);
+        assert!(matches(&entries, "zzz", Filters::default()).is_empty());
     }
 
     #[test]
@@ -1357,16 +1402,16 @@ mod tests {
     fn rows_match_words_in_any_order() {
         let entries = [e("Descargas", true), e("revision tareas.pdf", false), e("tareas.txt", false)];
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| entries[i].name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(matches(&entries, "tareas revision", false)), ["revision tareas.pdf"]);
-        assert_eq!(names(matches(&entries, "tar", false)), ["tareas.txt", "revision tareas.pdf"], "starting with it first");
-        assert_eq!(names(matches(&entries, "des gas", false)), ["Descargas"]);
+        assert_eq!(names(matches(&entries, "tareas revision", Filters::default())), ["revision tareas.pdf"]);
+        assert_eq!(names(matches(&entries, "tar", Filters::default())), ["tareas.txt", "revision tareas.pdf"], "starting with it first");
+        assert_eq!(names(matches(&entries, "des gas", Filters::default())), ["Descargas"]);
     }
 
     #[test]
     fn an_exact_name_comes_first() {
         let entries = [e("f6-config", true), e("verify-f6", true), e("F6", false)];
         let names = |idx: Vec<usize>| idx.into_iter().map(|i| entries[i].name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(matches(&entries, "f6", false)), ["F6", "f6-config", "verify-f6"]);
+        assert_eq!(names(matches(&entries, "f6", Filters::default())), ["F6", "f6-config", "verify-f6"]);
     }
 
     #[test]
@@ -1411,7 +1456,7 @@ mod tests {
         popup.open();
         let input = egui::RawInput { time: Some(time), screen_rect: Some(SCREEN), ..egui::RawInput::default() };
         ctx.run_ui(input, |root| {
-            egui::CentralPanel::default().show(root, |ui| popup.show(ui.ctx(), SCREEN, dir, None, false, Vec::new));
+            egui::CentralPanel::default().show(root, |ui| popup.show(ui.ctx(), SCREEN, dir, None, Filters::default(), Vec::new));
         })
         .drop_without_applying_deltas();
         // The field takes focus on the first frame; only then does it take typing.

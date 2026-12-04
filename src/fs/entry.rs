@@ -100,6 +100,32 @@ pub fn is_protected(attributes: Attributes) -> bool {
     hidden && system
 }
 
+/// The two filters a listing can apply: the hidden entries (Ctrl+H, or a
+/// search typed with a dot) and the protected ones (Show System Files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Filters {
+    /// The hidden files are shown.
+    pub hidden: bool,
+    /// Show System Files is on: a protected entry is listed with them.
+    pub system: bool,
+}
+
+impl Filters {
+    /// Every entry, the hidden and the protected ones too.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const ALL: Filters = Filters { hidden: true, system: true };
+    /// The hidden files alone: no protected entry, as Ctrl+H leaves them.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const HIDDEN: Filters = Filters { hidden: true, system: false };
+
+    /// Whether an entry is listed: a plain one and one with only the system
+    /// attribute always, a hidden one when they are shown, and a protected
+    /// one only with Show System Files on (and, being hidden, Ctrl+H too).
+    pub fn allows(&self, hidden: bool, system: bool) -> bool {
+        !hidden || (self.hidden && (self.system || !system))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +137,23 @@ mod tests {
         assert_eq!(attr_flags(ATTRIBUTE_SYSTEM), (false, true));
         assert_eq!(attr_flags(ATTRIBUTE_HIDDEN | ATTRIBUTE_SYSTEM), (true, true));
         assert_eq!(attr_flags(0x20), (false, false), "an ordinary file is an archive, which says neither");
+    }
+
+    #[test]
+    fn a_plain_entry_and_a_system_one_are_listed_and_a_hidden_one_by_choice() {
+        let none = Filters::default();
+        assert!(none.allows(false, false), "a plain entry");
+        assert!(none.allows(false, true), "the system attribute alone is shown as usual");
+        assert!(!none.allows(true, false), "a hidden one waits for Ctrl+H");
+        assert!(!none.allows(true, true), "and a protected one for Show System Files too");
+        let hidden = Filters { hidden: true, ..Filters::default() };
+        assert!(hidden.allows(true, false), "Ctrl+H shows the hidden ones");
+        assert!(!hidden.allows(true, true), "a protected one still waits for Show System Files");
+        assert!(Filters::HIDDEN.allows(true, false));
+        let system_only = Filters { system: true, ..Filters::default() };
+        assert!(!system_only.allows(true, true), "Show System Files alone shows no hidden entry");
+        assert!(Filters::ALL.allows(true, true), "both on: a protected entry behaves as a hidden one");
+        assert!(Filters::ALL.allows(true, false) && Filters::ALL.allows(false, true) && Filters::ALL.allows(false, false));
     }
 
     #[test]

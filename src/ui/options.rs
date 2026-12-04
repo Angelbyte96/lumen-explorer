@@ -38,10 +38,12 @@ enum Opt {
     Startup,
     NewTab,
     Extensions,
+    /// Windows only: the protected (hidden and system) entries.
+    SystemFiles,
 }
 
 /// The behavior rows, after the color schemes.
-const BEHAVIOR: [Opt; 6] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions];
+const BEHAVIOR: [Opt; 7] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions, Opt::SystemFiles];
 
 impl Opt {
     fn label(self) -> &'static str {
@@ -57,6 +59,7 @@ impl Opt {
             Opt::Startup => tr!("Load On Startup"),
             Opt::NewTab => tr!("New Tab Show"),
             Opt::Extensions => tr!("Show File Extension"),
+            Opt::SystemFiles => tr!("Show System Files"),
         }
     }
 
@@ -73,6 +76,7 @@ impl Opt {
             Opt::Startup => &["start", "startup", "launch", "session", "open", "inicio", "iniciar", "sesión", "abrir"],
             Opt::NewTab => &["tab", "open", "root", "home", "pestaña", "abrir", "raíz", "personal"],
             Opt::Extensions => &["extension", "file", "name", "type", "extensión", "archivo", "nombre", "tipo"],
+            Opt::SystemFiles => &["system", "protected", "os", "windows", "sistema", "protegido", "oculto"],
         }
     }
 
@@ -89,6 +93,7 @@ impl Opt {
             Opt::Startup => tr!("Previous session or location to load on startup."),
             Opt::NewTab => tr!("Location to open in a new tab."),
             Opt::Extensions => tr!("Toggle the visibility of file extensions."),
+            Opt::SystemFiles => tr!("Toggle the visibility of system files."),
         }
     }
 
@@ -99,6 +104,7 @@ impl Opt {
             Opt::Overscroll => Some(prefs.behavior.overscroll),
             Opt::ReverseScroll => Some(prefs.behavior.reverse_scroll),
             Opt::Extensions => Some(prefs.behavior.show_extensions),
+            Opt::SystemFiles => Some(prefs.behavior.show_system),
             _ => None,
         }
     }
@@ -109,6 +115,7 @@ impl Opt {
             Opt::Overscroll => prefs.behavior.overscroll = !prefs.behavior.overscroll,
             Opt::ReverseScroll => prefs.behavior.reverse_scroll = !prefs.behavior.reverse_scroll,
             Opt::Extensions => prefs.behavior.show_extensions = !prefs.behavior.show_extensions,
+            Opt::SystemFiles => prefs.behavior.show_system = !prefs.behavior.show_system,
             _ => {}
         }
     }
@@ -130,7 +137,7 @@ impl Opt {
                 }
                 all.into_iter().map(Choice::Startup).collect()
             }
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions => Vec::new(),
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
         }
     }
 
@@ -144,7 +151,7 @@ impl Opt {
             Opt::Startup => Some(Choice::Startup(prefs.behavior.startup.clone())),
             Opt::NewTab => Some(Choice::NewTab(prefs.behavior.new_tab)),
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions => None,
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
         }
     }
 
@@ -183,6 +190,7 @@ impl Opt {
             Opt::NewTab => behavior.new_tab = default.behavior.new_tab,
             Opt::Language => behavior.language = default.behavior.language,
             Opt::Extensions => behavior.show_extensions = default.behavior.show_extensions,
+            Opt::SystemFiles => behavior.show_system = default.behavior.show_system,
         }
     }
 }
@@ -224,9 +232,10 @@ fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// The rows the window shows: the options that apply now whose name or an
+/// The rows the window shows: the options that apply now (the ones of
+/// `windows`, the platform, and of the system's theme) whose name or an
 /// alias holds every word of `search`, in any case.
-fn listed(prefs: &Prefs, search: &str) -> Vec<Opt> {
+fn listed(prefs: &Prefs, search: &str, windows: bool) -> Vec<Opt> {
     let schemes: &[Opt] = if prefs.schemes.follow_system { &[Opt::System, Opt::Light, Opt::Dark] } else { &[Opt::System, Opt::Scheme] };
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
     [Opt::Language]
@@ -234,6 +243,7 @@ fn listed(prefs: &Prefs, search: &str) -> Vec<Opt> {
         .chain(schemes)
         .chain(BEHAVIOR.iter())
         .copied()
+        .filter(|opt| *opt != Opt::SystemFiles || windows)
         .filter(|opt| words.iter().all(|w| opt.label().to_lowercase().contains(w) || opt.aliases().iter().any(|a| a.contains(w))))
         .collect()
 }
@@ -312,6 +322,8 @@ pub struct Options {
     list: Option<Opt>,
     /// The row (or choice of the list) Up/Down picked: Enter uses it.
     picked: usize,
+    /// Whether the platform is Windows, where the Show System Files row shows.
+    windows: bool,
 }
 
 impl Options {
@@ -335,7 +347,7 @@ impl Options {
             }
             return;
         }
-        let Some(&opt) = listed(prefs, &self.search).get(index) else { return };
+        let Some(&opt) = listed(prefs, &self.search, self.windows).get(index) else { return };
         if opt.switched(prefs).is_some() {
             opt.flip(prefs);
         } else {
@@ -349,7 +361,7 @@ impl Options {
     fn count(&self, prefs: &Prefs, here: &Path) -> usize {
         match self.list {
             Some(opt) => opt.choices(prefs, here).len(),
-            None => listed(prefs, &self.search).len(),
+            None => listed(prefs, &self.search, self.windows).len(),
         }
     }
 
@@ -361,17 +373,19 @@ impl Options {
     /// Leaves the list for the rows, with the row it came from picked.
     fn back(&mut self, prefs: &Prefs) {
         if let Some(opt) = self.list.take() {
-            self.picked = listed(prefs, &self.search).iter().position(|&o| o == opt).unwrap_or(0);
+            self.picked = listed(prefs, &self.search, self.windows).iter().position(|&o| o == opt).unwrap_or(0);
         }
     }
 
     /// Draws the window while open; a change to `schemes` or to the language
     /// is applied at once, one to the rest of `behavior` acts from the next
-    /// frame. `here` is the current tab's folder, which Load On Startup offers.
-    pub fn show(&mut self, ctx: &egui::Context, schemes: &mut Schemes, behavior: &mut Behavior, here: &Path) {
+    /// frame. `here` is the current tab's folder, which Load On Startup offers;
+    /// `windows` is the platform, where the Show System Files row shows.
+    pub fn show(&mut self, ctx: &egui::Context, schemes: &mut Schemes, behavior: &mut Behavior, here: &Path, windows: bool) {
         if !self.open {
             return;
         }
+        self.windows = windows;
         let mut prefs = Prefs { schemes: *schemes, behavior: behavior.clone() };
         self.frame(ctx, &mut prefs, here);
         if prefs.schemes != *schemes {
@@ -411,7 +425,7 @@ impl Options {
                 self.use_row(prefs, here, self.picked);
             }
             if keys.reset {
-                let opt = self.list.or_else(|| listed(prefs, &self.search).get(self.picked).copied());
+                let opt = self.list.or_else(|| listed(prefs, &self.search, self.windows).get(self.picked).copied());
                 if let Some(opt) = opt {
                     opt.restore(prefs);
                 }
@@ -419,7 +433,7 @@ impl Options {
         }
         // Enter may have opened or left the list: pick within what shows now.
         self.clamp_picked(prefs, here);
-        let rows = listed(prefs, &self.search);
+        let rows = listed(prefs, &self.search, self.windows);
 
         let frame = egui::Frame::popup(&ctx.global_style());
         let width = WIDTH.min(ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0);
@@ -637,7 +651,7 @@ mod tests {
     }
 
     fn step(ctx: &egui::Context, options: &mut Options, schemes: &mut Schemes, events: Vec<Event>) -> Texts {
-        texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, &mut Behavior::default(), Path::new("/"))).1)
+        texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, &mut Behavior::default(), Path::new("/"), false)).1)
     }
 
     /// The window opened and drawn, so its rows are laid out and the search has the focus.
@@ -793,7 +807,7 @@ mod tests {
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
             // Every switch off, so a solid accent could only be the picked row's.
             let mut off = Behavior { show_extensions: false, ..Behavior::default() };
-            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut off, Path::new("/"))).1;
+            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut off, Path::new("/"), false)).1;
             draw(vec![]);
             for (view, shapes) in [("rows", draw(vec![])), ("choices", {
                 draw(key(Key::Enter));
@@ -970,11 +984,19 @@ mod tests {
         schemes: Schemes,
         behavior: Behavior,
         here: std::path::PathBuf,
+        /// Whether the platform is Windows: Show System Files shows only there.
+        windows: bool,
     }
 
     impl Window {
         fn opened(behavior: Behavior) -> Self {
-            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), behavior, here: "/srv/work".into() };
+            Self::on(behavior, false)
+        }
+
+        /// The window for a Windows (`windows`) or another platform: the
+        /// Show System Files row shows only on Windows.
+        fn on(behavior: Behavior, windows: bool) -> Self {
+            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), behavior, here: "/srv/work".into(), windows };
             window.options.open();
             window.step(vec![]);
             window.step(vec![]);
@@ -982,8 +1004,8 @@ mod tests {
         }
 
         fn step(&mut self, events: Vec<Event>) -> Texts {
-            let Window { ctx, options, schemes, behavior, here } = self;
-            texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, behavior, here)).1)
+            let Window { ctx, options, schemes, behavior, here, windows } = self;
+            texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, behavior, here, *windows)).1)
         }
 
         fn click_on(&mut self, text: &str) -> Texts {
@@ -1001,6 +1023,7 @@ mod tests {
     const OVERSCROLL: &str = "Scroll Beyond Last Item";
     const REVERSE: &str = "Reverse Scroll Direction";
     const EXTENSIONS: &str = "Show File Extension";
+    const SYSTEM_FILES: &str = "Show System Files";
     const CHAR_KEY: &str = "Character Key Action";
     const STARTUP: &str = "Load On Startup";
     const NEW_TAB: &str = "New Tab Show";
@@ -1106,6 +1129,46 @@ mod tests {
     }
 
     #[test]
+    fn show_system_files_is_off_by_default_and_flips_and_resets_on_windows() {
+        assert!(!Behavior::default().show_system, "off by default");
+        let rows = listed(&Prefs::default(), "", true);
+        let extensions = rows.iter().position(|&o| o == Opt::Extensions).expect("Show File Extension");
+        assert_eq!(rows.get(extensions + 1), Some(&Opt::SystemFiles), "right after Show File Extension");
+        let mut window = Window::on(Behavior::default(), true);
+        // Its own row alone, in view: the last row of the window is past the fold.
+        window.step(vec![Event::Text("system files".into())]);
+        let shown = window.step(vec![]);
+        at(&shown, SYSTEM_FILES);
+        at(&shown, "Toggle the visibility of system files.");
+        window.click_on(SYSTEM_FILES);
+        assert!(window.behavior.show_system, "the switch shows them");
+        let rows = window.click_on(RESET);
+        assert!(!window.behavior.show_system && !painted(&rows, RESET), "and the reset hides them again");
+    }
+
+    #[test]
+    fn show_system_files_is_no_row_elsewhere() {
+        let mut window = Window::opened(Behavior::default());
+        let rows = window.step(vec![]);
+        assert!(!painted(&rows, SYSTEM_FILES), "Windows only");
+        assert!(!painted(&rows, "Toggle the visibility of system files."));
+        window.step(vec![Event::Text("system".into())]);
+        let rows = window.step(vec![]);
+        assert!(!painted(&rows, SYSTEM_FILES), "nor found by its aliases");
+        assert!(painted(&rows, "System Light / Dark Scheme"), "the other system row stays");
+    }
+
+    #[test]
+    fn the_search_finds_show_system_files_by_its_name_and_aliases_on_windows() {
+        for search in ["system", "protected", "os", "windows", "sistema", "protegido"] {
+            let mut window = Window::on(Behavior::default(), true);
+            window.step(vec![Event::Text(search.into())]);
+            let rows = window.step(vec![]);
+            assert!(painted(&rows, SYSTEM_FILES), "{search}");
+        }
+    }
+
+    #[test]
     fn the_scroll_switches_flip_and_reset() {
         let mut window = Window::opened(Behavior::default());
         window.click_on(OVERSCROLL);
@@ -1146,7 +1209,7 @@ mod tests {
 
     /// Up or Down until `row` is picked: the rows in order, from the first.
     fn pick(window: &mut Window, row: Opt) {
-        let index = listed(&Prefs { schemes: window.schemes, behavior: window.behavior.clone() }, "").iter().position(|&o| o == row).unwrap();
+        let index = listed(&Prefs { schemes: window.schemes, behavior: window.behavior.clone() }, "", window.windows).iter().position(|&o| o == row).unwrap();
         for _ in 0..index {
             window.step(key(Key::ArrowDown));
         }
@@ -1161,7 +1224,7 @@ mod tests {
         assert!(!window.behavior.reverse_scroll, "the picked row is back at its default");
         assert!(window.behavior.overscroll && window.behavior.char_key == CharKey::SelectTypedItem, "the others are kept");
         assert!(window.options.is_open(), "the window stays");
-        assert_eq!(window.options.picked, listed(&Prefs::default(), "").iter().position(|&o| o == Opt::ReverseScroll).unwrap(), "the pick stays");
+        assert_eq!(window.options.picked, listed(&Prefs::default(), "", false).iter().position(|&o| o == Opt::ReverseScroll).unwrap(), "the pick stays");
         assert_eq!(rows.iter().filter(|(t, _)| t == RESET).count(), 2, "{rows:?}");
         window.step(ctrl(Key::R));
         assert!(!window.behavior.reverse_scroll && window.behavior.overscroll, "on a row at its default it changes nothing");
@@ -1255,14 +1318,14 @@ mod tests {
         let mut left = Vec::new();
         let events = [Key::Escape, Key::ArrowDown, Key::ArrowUp, Key::Enter].into_iter().flat_map(key).collect();
         run(&ctx, events, |ui| {
-            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"));
+            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"), false);
             left = [Key::Escape, Key::ArrowDown, Key::ArrowUp, Key::Enter].map(|k| ui.ctx().input(|i| i.key_pressed(k))).to_vec();
         });
         assert_eq!(left, [false; 4], "left for no one else");
         assert!(!options.is_open());
         let events = [Key::Escape, Key::ArrowDown].into_iter().flat_map(key).collect();
         run(&ctx, events, |ui| {
-            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"));
+            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"), false);
             left = [Key::Escape, Key::ArrowDown].map(|k| ui.ctx().input(|i| i.key_pressed(k))).to_vec();
         });
         assert_eq!(left, [true; 2], "closed, it takes nothing");

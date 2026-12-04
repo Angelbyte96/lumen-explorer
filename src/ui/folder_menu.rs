@@ -20,6 +20,8 @@ pub enum FolderMenuEvent {
     ToggleHidden,
     /// File name extensions: Show File Extension of the Options window.
     ToggleExtensions,
+    /// Windows system files: Show System Files of the Options window.
+    ToggleSystem,
     /// The system's terminal in the folder.
     OpenConsole,
     /// The system's file manager on the folder.
@@ -36,6 +38,8 @@ pub struct FolderState {
     pub hidden: bool,
     /// Show File Extension is on.
     pub extensions: bool,
+    /// Show System Files is on.
+    pub system: bool,
     /// More than one tab is open: Close Tab has one to close.
     pub can_close_tab: bool,
     /// A real folder is on screen (not This PC nor the Recycle Bin): a
@@ -52,21 +56,26 @@ struct Item {
     event: Option<FolderMenuEvent>,
 }
 
-/// The rows top to bottom, in groups split by a line.
-fn groups(state: &FolderState) -> [Vec<Item>; 4] {
+/// The rows top to bottom, in groups split by a line. `windows` adds the
+/// Windows-only Show System Files row.
+fn groups(state: &FolderState, windows: bool) -> [Vec<Item>; 4] {
     let item = |name, shortcut, check, event| Item { name, shortcut, check, event };
     let subfolders = state.subfolders.map(|_| FolderMenuEvent::ToggleSubfolders);
     let close_tab = state.can_close_tab.then_some(FolderMenuEvent::CloseTab);
+    let mut files = vec![
+        item(tr!("Hidden Files"), "Ctrl+H", Some(state.hidden), Some(FolderMenuEvent::ToggleHidden)),
+        item(tr!("File Extensions"), "", Some(state.extensions), Some(FolderMenuEvent::ToggleExtensions)),
+    ];
+    if windows {
+        files.push(item(tr!("System Files"), "", Some(state.system), Some(FolderMenuEvent::ToggleSystem)));
+    }
     [
         vec![
             item(tr!("Toggle Subfolders"), "Ctrl+E", Some(state.subfolders.unwrap_or(false)), subfolders),
             item(tr!("Preview Panel"), "Space", Some(state.preview), Some(FolderMenuEvent::TogglePreview)),
         ],
         vec![item(tr!("New Tab"), "Ctrl+T", None, Some(FolderMenuEvent::NewTab)), item(tr!("Close Tab"), "Ctrl+W", None, close_tab)],
-        vec![
-            item(tr!("Hidden Files"), "Ctrl+H", Some(state.hidden), Some(FolderMenuEvent::ToggleHidden)),
-            item(tr!("File Extensions"), "", Some(state.extensions), Some(FolderMenuEvent::ToggleExtensions)),
-        ],
+        files,
         vec![
             item(tr!("Open Console"), "", None, state.here.then_some(FolderMenuEvent::OpenConsole)),
             item(tr!("Open File Explorer"), "", None, state.here.then_some(FolderMenuEvent::OpenFileExplorer)),
@@ -131,8 +140,9 @@ fn row(ui: &mut egui::Ui, item: &Item, shortcut: &str) -> egui::Response {
     laid.response
 }
 
-/// The ⋮ button and its menu.
-pub fn show(ui: &mut egui::Ui, state: &FolderState) -> Option<FolderMenuEvent> {
+/// The ⋮ button and its menu. `windows` adds the Show System Files row, as
+/// the Options window's own row shows there.
+pub fn show(ui: &mut egui::Ui, state: &FolderState, windows: bool) -> Option<FolderMenuEvent> {
     let mut event = None;
     let ctx = ui.ctx().clone();
     let open = is_open(&ctx);
@@ -156,7 +166,7 @@ pub fn show(ui: &mut egui::Ui, state: &FolderState) -> Option<FolderMenuEvent> {
         ui.set_min_width(220.0);
         let focus_first = ctx.data_mut(|d| d.remove_temp::<bool>(focus_first_id())).unwrap_or(false);
         let mut enabled = Vec::new();
-        for (n, group) in groups(state).iter().enumerate() {
+        for (n, group) in groups(state, windows).iter().enumerate() {
             if n > 0 {
                 ui.separator();
             }
@@ -187,19 +197,20 @@ pub fn show(ui: &mut egui::Ui, state: &FolderState) -> Option<FolderMenuEvent> {
 mod tests {
     use super::*;
 
-    const ALL_ON: FolderState = FolderState { subfolders: Some(true), preview: true, hidden: true, extensions: true, can_close_tab: true, here: true };
-    const ALL_OFF: FolderState = FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: false, can_close_tab: true, here: true };
+    const ALL_ON: FolderState = FolderState { subfolders: Some(true), preview: true, hidden: true, extensions: true, system: true, can_close_tab: true, here: true };
+    const ALL_OFF: FolderState = FolderState { subfolders: Some(false), preview: false, hidden: false, extensions: false, system: false, can_close_tab: true, here: true };
 
     /// One frame of the button at the right of a bar, with `events`; what it
-    /// returned, the texts painted and the filled rects.
-    fn bar(ctx: &egui::Context, state: &FolderState, events: Vec<egui::Event>) -> (Option<FolderMenuEvent>, Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+    /// returned, the texts painted and the filled rects. `windows` shows the
+    /// Show System Files row.
+    fn bar(ctx: &egui::Context, state: &FolderState, windows: bool, events: Vec<egui::Event>) -> (Option<FolderMenuEvent>, Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
         // A tenth of a second a frame: the menu fades in and the hint waits for the pointer to rest.
         let time = ctx.input(|i| i.time) + 0.1;
         let input = egui::RawInput { events, time: Some(time), screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
         let mut event = None;
         let mut output = ctx.run_ui(input, |root| {
             egui::Panel::top("toolbar").show(root, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| event = show(ui, state));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| event = show(ui, state, windows));
             });
         });
         output.textures_delta.clear();
@@ -231,31 +242,32 @@ mod tests {
     }
 
     /// Opens the menu with a click on ⋮; the menu's texts and filled rects.
-    fn open(ctx: &egui::Context, state: &FolderState) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
-        bar(ctx, state, vec![]);
+    fn open(ctx: &egui::Context, state: &FolderState, windows: bool) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+        bar(ctx, state, windows, vec![]);
         let button = ctx.read_response(button_id()).expect("⋮ drawn").rect;
-        assert_eq!(bar(ctx, state, pointer_click(button.center())).0, None, "opening chooses nothing");
+        assert_eq!(bar(ctx, state, windows, pointer_click(button.center())).0, None, "opening chooses nothing");
         // Until it has faded in, the menu's colors are paler.
         for _ in 0..5 {
-            bar(ctx, state, vec![]);
+            bar(ctx, state, windows, vec![]);
         }
-        let (_, texts, filled) = bar(ctx, state, vec![]);
+        let (_, texts, filled) = bar(ctx, state, windows, vec![]);
         (texts, filled)
     }
 
     /// Clicks ⋮, then `row`; what the menu returned.
-    fn choose(state: &FolderState, row: &str) -> Option<FolderMenuEvent> {
+    fn choose(state: &FolderState, windows: bool, row: &str) -> Option<FolderMenuEvent> {
         let ctx = egui::Context::default();
-        let (texts, _) = open(&ctx, state);
-        bar(&ctx, state, pointer_click(at(&texts, row).center())).0
+        let (texts, _) = open(&ctx, state, windows);
+        bar(&ctx, state, windows, pointer_click(at(&texts, row).center())).0
     }
 
     const ROWS: [&str; 8] = ["Toggle Subfolders", "Preview Panel", "New Tab", "Close Tab", "Hidden Files", "File Extensions", "Open Console", "Open File Explorer"];
+    const WINDOWS_ROWS: [&str; 9] = ["Toggle Subfolders", "Preview Panel", "New Tab", "Close Tab", "Hidden Files", "File Extensions", "System Files", "Open Console", "Open File Explorer"];
 
     #[test]
     fn the_menu_lists_its_rows_in_order_with_their_shortcuts_on_the_right() {
         let ctx = egui::Context::default();
-        let (texts, _) = open(&ctx, &ALL_OFF);
+        let (texts, _) = open(&ctx, &ALL_OFF, false);
         let tops: Vec<f32> = ROWS.iter().map(|row| at(&texts, row).top()).collect();
         assert!(tops.windows(2).all(|w| w[0] < w[1]), "top to bottom in this order: {tops:?}");
         for (row, shortcut) in [("Toggle Subfolders", "Ctrl+E"), ("Preview Panel", "Space"), ("New Tab", "Ctrl+T"), ("Close Tab", "Ctrl+W"), ("Hidden Files", "Ctrl+H")] {
@@ -265,21 +277,45 @@ mod tests {
     }
 
     #[test]
+    fn on_windows_the_system_files_row_follows_file_extensions() {
+        let ctx = egui::Context::default();
+        let (texts, _) = open(&ctx, &ALL_OFF, true);
+        let tops: Vec<f32> = WINDOWS_ROWS.iter().map(|row| at(&texts, row).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "top to bottom in this order: {tops:?}");
+        let (extensions, system) = (at(&texts, "File Extensions"), at(&texts, "System Files"));
+        assert!(extensions.bottom() <= system.top(), "right after File Extensions");
+        assert_eq!(choose(&ALL_ON, true, "System Files"), Some(FolderMenuEvent::ToggleSystem));
+    }
+
+    #[test]
+    fn elsewhere_the_menu_holds_no_system_files_row() {
+        let ctx = egui::Context::default();
+        let (texts, _) = open(&ctx, &ALL_OFF, false);
+        assert!(!texts.iter().any(|(t, _)| t == "System Files"), "Windows only: {texts:?}");
+        assert!(!texts.iter().any(|(t, _)| t == "Archivos de sistema"));
+    }
+
+    #[test]
     fn each_setting_row_shows_a_box_filled_while_it_is_on() {
         let boxed = |texts: &[(String, egui::Rect)], filled: &[egui::Rect], row: &str| {
             let name = at(texts, row);
             filled.iter().any(|r| r.right() <= name.left() && r.right() > name.left() - name.height() * 2.0 && r.center().y > name.top() && r.center().y < name.bottom())
         };
         let ctx = egui::Context::default();
-        let (texts, filled) = open(&ctx, &ALL_ON);
-        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions"] {
+        let (texts, filled) = open(&ctx, &ALL_ON, true);
+        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions", "System Files"] {
             assert!(boxed(&texts, &filled, row), "{row} is on: its box is filled");
         }
-        for row in ["New Tab", "Close Tab"] {
+        for row in ["New Tab", "Close Tab", "Open Console"] {
             assert!(!boxed(&texts, &filled, row), "{row} is no setting: no box");
         }
         let ctx = egui::Context::default();
-        let (texts, filled) = open(&ctx, &ALL_OFF);
+        let (texts, filled) = open(&ctx, &ALL_OFF, true);
+        for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions", "System Files"] {
+            assert!(!boxed(&texts, &filled, row), "{row} is off: its box is empty");
+        }
+        let ctx = egui::Context::default();
+        let (texts, filled) = open(&ctx, &ALL_OFF, false);
         for row in ["Toggle Subfolders", "Preview Panel", "Hidden Files", "File Extensions"] {
             assert!(!boxed(&texts, &filled, row), "{row} is off: its box is empty");
         }
@@ -297,7 +333,7 @@ mod tests {
             ("Open Console", FolderMenuEvent::OpenConsole),
             ("Open File Explorer", FolderMenuEvent::OpenFileExplorer),
         ] {
-            assert_eq!(choose(&ALL_OFF, row), Some(event), "{row}");
+            assert_eq!(choose(&ALL_OFF, false, row), Some(event), "{row}");
         }
     }
 
@@ -305,33 +341,33 @@ mod tests {
     fn rows_that_cannot_run_are_greyed_without_their_shortcut() {
         let on_this_pc = FolderState { subfolders: None, here: false, ..ALL_OFF };
         for row in ["Open Console", "Open File Explorer"] {
-            assert_eq!(choose(&on_this_pc, row), None, "{row}: This PC is no folder to open");
+            assert_eq!(choose(&on_this_pc, false, row), None, "{row}: This PC is no folder to open");
         }
         let one_tab = FolderState { can_close_tab: false, ..ALL_OFF };
-        assert_eq!(choose(&one_tab, "Close Tab"), None, "the last tab stays");
+        assert_eq!(choose(&one_tab, false, "Close Tab"), None, "the last tab stays");
         let ctx = egui::Context::default();
-        let (texts, _) = open(&ctx, &one_tab);
+        let (texts, _) = open(&ctx, &one_tab, false);
         assert!(!texts.iter().any(|(t, _)| t == "Ctrl+W"), "a greyed row shows no shortcut");
-        assert_eq!(choose(&on_this_pc, "Toggle Subfolders"), None, "This PC has no subfolders to list");
+        assert_eq!(choose(&on_this_pc, false, "Toggle Subfolders"), None, "This PC has no subfolders to list");
     }
 
     #[test]
     fn the_arrows_move_through_the_rows_and_escape_closes_the_menu() {
         let ctx = egui::Context::default();
-        bar(&ctx, &ALL_OFF, vec![]);
+        bar(&ctx, &ALL_OFF, false, vec![]);
         // Enter on the focused button opens the menu on its first row.
         ctx.memory_mut(|m| m.request_focus(button_id()));
-        bar(&ctx, &ALL_OFF, vec![]);
-        assert_eq!(bar(&ctx, &ALL_OFF, key(egui::Key::Enter)).0, None, "opening chooses nothing");
-        bar(&ctx, &ALL_OFF, vec![]);
+        bar(&ctx, &ALL_OFF, false, vec![]);
+        assert_eq!(bar(&ctx, &ALL_OFF, false, key(egui::Key::Enter)).0, None, "opening chooses nothing");
+        bar(&ctx, &ALL_OFF, false, vec![]);
         assert!(is_open(&ctx));
         for arrow in [egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::ArrowUp] {
-            bar(&ctx, &ALL_OFF, key(arrow));
-            bar(&ctx, &ALL_OFF, vec![]);
+            bar(&ctx, &ALL_OFF, false, key(arrow));
+            bar(&ctx, &ALL_OFF, false, vec![]);
             assert!(is_open(&ctx), "{arrow:?} leaves the menu open");
         }
-        assert_eq!(bar(&ctx, &ALL_OFF, key(egui::Key::Enter)).0, Some(FolderMenuEvent::TogglePreview), "Down, Down, Up from the first row");
-        open(&ctx, &ALL_OFF);
+        assert_eq!(bar(&ctx, &ALL_OFF, false, key(egui::Key::Enter)).0, Some(FolderMenuEvent::TogglePreview), "Down, Down, Up from the first row");
+        open(&ctx, &ALL_OFF, false);
         let escape = egui::RawInput { events: key(egui::Key::Escape), screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
         let mut left_for_the_app = true;
         let _ = ctx.run_ui(escape, |root| {
@@ -351,13 +387,13 @@ mod tests {
     #[test]
     fn hovering_the_button_names_it() {
         let ctx = egui::Context::default();
-        bar(&ctx, &ALL_OFF, vec![]);
+        bar(&ctx, &ALL_OFF, false, vec![]);
         let button = ctx.read_response(button_id()).expect("⋮ drawn").rect;
         let mut named = false;
-        bar(&ctx, &ALL_OFF, vec![egui::Event::PointerMoved(button.center())]);
+        bar(&ctx, &ALL_OFF, false, vec![egui::Event::PointerMoved(button.center())]);
         // egui shows a hint once the pointer rests half a second.
         for _ in 0..10 {
-            let (_, texts, _) = bar(&ctx, &ALL_OFF, vec![]);
+            let (_, texts, _) = bar(&ctx, &ALL_OFF, false, vec![]);
             named |= texts.iter().any(|(t, _)| t == "Folder options");
         }
         assert!(named, "the hint shows");

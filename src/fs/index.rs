@@ -113,14 +113,19 @@ impl Index {
 
     /// Adds an entry below `parent` (a root without one, named by its whole
     /// path), with its own attributes. Inside a hidden folder an entry counts
-    /// as hidden too.
+    /// as hidden too, and inside a protected (hidden and system) one it counts
+    /// as protected with it.
     pub fn add(&mut self, parent: Option<u32>, name: &str, is_dir: bool, attributes: Attributes) -> u32 {
+        let inside = parent.filter(|&p| self.is_hidden(p));
         let hidden = parent.is_some_and(|p| self.is_hidden(p) || is_hidden(name, attributes));
         let mut flags = if is_dir { DIR } else { 0 };
         if hidden {
             flags |= HIDDEN;
         }
-        if attributes.1 {
+        // The system attribute of a protected folder covers what it holds, so
+        // a search never surfaces e.g. "System Volume Information\..." alone.
+        let protected = inside.is_some_and(|p| self.is_system(p));
+        if attributes.1 || protected {
             flags |= SYSTEM;
         }
         let depth = parent.map_or(0, |p| self.nodes[p as usize].depth.saturating_add(1));
