@@ -567,6 +567,7 @@ mod tests {
             size: None,
             modified: None,
             hidden: false,
+            system: false,
         }
     }
 

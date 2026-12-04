@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::i18n::tr;
 
-use super::entry::{Entry, is_hidden_name};
+use super::entry::{Entry, is_hidden, own_attributes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListError {
@@ -91,10 +91,13 @@ pub fn read_folder(path: &Path) -> io::Result<Vec<Found>> {
         // link to a folder behaves like a folder, or the link itself when broken.
         let own = item.metadata().ok();
         let link = own.as_ref().is_some_and(|m| m.file_type().is_symlink());
+        // A link's own attributes count, not the ones of what it points to.
+        let attributes = own_attributes(own.as_ref());
         let meta = if link { std::fs::metadata(&path).ok().or(own) } else { own };
         let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         let entry = Entry {
-            hidden: is_hidden_name(&name),
+            hidden: is_hidden(&name, attributes),
+            system: attributes.1,
             size: meta.as_ref().filter(|_| !is_dir).map(|m| m.len()),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
             name,
@@ -292,6 +295,14 @@ mod tests {
         assert!(dir.is_dir);
         assert_eq!(dir.size, None);
         assert!(entries.iter().find(|e| e.name == ".hidden.txt").unwrap().hidden);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn no_entry_is_hidden_or_protected_by_attributes_off_windows() {
+        let entries = read_entries(&sample_dir("no-attributes")).unwrap();
+        assert!(entries.iter().all(|e| !e.system), "only Windows records these attributes");
+        assert!(!entries.iter().find(|e| e.name == "zeta.txt").unwrap().hidden);
     }
 
     /// A link named `link` in `dir` to `target`; false when the system does not let

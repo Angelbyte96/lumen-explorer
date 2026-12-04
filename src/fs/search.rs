@@ -24,8 +24,10 @@ pub struct Hit {
     pub id: u32,
     pub path: PathBuf,
     pub is_dir: bool,
-    /// Hidden itself or inside a hidden folder.
+    /// Hidden itself, inside a hidden folder, or by its Windows hidden attribute.
     pub hidden: bool,
+    /// The Windows system attribute: with `hidden` it makes a protected entry.
+    pub system: bool,
     /// Byte ranges of the name that matched; empty for an entry listed
     /// because it is in the first folder found.
     pub ranges: Vec<Range<usize>>,
@@ -249,6 +251,7 @@ fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(Path
             path: index.path(f.id),
             is_dir: index.is_dir(f.id),
             hidden: index.is_hidden(f.id),
+            system: index.is_system(f.id),
             ranges: letters(index.name(f.id), query).unwrap_or_default(),
         })
         .collect();
@@ -259,7 +262,7 @@ fn search_unless(index: &Index, query: &str, show_hidden: bool, frecent: &[(Path
             .collect();
         inside.sort_by_cached_key(|&id| (!index.is_dir(id), index.name(id).to_lowercase()));
         for id in inside.into_iter().take(limit - hits.len()) {
-            hits.push(Hit { id, path: index.path(id), is_dir: index.is_dir(id), hidden: index.is_hidden(id), ranges: Vec::new() });
+            hits.push(Hit { id, path: index.path(id), is_dir: index.is_dir(id), hidden: index.is_hidden(id), system: index.is_system(id), ranges: Vec::new() });
         }
     }
     Some(hits)
@@ -336,14 +339,14 @@ mod tests {
     /// An index from paths below one root "/r"; folders end with a slash.
     fn index(paths: &[&str]) -> Index {
         let mut index = Index::default();
-        let root = index.add(None, "/r", true);
+        let root = index.add(None, "/r", true, (false, false));
         let mut ids: Vec<(String, u32)> = vec![(String::new(), root)];
         for path in paths {
             let is_dir = path.ends_with('/');
             let path = path.trim_end_matches('/');
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             let parent = ids.iter().find(|(p, _)| p == parent).expect("parent listed first").1;
-            let id = index.add(Some(parent), name, is_dir);
+            let id = index.add(Some(parent), name, is_dir, (false, false));
             ids.push((path.to_string(), id));
         }
         index
@@ -450,6 +453,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_carries_the_hidden_and_system_attributes_of_its_entry() {
+        let mut index = Index::default();
+        let root = index.add(None, "/r", true, (false, false));
+        index.add(Some(root), "pagefile.sys", false, (true, true));
+        index.add(Some(root), "ntuser.dat", false, (false, true));
+        assert!(search(&index, "pagefile", false, &[], 10).is_empty(), "hidden as a dot file: shown only when shown or typed with a dot");
+        let hits = search(&index, "pagefile", true, &[], 10);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].hidden && hits[0].system);
+        let hits = search(&index, "ntuser", true, &[], 10);
+        assert_eq!(hits.len(), 1);
+        assert!(!hits[0].hidden && hits[0].system, "the system attribute alone");
+    }
+
+    #[test]
     fn nothing_typed_or_nothing_matching_finds_nothing() {
         let index = index(&["Downloads/"]);
         assert!(search(&index, "", false, &[], 10).is_empty());
@@ -462,9 +480,9 @@ mod tests {
     #[ignore = "timing"]
     fn search_is_fast_on_a_million_entries() {
         let mut index = Index::default();
-        let root = index.add(None, "/r", true);
+        let root = index.add(None, "/r", true, (false, false));
         for i in 0..1_000_000u32 {
-            index.add(Some(root), &format!("file number {i} of some folder.txt"), false);
+            index.add(Some(root), &format!("file number {i} of some folder.txt"), false, (false, false));
         }
         for query in ["d", "down", "number 99", "zzz", "d", "d"] {
             let start = std::time::Instant::now();

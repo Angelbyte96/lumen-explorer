@@ -9527,6 +9527,7 @@ mod tests {
             size: (!is_dir).then_some(1),
             modified: None,
             hidden: name.starts_with('.'),
+            system: false,
         }
     }
 
@@ -9556,7 +9557,7 @@ mod tests {
     fn nested(rel: &str, is_dir: bool) -> Entry {
         let path = PathBuf::from("/x").join(rel);
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        Entry { hidden: name.starts_with('.'), size: (!is_dir).then_some(1), modified: None, name, path, is_dir }
+        Entry { hidden: name.starts_with('.'), system: false, size: (!is_dir).then_some(1), modified: None, name, path, is_dir }
     }
 
     /// `loaded_view` flattened, with what its walk found below `/x`.

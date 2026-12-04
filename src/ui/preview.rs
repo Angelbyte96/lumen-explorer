@@ -196,6 +196,7 @@ mod tests {
             size,
             modified: None,
             hidden: false,
+            system: false,
         }
     }
 

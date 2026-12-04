@@ -91,7 +91,7 @@ struct Row {
 impl Row {
     fn of_hit(hit: &Hit) -> Self {
         let name = hit.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let entry = Entry { name, path: hit.path.clone(), is_dir: hit.is_dir, size: None, modified: None, hidden: hit.hidden };
+        let entry = Entry { name, path: hit.path.clone(), is_dir: hit.is_dir, size: None, modified: None, hidden: hit.hidden, system: hit.system };
         Self { entry, ranges: hit.ranges.clone(), parent: hit.path.parent().map(Path::to_path_buf) }
     }
 }
@@ -751,11 +751,20 @@ mod tests {
             size: None,
             modified: None,
             hidden: name.starts_with('.'),
+            system: false,
         }
     }
 
     use crate::ui::testing::{SCREEN, click, frame};
     use eframe::egui::{Event, Key, Modifiers};
+
+    #[test]
+    fn an_index_hit_row_carries_its_hidden_and_system_attributes() {
+        let hit = Hit { id: 1, path: PathBuf::from("/home/u/pagefile.sys"), is_dir: false, hidden: true, system: true, ranges: Vec::new() };
+        let row = Row::of_hit(&hit);
+        assert!(row.entry.hidden && row.entry.system);
+        assert_eq!(row.entry.name, "pagefile.sys");
+    }
 
     fn key(key: Key, modifiers: Modifiers) -> Event {
         Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
@@ -1139,7 +1148,7 @@ mod tests {
         {
             // The crawl finds one more folder and ends.
             let crawler = &popup.jump.as_ref().expect("with a crawl").crawler;
-            crawler.index().write().unwrap().add(Some(0), "download-stash", true);
+            crawler.index().write().unwrap().add(Some(0), "download-stash", true, (false, false));
             crawler.finish();
         }
         let shapes = answered(&ctx, &mut popup, &dir, &[]);

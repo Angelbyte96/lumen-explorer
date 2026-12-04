@@ -1202,6 +1202,7 @@ pub(crate) mod tests {
             size: Some(1),
             modified: None,
             hidden: false,
+            system: false,
         }
     }
 
