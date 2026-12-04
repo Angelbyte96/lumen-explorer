@@ -25,15 +25,25 @@ pub fn row_picked(visuals: &Visuals) -> Color32 {
 /// search marks in the accent's colour still read on it.
 pub const ROW_PICKED_OPACITY: f32 = 0.5;
 
-/// Selected text in a field drawn inside `ui` is lit like a picked row: the
-/// see-through accent behind, the ordinary text colour on it (the solid accent
-/// with on-accent text looked harsh next to the rows). Only for fields with
-/// their own frame: egui draws a focused default frame in the same colours.
+/// Selected text in a frameless field on a popup (the path box, the tab
+/// search) is lit with [`popup_text_selection`]. Only for fields with their
+/// own frame: egui draws a focused default frame in the same colours.
 pub fn see_through_text_selection(ui: &mut egui::Ui) {
     let visuals = ui.visuals_mut();
-    let (fill, text) = (row_picked(visuals), visuals.text_color());
+    let (fill, text) = popup_text_selection(visuals);
     visuals.selection.bg_fill = fill;
     visuals.selection.stroke.color = text;
+}
+
+/// How much of the accent shows behind text selected in a field on a popup:
+/// a little less than in the rename field, as a popup is lighter than a field
+/// in some schemes (Pollux), so the text still reads at AAA contrast.
+pub const POPUP_SELECTION_OPACITY: f32 = 0.38;
+
+/// The selection colours of a field on a popup, `(fill, text)`: like the
+/// rename field's, with [`POPUP_SELECTION_OPACITY`].
+pub fn popup_text_selection(visuals: &Visuals) -> (Color32, Color32) {
+    (accent(visuals).gamma_multiply(POPUP_SELECTION_OPACITY), visuals.strong_text_color())
 }
 
 /// How much of the accent shows behind the name selected in the rename
@@ -604,24 +614,28 @@ mod tests {
     }
 
     #[test]
-    fn the_name_selected_in_the_rename_field_is_very_readable_in_every_scheme() {
-        const { assert!(RENAME_SELECTION_OPACITY < ROW_PICKED_OPACITY, "lighter than a picked row") };
+    fn text_selected_in_a_field_is_very_readable_in_every_scheme() {
+        const { assert!(POPUP_SELECTION_OPACITY < RENAME_SELECTION_OPACITY && RENAME_SELECTION_OPACITY < ROW_PICKED_OPACITY, "lighter than a picked row") };
         for scheme in Scheme::ALL {
             for theme in [Theme::Dark, Theme::Light] {
                 let v = scheme.visuals(theme);
-                let (fill, text) = rename_text_selection(&v);
-                assert_eq!(fill, accent(&v).gamma_multiply(RENAME_SELECTION_OPACITY), "{scheme:?} {theme:?}");
-                assert_eq!(text, v.strong_text_color(), "{scheme:?} {theme:?}");
-                let field = v.text_edit_bg_color();
-                let behind = over(fill, field);
-                // WCAG AAA for normal text, on the field's own background.
-                let ratio = contrast(text, behind);
-                assert!(ratio >= 7.0, "{scheme:?} {theme:?}: selected name {ratio:.2}");
-                // Still a selection: it stands out from the field at least as
-                // much as a hovered row does.
-                let lit = contrast(behind, field);
-                let hovered = contrast(over(row_hover(&v), field), field);
-                assert!(lit > hovered, "{scheme:?} {theme:?}: selection {lit:.2}, a hovered row {hovered:.2}");
+                let rename = rename_text_selection(&v);
+                let popup = popup_text_selection(&v);
+                assert_eq!(rename, (accent(&v).gamma_multiply(RENAME_SELECTION_OPACITY), v.strong_text_color()), "{scheme:?} {theme:?}");
+                assert_eq!(popup, (accent(&v).gamma_multiply(POPUP_SELECTION_OPACITY), v.strong_text_color()), "{scheme:?} {theme:?}");
+                // The rename field on its own background, and the path box and
+                // the tab search, frameless fields on a popup.
+                for (place, (fill, text), field) in [("rename field", rename, v.text_edit_bg_color()), ("popup", popup, v.window_fill)] {
+                    let behind = over(fill, field);
+                    // WCAG AAA for normal text.
+                    let ratio = contrast(text, behind);
+                    assert!(ratio >= 7.0, "{scheme:?} {theme:?} {place}: selected text {ratio:.2}");
+                    // Still a selection: it stands out from the field at least
+                    // as much as a hovered row does.
+                    let lit = contrast(behind, field);
+                    let hovered = contrast(over(row_hover(&v), field), field);
+                    assert!(lit > hovered, "{scheme:?} {theme:?} {place}: selection {lit:.2}, a hovered row {hovered:.2}");
+                }
             }
         }
     }

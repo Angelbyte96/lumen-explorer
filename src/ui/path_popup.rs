@@ -865,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn the_selected_path_reads_in_the_text_colour_on_the_see_through_accent() {
+    fn the_selected_path_reads_in_the_strong_text_on_the_see_through_accent() {
         let (ctx, mut popup, dir) = opened("popup-selection-look");
         let mut shapes = Vec::new();
         for _ in 0..60 {
