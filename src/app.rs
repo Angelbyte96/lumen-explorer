@@ -7520,8 +7520,14 @@ mod tests {
         per_row: usize,
         /// The first file's name, as drawn.
         first: egui::Rect,
-        /// The next frame was asked for at once.
+        /// The next frame was asked for at once. Anything in the app may ask for
+        /// one (on Windows the shell's icons, a thumbnail or a disk read), so a
+        /// settled grid may still find this true.
         repaint: bool,
+        /// The zoom itself asked for the next frame: it was still easing.
+        easing: bool,
+        /// The slide of the cards asked for the next frame: they were still moving.
+        sliding: bool,
         /// Every file's name as drawn, in order.
         names: Vec<(String, egui::Rect)>,
     }
@@ -7543,7 +7549,7 @@ mod tests {
         let first = texts.iter().find(|(t, _)| t == "file-000.txt").map(|(_, r)| *r).expect("the first file is drawn");
         let per_row = files.iter().filter(|r| (r.top() - first.top()).abs() < 0.5).count();
         let names = texts.into_iter().filter(|(t, _)| t.starts_with("file-")).collect();
-        ZoomFrame { top: first.top(), per_row, first, repaint, names }
+        ZoomFrame { top: first.top(), per_row, first, repaint, easing: app.zoom.easing(), sliding: app.slide.sliding(), names }
     }
 
     fn zoom_frame(ctx: &egui::Context, app: &mut LumenApp, time: f64) -> ZoomFrame {
@@ -7575,27 +7581,42 @@ mod tests {
         zoom_frame(&ctx, &mut app, 4.0)
     }
 
+    /// Proves the frame-wide repaint need is not the zoom's: something else in
+    /// the app asking for a frame (on Windows the shell's icons, a thumbnail, a
+    /// disk read) makes the whole window draw again, while the zoom, settled,
+    /// has nothing to ask for. The T1 assertions read that need of the zoom's,
+    /// so they hold on every platform.
+    #[test]
+    fn a_frame_the_background_asks_for_is_not_the_zoom_asking_for_one() {
+        let (ctx, mut app) = zoomed_app("app-zoom-background", 30);
+        ctx.request_repaint();
+        let asked = zoom_frame(&ctx, &mut app, 4.0);
+        assert!(asked.repaint, "the background asked for a frame: the whole window draws again");
+        assert!(!asked.easing, "the zoom asked for none: it draws the size it has");
+    }
+
     #[test]
     fn changing_the_icon_size_eases_the_drawn_cards_to_the_new_size_and_asks_for_frames_only_meanwhile() {
         use ui::view_size::ViewSize;
         let (ctx, mut app) = zoomed_app("app-zoom-ease", 30);
         let m = zoom_frame(&ctx, &mut app, 4.0);
-        assert!(!m.repaint, "settled: no frame asked for");
+        assert!(!m.easing, "settled: the zoom asks for no frame");
         let xl = settled_at("app-zoom-ease-xl", 100).top;
         assert!(xl > m.top + 100.0, "XL cards are far taller: {xl} against {}", m.top);
 
         app.tab.view_size = ViewSize::new(100);
         let start = zoom_frame(&ctx, &mut app, 10.0);
         assert_eq!(start.top, m.top, "the change frame starts from the old size");
-        assert!(start.repaint, "animating: the next frame is asked for");
+        assert!(start.easing, "animating: the zoom asks for the next frame");
+        assert!(start.repaint, "and that frame is drawn at once");
         let mid = zoom_frame(&ctx, &mut app, 10.04);
         assert!(mid.top > m.top && mid.top < xl, "mid-animation, between old and new: {} in ({}, {xl})", mid.top, m.top);
-        assert!(mid.repaint);
+        assert!(mid.easing);
         let later = zoom_frame(&ctx, &mut app, 10.08);
         assert!(later.top > mid.top && later.top <= xl, "still growing: {} after {}", later.top, mid.top);
         let done = zoom_frame(&ctx, &mut app, 10.5);
         assert_eq!(done.top, xl, "ends exactly at the target");
-        assert!(!zoom_frame(&ctx, &mut app, 10.6).repaint, "settled again: no frame asked for");
+        assert!(!zoom_frame(&ctx, &mut app, 10.6).easing, "settled again: the zoom asks for no frame");
         assert_eq!(app.tab.view_size, ViewSize::new(100), "the stored size is the target throughout");
 
         app.tab.view_size = ViewSize::new(30);
@@ -7640,7 +7661,7 @@ mod tests {
         app.tab.view_size = ViewSize::new(100);
         let now = zoom_frame(&ctx, &mut app, 10.0);
         assert_eq!(now.top, xl, "animation time 0: no easing");
-        assert!(!zoom_frame(&ctx, &mut app, 10.01).repaint);
+        assert!(!zoom_frame(&ctx, &mut app, 10.01).easing, "no time: the zoom asks for no frame");
     }
 
     #[test]
@@ -7701,11 +7722,12 @@ mod tests {
         let (time, start) = first_lagging_frame(&ctx, &mut app, 10.004).expect("the row length changed on some frame of the zoom, and the cards lagged behind it");
         let target = app.grid.unwrap().per_line;
         assert!(start.per_row > target && start.per_row < m.per_row + 1, "still in the old rows: {} (heading for {target})", start.per_row);
-        assert!(start.repaint, "sliding: the next frame is asked for");
+        assert!(start.sliding, "sliding: the slide asks for the next frame");
+        assert!(start.repaint, "and that frame is drawn at once");
 
         // Mid-slide: a click on the last card drawn, where it is drawn, picks it.
         let mid = zoom_frame(&ctx, &mut app, time + ZOOM_TIME / 2.0);
-        assert!(mid.repaint);
+        assert!(mid.sliding);
         // A click where a card is drawn picks that card (the one on top where cards overlap mid-slide):
         // some card that has moved from where it began is picked by a click on its name as drawn.
         let at = time + ZOOM_TIME / 2.0;
@@ -7762,14 +7784,18 @@ mod tests {
         zoom_frame(&ctx, &mut app, time + 0.02);
         app.tab.view_size = ViewSize::new(30);
         let turned = zoom_frame(&ctx, &mut app, time + 0.02);
-        assert!(turned.repaint);
+        assert!(turned.sliding || turned.easing, "turned back: still moving");
         for later in 1..4 {
             zoom_frame(&ctx, &mut app, time + f64::from(later));
         }
         let end = zoom_frame(&ctx, &mut app, time + 4.0);
         assert_eq!((end.per_row, end.top), (m.per_row, m.top), "back to where it began");
-        // Settled: no frame is asked for (background work may ask for one now and then, so look at a few).
-        assert!((5..9).any(|later| !zoom_frame(&ctx, &mut app, time + f64::from(later)).repaint), "nothing asked for once the cards have settled");
+        // Settled: neither the zoom nor the slide asks for a frame (background
+        // work, such as Windows' shell icons, may still ask for one of its own).
+        ctx.request_repaint();
+        let settled = zoom_frame(&ctx, &mut app, time + 5.0);
+        assert!(settled.repaint, "the background asked for a frame: the whole window draws again");
+        assert!(!settled.sliding && !settled.easing, "nothing asked for once the cards have settled");
     }
 
     #[test]

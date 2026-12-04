@@ -163,6 +163,14 @@ impl Slide {
         self.flow = None;
     }
 
+    /// Whether the last [`Slide::blend`] left the cards on their way, so that
+    /// frame asked for the next one. How the tests read the slide's own
+    /// repaint need, apart from the rest of the app's.
+    #[cfg(test)]
+    pub fn sliding(&self) -> bool {
+        self.flow.is_some()
+    }
+
     /// How to draw the cards at `now` for this frame's `shape` and card
     /// `growth`, and whether they are still sliding. A slide starts when the
     /// row length changes while the cards change size (a zoom), not for a
