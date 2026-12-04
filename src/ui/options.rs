@@ -518,7 +518,7 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
     let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_row", opt.label()))).sense(egui::Sense::click());
     let row = ui.scope_builder(line, |ui| {
         ui.set_min_width(ui.available_width());
-        let fill = if picked { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
+        let fill = light_if_picked(ui, picked);
         egui::Frame::new().fill(fill).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let width = ui.available_width();
@@ -526,7 +526,9 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
             let left = ui.allocate_ui_with_layout(egui::vec2(text, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_width(text);
                 ui.label(egui::RichText::new(opt.label()).strong());
-                ui.weak(opt.about());
+                // The faint colour vanishes on the accent: the picked row's
+                // words all take the strong one.
+                if picked { ui.label(opt.about()) } else { ui.weak(opt.about()) };
             });
             let at = left.response.rect;
             let right = egui::Rect::from_min_max(egui::pos2(at.right(), at.top()), egui::pos2(at.left() + width, at.bottom()));
@@ -554,6 +556,19 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
     (ask, row.response)
 }
 
+/// Lights a picked row like a picked file, with the see-through accent, and
+/// writes its words in the strong text colour, which reads on it in every
+/// scheme (the solid accent with the ordinary or faint text did not).
+/// Returns the row's fill.
+fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
+    if !picked {
+        return egui::Color32::TRANSPARENT;
+    }
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = Some(visuals.strong_text_color());
+    crate::ui::theme::row_picked(visuals)
+}
+
 /// The choices for `opt`, under a back button and its name.
 fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
     let mut ask = None;
@@ -570,7 +585,7 @@ fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usiz
         let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_choice", index))).sense(egui::Sense::click());
         let row = ui.scope_builder(line, |ui| {
             ui.set_min_width(ui.available_width());
-            let fill = if picked == index { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
+            let fill = light_if_picked(ui, picked == index);
             egui::Frame::new().fill(fill).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -739,6 +754,52 @@ mod tests {
                 assert_eq!(section.format.color, color, "{scheme:?}: {part:?}");
             }
             assert_eq!(job.sections.iter().filter(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].trim() == "·").count(), 3, "{scheme:?}");
+        }
+    }
+
+    /// The fills of the rectangles `shapes` paint, and the colour of each text.
+    fn fills_and_inks(shapes: &[egui::epaint::ClippedShape]) -> (Vec<egui::Color32>, Vec<(String, egui::Color32)>) {
+        fn collect(shape: &egui::epaint::Shape, fills: &mut Vec<egui::Color32>, inks: &mut Vec<(String, egui::Color32)>) {
+            match shape {
+                egui::epaint::Shape::Rect(r) => fills.push(r.fill),
+                egui::epaint::Shape::Text(t) => {
+                    // A placeholder vertex is painted in the shape's fallback colour.
+                    let ink = t.galley.rows.iter().flat_map(|r| r.visuals.mesh.vertices.first()).next().map(|v| v.color).filter(|&c| c != egui::Color32::PLACEHOLDER).unwrap_or(t.fallback_color);
+                    inks.push((t.galley.text().to_owned(), t.override_text_color.unwrap_or(ink)));
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, fills, inks)),
+                _ => {}
+            }
+        }
+        let (mut fills, mut inks) = (Vec::new(), Vec::new());
+        shapes.iter().for_each(|s| collect(&s.shape, &mut fills, &mut inks));
+        (fills, inks)
+    }
+
+    #[test]
+    fn the_picked_row_is_lit_like_a_picked_file_and_all_its_words_read_on_it_in_every_scheme() {
+        for scheme in Scheme::ALL {
+            let visuals = scheme.visuals(egui::Theme::Dark);
+            let (ctx, mut options, mut schemes) = opened(Schemes::default());
+            ctx.set_visuals(visuals.clone());
+            // No fade: the window shows at full strength at once.
+            ctx.all_styles_mut(|s| s.animation_time = 0.0);
+            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"))).1;
+            draw(vec![]);
+            for (view, shapes) in [("rows", draw(vec![])), ("choices", {
+                draw(key(Key::Enter));
+                draw(vec![])
+            })] {
+                let (fills, inks) = fills_and_inks(&shapes);
+                let (picked, strong) = (crate::ui::theme::row_picked(&visuals), visuals.strong_text_color());
+                assert!(fills.contains(&picked), "{scheme:?} {view}: the picked row is see-through: {fills:?}");
+                assert!(!fills.contains(&crate::ui::theme::accent(&visuals)), "{scheme:?} {view}: no solid accent");
+                let ink = |text: &str| inks.iter().find(|(t, _)| t == text).map(|(_, c)| *c).unwrap_or_else(|| panic!("{scheme:?} {view}: {text:?} not painted"));
+                let words: &[&str] = if view == "rows" { &["Language", "The language of the interface: the system's, or one chosen."] } else { &["System"] };
+                for text in words {
+                    assert_eq!(ink(text), strong, "{scheme:?} {view}: {text:?} in the strong text colour");
+                }
+            }
         }
     }
 

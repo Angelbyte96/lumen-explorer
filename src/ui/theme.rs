@@ -595,6 +595,10 @@ mod tests {
                 // The name and the words a search marks in it, on a picked row.
                 assert!(contrast(v.text_color(), behind) >= 3.5, "{} text: {}", scheme.name(), contrast(v.text_color(), behind));
                 assert!(contrast(v.hyperlink_color, behind) >= 2.0, "{} marks: {}", scheme.name(), contrast(v.hyperlink_color, behind));
+                // The Options window's picked row, all in the strong colour.
+                let menu = over(row_picked(&v), v.window_fill);
+                let ratio = contrast(v.strong_text_color(), menu);
+                assert!(ratio >= 4.5, "{scheme:?} {theme:?}: an option picked in the menu {ratio:.2}");
             }
         }
     }
