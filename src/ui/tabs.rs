@@ -36,12 +36,13 @@ pub fn close_id(index: usize) -> egui::Id {
 }
 
 /// The ×: a frameless button with a known id, drawn brighter on hover.
-fn close_button(ui: &mut egui::Ui, index: usize) -> egui::Response {
+/// On the active tab it stays strong, as its name.
+fn close_button(ui: &mut egui::Ui, index: usize, active: bool) -> egui::Response {
     let galley = egui::WidgetText::from(CLOSE).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
     let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
     // Not a Tab stop: Ctrl+W closes the tab with the keyboard.
     let response = ui.interact(rect, close_id(index), egui::Sense::CLICK);
-    let color = if response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+    let color = if active || response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
     ui.painter().galley(rect.min, galley, color);
     response
 }
@@ -55,7 +56,7 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                 for (i, label) in labels.iter().enumerate() {
                     let selected = i == active;
                     let frame = egui::Frame::new()
-                        .fill(if selected { ui.visuals().selection.bg_fill } else { ui.visuals().faint_bg_color })
+                        .fill(if selected { crate::ui::theme::lit_fill(ui.visuals()) } else { ui.visuals().faint_bg_color })
                         .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
                         .inner_margin(egui::Margin::symmetric(8, 3));
                     let mut close_clicked = false;
@@ -66,10 +67,10 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                             ui.set_min_width(110.0);
                             ui.set_max_width(180.0);
                             let text = egui::RichText::new(label);
-                            let text = if selected { text.strong() } else { text };
+                            let text = if selected { text.color(crate::ui::theme::on_picked(ui.visuals())) } else { text };
                             ui.add(egui::Label::new(text).truncate().selectable(false).sense(egui::Sense::hover()));
                             if labels.len() > 1 {
-                                close_clicked = close_button(ui, i).on_hover_text(tr!("Close tab (Ctrl+W)")).clicked();
+                                close_clicked = close_button(ui, i, selected).on_hover_text(tr!("Close tab (Ctrl+W)")).clicked();
                             }
                         });
                     });
@@ -130,6 +131,48 @@ mod tests {
         // On the name itself too.
         let name = rect.left_center() + egui::vec2(12.0, 0.0);
         assert_eq!(click(&ctx, name, |ui| show(ui, &labels, 0)), Some(TabEvent::Select(1)));
+    }
+
+    /// The solid accent under the theme's light text read at 3.22 in
+    /// Gentleman (2.41 in Dracula, 4.42 in Regulus): the active tab is lit
+    /// with `lit_fill` instead — the see-through accent there, the solid one
+    /// in Lumen and Space — and its name and × read in the strong colour.
+    #[test]
+    fn the_active_tab_is_lit_with_lit_fill_and_its_name_and_cross_read_on_it() {
+        for (scheme, theme) in [(crate::ui::theme::Scheme::Gentleman, egui::Theme::Dark), (crate::ui::theme::Scheme::Lumen, egui::Theme::Light)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(scheme.visuals(theme));
+            let labels = ["a".to_string(), "b".to_string()];
+            let draw = |ui: &mut egui::Ui| show(ui, &labels, 0);
+            run(&ctx, vec![], draw);
+            let (_, shapes) = run(&ctx, vec![], draw);
+            let v = ctx.global_style().visuals.clone();
+            let (accent, lit, text) = (crate::ui::theme::accent(&v), crate::ui::theme::lit_fill(&v), crate::ui::theme::on_picked(&v));
+            let fills: Vec<egui::Color32> = shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            }).collect();
+            assert_eq!(fills.iter().filter(|f| **f == lit).count(), 1, "{scheme:?} {theme:?}: the active tab alone: {fills:?}");
+            let lit_rect = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == lit => Some(r.rect),
+                _ => None,
+            });
+            let active = ctx.read_response(tab_id(0)).expect("the tab was drawn").rect;
+            assert!(lit_rect.is_some_and(|r| r.contains(active.center())), "{scheme:?} {theme:?}: the fill is the active tab's: {lit_rect:?} for {active:?}");
+            if lit != accent {
+                assert!(!fills.contains(&accent), "{scheme:?} {theme:?}: no solid accent: {fills:?}");
+            }
+            let colour = |wanted: &str| shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => Some(crate::ui::testing::shown_colour(t)),
+                _ => None,
+            });
+            assert_eq!(colour("a"), Some(text), "{scheme:?} {theme:?}: the active tab's name");
+            let crosses: Vec<egui::Color32> = shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == CLOSE => Some(crate::ui::testing::shown_colour(t)),
+                _ => None,
+            }).collect();
+            assert_eq!(crosses.first(), Some(&text), "{scheme:?} {theme:?}: the active tab's ×: {crosses:?}");
+        }
     }
 
     #[test]

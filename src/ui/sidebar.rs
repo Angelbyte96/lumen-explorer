@@ -48,6 +48,22 @@ pub fn disk_hint(path: &Path, usage: Option<&Usage>) -> String {
     }
 }
 
+/// A disk's thin usage bar under its row: the used part (`bar_used`) over a
+/// track that shows the whole bar on the panel.
+fn usage_bar(ui: &mut egui::Ui, usage: &Usage, hint: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        ui.painter().rect_filled(rect, 2, crate::ui::theme::bar_track(visuals));
+        let fraction = used_fraction(usage);
+        if fraction > 0.0 {
+            let used = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
+            ui.painter().rect_filled(used, 2, crate::ui::theme::bar_used(visuals));
+        }
+    }
+    response.on_hover_text(hint)
+}
+
 /// Share of the disk in use, 0.0 to 1.0, for the bar under its name.
 pub fn used_fraction(usage: &Usage) -> f32 {
     if usage.total == 0 {
@@ -143,8 +159,7 @@ pub fn show(ui: &mut egui::Ui, sidebar: &Sidebar<'_>) -> Option<SidebarEvent> {
                     event = Some(SidebarEvent::Menu(mount.path.clone()));
                 }
                 if let Some(usage) = usage {
-                    let bar = egui::ProgressBar::new(used_fraction(usage)).desired_height(4.0);
-                    ui.add(bar).on_hover_text(hint);
+                    usage_bar(ui, usage, &hint);
                 }
             }
         });
@@ -308,16 +323,16 @@ fn item(ui: &mut egui::Ui, icon: ItemIcon, theme: &'static str, label: &str, hin
     // Senses clicks below the name button, so the button keeps its own.
     // Clicks only: the panel is one Tab stop and the arrows walk its rows.
     let row = egui::UiBuilder::new().sense(egui::Sense::CLICK);
-    // Behind the row, filled once its size is known: the accent for the folder
-    // on screen, the hover highlight for the others.
+    // Behind the row, filled once its size is known: the lit fill for the
+    // folder on screen, the hover highlight for the others.
     let backdrop = ui.painter().add(egui::Shape::Noop);
     let inner = ui.scope_builder(row, |ui| {
         // The row lights up as a whole (below): the name's button draws no box
         // of its own on hover or click. The folder on screen fills the whole
-        // row with the accent, so its icon and name take the accent's text colour.
+        // row, lit like a picked one, so its icon and name take the strong colour.
         if selected {
-            let on_accent = crate::ui::theme::on_accent(ui.visuals());
-            ui.visuals_mut().override_text_color = Some(on_accent);
+            let strong = crate::ui::theme::on_picked(ui.visuals());
+            ui.visuals_mut().override_text_color = Some(strong);
         }
         let widgets = &mut ui.visuals_mut().widgets;
         for state in [&mut widgets.hovered, &mut widgets.active] {
@@ -350,7 +365,7 @@ fn item(ui: &mut egui::Ui, icon: ItemIcon, theme: &'static str, label: &str, hin
     let response = inner.response.union(inner.inner);
     // The whole row, as the file rows do, also where the name's button is.
     let fill = if selected {
-        Some(crate::ui::theme::accent(ui.visuals()))
+        Some(crate::ui::theme::lit_fill(ui.visuals()))
     } else {
         response.contains_pointer().then(|| crate::ui::theme::row_hover(ui.visuals()))
     };
@@ -491,8 +506,10 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_on_screen_fills_its_whole_row_with_the_accent_and_reads_on_it_hovered_or_not() {
+    fn the_folder_on_screen_lights_its_whole_row_with_lit_fill_and_reads_on_it_hovered_or_not() {
         let ctx = egui::Context::default();
+        // Dark text on Gentleman's solid pink read at 3.22: lit like a picked row.
+        ctx.set_visuals(crate::ui::theme::Scheme::Gentleman.visuals(egui::Theme::Dark));
         let icons = FileIcons::default();
         let draw = |ctx: &egui::Context, events| {
             let mut row = egui::Rect::NOTHING;
@@ -506,24 +523,30 @@ mod tests {
             (output.shapes, row)
         };
         let visuals = ctx.global_style().visuals.clone();
-        let (accent, on_accent) = (crate::ui::theme::accent(&visuals), crate::ui::theme::on_accent(&visuals));
+        let (accent, lit, text_colour) = (crate::ui::theme::accent(&visuals), crate::ui::theme::lit_fill(&visuals), crate::ui::theme::on_picked(&visuals));
         let check = |shapes: &[egui::epaint::ClippedShape], row: egui::Rect, when: &str| {
-            let fills: Vec<egui::Rect> = shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.fill == accent => Some(r.rect),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(fills.len(), 1, "{when}: one accent fill, none behind the name alone: {fills:?}");
+            let filled = |colour| -> Vec<egui::Rect> {
+                shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.fill == colour => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if lit != accent {
+                assert!(filled(accent).is_empty(), "{when}: no solid accent");
+            }
+            let fills = filled(lit);
+            assert_eq!(fills.len(), 1, "{when}: one lit fill, none behind the name alone: {fills:?}");
             assert!(fills[0].width() >= row.width() - 1.0, "{when}: the whole row: {fills:?} for {row:?}");
             for text in ["This PC", COMPUTER] {
                 let shown = shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.override_text_color.unwrap_or(t.fallback_color)),
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(crate::ui::testing::shown_colour(t)),
                     _ => None,
                 });
                 let shown = shown.unwrap_or_else(|| panic!("{when}: {text} drawn"));
-                assert_eq!(shown, on_accent, "{when}: {text} reads on the accent");
+                assert_eq!(shown, text_colour, "{when}: {text} in the strong colour");
             }
         };
         draw(&ctx, vec![]);
@@ -582,6 +605,48 @@ mod tests {
             .collect();
         assert!(outlines.is_empty(), "no box around the name: {outlines:?}");
         assert!(fills(&over_name).iter().any(|r| r.width() >= row.width() - 1.0), "the row is lit");
+    }
+
+    /// The disk bars draw `bar_track` under `bar_used`: the see-through accent
+    /// and the solid one where the accent shows on the panel (Gentleman), a
+    /// light mark and a strong one on it where it does not (Lumen's light
+    /// theme: the accent reads at 1.55 there). A bar with nothing used shows
+    /// its track alone.
+    #[test]
+    fn a_disk_bar_fills_its_used_part_over_a_track_that_shows_on_the_panel() {
+        for (scheme, theme) in [(crate::ui::theme::Scheme::Gentleman, egui::Theme::Dark), (crate::ui::theme::Scheme::Lumen, egui::Theme::Light)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(scheme.visuals(theme));
+            let v = ctx.global_style().visuals.clone();
+            let gb = 1024u64.pow(3);
+            let rects = |shapes: &[egui::epaint::ClippedShape], colour: egui::Color32| -> Vec<egui::Rect> {
+                shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.fill == colour => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let bar = |usage: &Usage| {
+                let mut whole = egui::Rect::NOTHING;
+                let (_, shapes) = run(&ctx, vec![], |ui| whole = usage_bar(ui, usage, "hint").rect);
+                let tracks = rects(&shapes, crate::ui::theme::bar_track(&v));
+                assert_eq!(tracks, [whole], "{scheme:?} {theme:?}: the track spans the bar");
+                (shapes, whole)
+            };
+            let usage = Usage { total: 400 * gb, free: 100 * gb };
+            let (shapes, whole) = bar(&usage);
+            let used = rects(&shapes, crate::ui::theme::bar_used(&v));
+            assert_eq!(used.len(), 1, "{scheme:?} {theme:?}: one used part: {used:?}");
+            assert!((used[0].width() - whole.width() * 0.75).abs() < 0.5 && used[0].min == whole.min, "{scheme:?} {theme:?}: three quarters used: {used:?} of {whole:?}");
+            assert_eq!(whole.height(), 4.0);
+            // An empty disk: no used part at all, the track whole.
+            let empty = Usage { total: 400 * gb, free: 400 * gb };
+            let (shapes, whole) = bar(&empty);
+            assert!(rects(&shapes, crate::ui::theme::bar_used(&v)).is_empty(), "{scheme:?} {theme:?}: nothing used");
+            assert!(whole.width() > 0.0, "{scheme:?} {theme:?}: the track still shown: {whole:?}");
+        }
     }
 
     #[test]

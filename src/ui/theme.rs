@@ -25,6 +25,102 @@ pub fn row_picked(visuals: &Visuals) -> Color32 {
 /// search marks in the accent's colour still read on it.
 pub const ROW_PICKED_OPACITY: f32 = 0.5;
 
+/// Text on a [`lit_fill`]: the active tab's name and ×, the folder on screen
+/// in the side panel, the zoom box's digits, the view picked in the zoom panel
+/// and the percent on a disk bar's track.
+pub fn on_picked(visuals: &Visuals) -> Color32 {
+    visuals.strong_text_color()
+}
+
+/// The fill that lights the active tab, the folder on screen in the side
+/// panel, the zoom box's filled part and the view picked in the zoom panel: the
+/// solid accent where [`on_picked`] reads on it at WCAG AA (Lumen in both
+/// system themes, Space), else the accent as see-through as a picked row, on
+/// which the solid one read at 2.41 in Dracula, 2.50 in Pollux, 2.60 in
+/// Eridanus, 3.22 in Gentleman, 3.56 in Altair, 4.01 in Sirius and 4.42 in
+/// Regulus.
+pub fn lit_fill(visuals: &Visuals) -> Color32 {
+    if contrast(on_picked(visuals), accent(visuals)) >= READABLE { accent(visuals) } else { row_picked(visuals) }
+}
+
+/// WCAG AA contrast for normal text: below it, text is hard to read.
+pub const READABLE: f32 = 4.5;
+
+/// The contrast a mark needs to be told apart from what it is on.
+pub const STANDS_OUT: f32 = 3.0;
+
+/// How much of the strong text colour marks a disk bar's used part when the
+/// accent is too weak against the panel to be that part itself.
+pub const BAR_MARK_OPACITY: f32 = 0.6;
+
+/// How much of the text colour shows in a disk bar's track when the accent
+/// is too weak against the panel to be the used part.
+pub const BAR_TRACK_OPACITY: f32 = 0.15;
+
+/// The used part of a disk's usage bar: the accent where it stands out from
+/// the panel at 3:1 (Lumen's light blue reads at 1.55 there, its dark blue at
+/// 2.33 and Space's purple at 2.56), else a mark in the strong colour laid
+/// over the panel.
+pub fn bar_used(visuals: &Visuals) -> Color32 {
+    if contrast(accent(visuals), visuals.panel_fill) >= STANDS_OUT {
+        accent(visuals)
+    } else {
+        over(visuals.strong_text_color().gamma_multiply(BAR_MARK_OPACITY), visuals.panel_fill)
+    }
+}
+
+/// The empty part of a disk's usage bar, under its used part: the accent as
+/// see-through as a hovered row where the accent is that used part, else the
+/// text colour laid lightly over whatever the bar sits on. (egui's field
+/// colour read at 1.06-1.22 on the panel: the bar showed only how much was
+/// used, not out of what.)
+pub fn bar_track(visuals: &Visuals) -> Color32 {
+    if contrast(accent(visuals), visuals.panel_fill) >= STANDS_OUT {
+        row_hover(visuals)
+    } else {
+        visuals.text_color().gamma_multiply(BAR_TRACK_OPACITY)
+    }
+}
+
+/// The Percent Full bar's track: [`bar_track`] as it shows on the panel,
+/// solid, so the percent past a short used part reads the same on a picked
+/// or hovered drive row as on a plain one.
+pub fn solid_bar_track(visuals: &Visuals) -> Color32 {
+    over(bar_track(visuals), visuals.panel_fill)
+}
+
+/// The colour of the name on a disk bar's used part: the one of [`on_accent`],
+/// [`on_picked`] and the panel that reads best on it. The theme's on-accent
+/// colour pairs with its accent; on the neutral mark of Lumen and Space no
+/// light text reaches AA (2.38-3.50) while the panel colour does (5.66-6.91).
+pub fn on_bar_used(visuals: &Visuals) -> Color32 {
+    let used = bar_used(visuals);
+    [on_accent(visuals), on_picked(visuals), visuals.panel_fill]
+        .into_iter()
+        .max_by(|a, b| contrast(*a, used).total_cmp(&contrast(*b, used)))
+        .unwrap_or_else(|| on_picked(visuals))
+}
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let luminance = |c: Color32| {
+        let channel = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A see-through colour laid on an opaque one.
+pub fn over(colour: Color32, under: Color32) -> Color32 {
+    let rest = 1.0 - colour.a() as f32 / 255.0;
+    let mix = |a: u8, b: u8| (a as f32 + b as f32 * rest).round().min(255.0) as u8;
+    Color32::from_rgb(mix(colour.r(), under.r()), mix(colour.g(), under.g()), mix(colour.b(), under.b()))
+}
+
 /// Selected text in a frameless field on a popup (the path box, the tab
 /// search) is lit with [`popup_text_selection`]. Only for fields with their
 /// own frame: egui draws a focused default frame in the same colours.
@@ -430,19 +526,6 @@ mod tests {
     use super::*;
     use egui::Theme;
 
-    /// WCAG contrast ratio of two opaque colors.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let luminance = |c: Color32| {
-            let channel = |v: u8| {
-                let v = v as f32 / 255.0;
-                if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-        };
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn the_schemes_are_the_star_named_ones_with_lumen_then_dracula_gentleman_and_space() {
         let names: Vec<&str> = Scheme::ALL.iter().map(|s| s.name()).collect();
@@ -587,13 +670,6 @@ mod tests {
         assert_eq!(ctx.style_of(Theme::Dark).visuals, Scheme::Lumen.visuals(Theme::Dark));
     }
 
-    /// A see-through colour laid on an opaque one.
-    fn over(c: Color32, under: Color32) -> Color32 {
-        let rest = 1.0 - c.a() as f32 / 255.0;
-        let mix = |a: u8, b: u8| (a as f32 + b as f32 * rest).round().min(255.0) as u8;
-        Color32::from_rgb(mix(c.r(), under.r()), mix(c.g(), under.g()), mix(c.b(), under.b()))
-    }
-
     #[test]
     fn a_picked_row_is_lit_more_than_a_hovered_one_and_its_text_stays_readable_in_every_scheme() {
         const { assert!(ROW_HOVER_OPACITY < ROW_PICKED_OPACITY && ROW_PICKED_OPACITY < 1.0, "hover lighter than picked, picked not solid") };
@@ -609,6 +685,81 @@ mod tests {
                 let menu = over(row_picked(&v), v.window_fill);
                 let ratio = contrast(v.strong_text_color(), menu);
                 assert!(ratio >= 4.5, "{scheme:?} {theme:?}: an option picked in the menu {ratio:.2}");
+            }
+        }
+    }
+
+    /// The active tab, the folder on screen in the side panel, the zoom box
+    /// and the view picked in the zoom panel are lit with [`lit_fill`] under
+    /// [`on_picked`] text: the solid accent where that text reads on it
+    /// (Lumen in both system themes, Space), else the see-through accent of
+    /// a picked row, on which the solid one read at 2.41 in Dracula, 2.50 in
+    /// Pollux, 2.60 in Eridanus, 3.22 in Gentleman, 3.56 in Altair, 4.01 in
+    /// Sirius and 4.42 in Regulus. The tabs and the side panel sit on the
+    /// panel, the zoom box on a field, the zoom panel on a popup.
+    #[test]
+    fn a_lit_tab_place_or_zoom_box_reads_at_aa_in_every_scheme() {
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                let solid = contrast(on_picked(&v), accent(&v)) >= READABLE;
+                assert_eq!(lit_fill(&v), if solid { accent(&v) } else { row_picked(&v) }, "{scheme:?} {theme:?}");
+                assert_eq!(solid, matches!(scheme, Scheme::Lumen | Scheme::Space), "{scheme:?} {theme:?}: the solid accent exactly for Lumen and Space");
+                for (place, under) in [("panel", v.panel_fill), ("field", v.extreme_bg_color), ("popup", v.window_fill)] {
+                    let lit = contrast(on_picked(&v), over(lit_fill(&v), under));
+                    assert!(lit >= READABLE, "{scheme:?} {theme:?}: on the lit part over the {place} {lit:.2}");
+                    let unlit = contrast(on_picked(&v), under);
+                    assert!(unlit >= READABLE, "{scheme:?} {theme:?}: on the {place} {unlit:.2}");
+                }
+                let stands_out = contrast(over(lit_fill(&v), v.panel_fill), v.panel_fill);
+                assert!(stands_out >= 1.5, "{scheme:?} {theme:?}: the lit part on the panel {stands_out:.2}");
+            }
+        }
+    }
+
+    /// The disk bars: the field colour left their empty part invisible on the
+    /// panel (1.06-1.22), so the bar showed only how much was used, not out of
+    /// what; and Lumen's and Space's accents read at 1.55-2.56 on the panel.
+    /// The track is the see-through accent where the accent stands out from
+    /// the panel, else the text colour laid lightly over it; the used part is
+    /// the accent there, else a mark in the strong colour on the panel.
+    /// The Percent Full bar's track carries the percent past a short used
+    /// part, so it is solid: laid over a picked drive row (`row_picked`)
+    /// the see-through track read at 4.04 in Dracula and 4.31 in Pollux.
+    #[test]
+    fn the_percent_on_a_drive_bars_track_reads_at_aa_on_any_row_in_every_scheme() {
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                let track = solid_bar_track(&v);
+                assert_eq!(track.a(), 255, "{scheme:?} {theme:?}: solid, whatever the row under it");
+                assert_eq!(track, over(bar_track(&v), v.panel_fill), "{scheme:?} {theme:?}: the track as it shows on the panel");
+                let read = contrast(on_picked(&v), track);
+                assert!(read >= READABLE, "{scheme:?} {theme:?}: the percent on the track {read:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_bar_shows_its_empty_part_on_the_panel_and_its_used_part_on_that_in_every_scheme() {
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                let accent_stands_out = contrast(accent(&v), v.panel_fill) >= STANDS_OUT;
+                assert_eq!(bar_track(&v), if accent_stands_out { row_hover(&v) } else { v.text_color().gamma_multiply(BAR_TRACK_OPACITY) }, "{scheme:?} {theme:?}");
+                assert_eq!(bar_used(&v), if accent_stands_out { accent(&v) } else { over(v.strong_text_color().gamma_multiply(BAR_MARK_OPACITY), v.panel_fill) }, "{scheme:?} {theme:?}");
+                let track = over(bar_track(&v), v.panel_fill);
+                let empty = contrast(track, v.panel_fill);
+                assert!(empty >= 1.2, "{scheme:?} {theme:?}: the empty part on the panel {empty:.2}");
+                assert!(empty > contrast(v.extreme_bg_color, v.panel_fill), "{scheme:?} {theme:?}: the field colour it was {empty:.2}");
+                let used = contrast(bar_used(&v), track);
+                assert!(used >= 2.3, "{scheme:?} {theme:?}: the used part on the empty one {used:.2}");
+                // The percent reads inside the used part and, when it sits there,
+                // on the track over the panel.
+                let inside = contrast(on_bar_used(&v), bar_used(&v));
+                assert!(inside >= READABLE, "{scheme:?} {theme:?}: the percent in the used part {inside:.2}");
+                let on_track = contrast(on_picked(&v), track);
+                assert!(on_track >= READABLE, "{scheme:?} {theme:?}: the percent on the track {on_track:.2}");
             }
         }
     }
