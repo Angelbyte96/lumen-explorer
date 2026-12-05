@@ -4867,6 +4867,20 @@ mod tests {
     }
 
     /// An app showing `dir` with `a.txt`, `b.txt` and a `sub` folder, listed synchronously.
+    /// Waits for the startup listing `LumenApp::new` asked for and drops it:
+    /// the fixtures apply the folder themselves, and left in flight it would
+    /// land in a later frame as a new navigation, moving the cursor to the
+    /// first row (a flaky selection in whichever test frame it hit).
+    fn drop_startup_listing(app: &LumenApp) {
+        for _ in 0..5_000 {
+            if app.tab.lister.poll().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the startup listing never came");
+    }
+
     fn app_in(name: &str) -> (egui::Context, LumenApp, PathBuf) {
         let dir = crate::fs::ops::tests::fresh_fixture(name);
         std::fs::write(dir.join("a.txt"), "A").unwrap();
@@ -4880,6 +4894,7 @@ mod tests {
         // As if the startup listing had landed: nothing is in flight, and
         // the folder shows the default look.
         app.tab.shown_id = app.tab.lister.latest_id();
+        drop_startup_listing(&app);
         app.tab.look_for = Some((dir.clone(), Look::default()));
         (ctx, app, dir)
     }
@@ -7654,6 +7669,7 @@ mod tests {
         let listing = Listing { id: 0, path: dir.clone(), result: Ok(fs::lister::read_entries(&dir).unwrap()), elapsed: Duration::ZERO };
         app.tab.view.apply_listing(listing, None);
         app.tab.shown_id = app.tab.lister.latest_id();
+        drop_startup_listing(&app);
         app.tab.look_for = Some((dir, Look::default()));
         app.tab.view_size = ui::view_size::ViewSize::new(percent);
         for time in [1.0, 2.0, 3.0] {
@@ -11605,6 +11621,7 @@ mod tests {
         let listing = Listing { id: 0, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO };
         app.tab.view.apply_listing(listing, None);
         app.tab.shown_id = app.tab.lister.latest_id();
+        drop_startup_listing(&app);
         app.tab.look_for = Some((dir.clone(), Look::default()));
         (ctx, app, dir)
     }
