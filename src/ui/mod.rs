@@ -227,8 +227,6 @@ mod tests {
             super::sidebar::DISK,
             super::sidebar::COMPUTER,
             super::sidebar::TRASH,
-            super::tabs::NEW,
-            super::tabs::CLOSE,
             super::file_list::SORT_ASCENDING,
             super::file_list::SORT_DESCENDING,
             super::context_menu::CLOSED,

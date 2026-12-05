@@ -48,17 +48,21 @@ pub fn disk_hint(path: &Path, usage: Option<&Usage>) -> String {
     }
 }
 
+/// How tall a disk's usage bar is; its ends are rounded by half that.
+const USAGE_BAR_HEIGHT: f32 = 4.0;
+
 /// A disk's thin usage bar under its row: the used part (`bar_used`) over a
 /// track that shows the whole bar on the panel.
 fn usage_bar(ui: &mut egui::Ui, usage: &Usage, hint: &str) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), USAGE_BAR_HEIGHT), egui::Sense::hover());
+    let radius = USAGE_BAR_HEIGHT / 2.0;
     if ui.is_rect_visible(rect) {
         let visuals = ui.visuals();
-        ui.painter().rect_filled(rect, 2, crate::ui::theme::bar_track(visuals));
+        ui.painter().rect_filled(rect, radius, crate::ui::theme::bar_track(visuals));
         let fraction = used_fraction(usage);
         if fraction > 0.0 {
             let used = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
-            ui.painter().rect_filled(used, 2, crate::ui::theme::bar_used(visuals));
+            ui.painter().rect_filled(used, radius, crate::ui::theme::bar_used(visuals));
         }
     }
     response.on_hover_text(hint)

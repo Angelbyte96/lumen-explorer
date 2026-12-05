@@ -9,8 +9,6 @@ use eframe::egui;
 
 use crate::i18n::tr;
 
-pub const NEW: &str = "+";
-pub const CLOSE: &str = "×";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabEvent {
@@ -30,22 +28,68 @@ pub fn tab_id(index: usize) -> egui::Id {
     egui::Id::new(("lumen_tab", index))
 }
 
+/// The id of the + that opens a new tab.
+pub fn new_id() -> egui::Id {
+    egui::Id::new("lumen_tab_new")
+}
+
 /// The id of a tab's ×.
 pub fn close_id(index: usize) -> egui::Id {
     egui::Id::new(("lumen_tab_close", index))
 }
 
-/// The ×: a frameless button with a known id, drawn brighter on hover.
-/// On the active tab it stays strong, as its name.
+/// How much of the strong text colour lights up behind a hovered × or +: enough
+/// to show on a plain tab and on the lit active one.
+pub const ICON_HOVER_OPACITY: f32 = 0.2;
+
+/// The fill behind the × or the + under the pointer.
+pub fn icon_hover(visuals: &egui::Visuals) -> egui::Color32 {
+    visuals.strong_text_color().gamma_multiply(ICON_HOVER_OPACITY)
+}
+
+/// The ×: a square as tall as a line of text, with a known id. Under the
+/// pointer a rounded fill lights up behind it and its strokes turn strong; on
+/// the active tab they read in [`on_picked`](crate::ui::theme::on_picked), as
+/// its name.
 fn close_button(ui: &mut egui::Ui, index: usize, active: bool) -> egui::Response {
-    let galley = egui::WidgetText::from(CLOSE).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    let side = ui.text_style_height(&egui::TextStyle::Body);
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
     // Not a Tab stop: Ctrl+W closes the tab with the keyboard.
     let response = ui.interact(rect, close_id(index), egui::Sense::CLICK);
-    let color = if active || response.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
-    ui.painter().galley(rect.min, galley, color);
+    let visuals = ui.visuals();
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 3, icon_hover(visuals));
+    }
+    let color = if active || response.hovered() { crate::ui::theme::on_picked(visuals) } else { visuals.text_color() };
+    crate::ui::icons::paint_tab_close(ui.painter(), rect, color);
     response
 }
+
+/// The +: a square as tall as a tab, with a known id, its icon the size of
+/// the tabs' ×. Under the pointer a rounded fill lights up behind it and its
+/// strokes turn strong. A Tab stop, with the focus ring.
+fn new_button(ui: &mut egui::Ui) -> egui::Response {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let side = line + f32::from(TAB_MARGIN.top + TAB_MARGIN.bottom);
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+    let response = ui.interact(rect, new_id(), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("New tab (Ctrl+T)")));
+    let visuals = ui.visuals();
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 4, icon_hover(visuals));
+    }
+    let color = if response.hovered() { visuals.strong_text_color() } else { visuals.text_color() };
+    crate::ui::icons::paint_tab_new(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(line)), color);
+    crate::ui::focus_ring(ui, &response);
+    response
+}
+
+/// The room around a tab's name and ×.
+const TAB_MARGIN: egui::Margin = egui::Margin::symmetric(8, 3);
+
+/// A tab's narrowest and widest content, between its margins.
+const TAB_MIN_WIDTH: f32 = 110.0;
+const TAB_MAX_WIDTH: f32 = 180.0;
 
 pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEvent> {
     let mut event = None;
@@ -58,18 +102,34 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                     let frame = egui::Frame::new()
                         .fill(if selected { crate::ui::theme::lit_fill(ui.visuals()) } else { ui.visuals().faint_bg_color })
                         .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
-                        .inner_margin(egui::Margin::symmetric(8, 3));
+                        .inner_margin(TAB_MARGIN);
                     let mut close_clicked = false;
                     // The whole tab senses clicks, below its × so the × keeps its own.
                     let area = egui::UiBuilder::new().id(tab_id(i)).sense(egui::Sense::click());
                     let tab = ui.scope_builder(area, |ui| {
                         frame.show(ui, |ui| {
-                            ui.set_min_width(110.0);
-                            ui.set_max_width(180.0);
                             let text = egui::RichText::new(label);
                             let text = if selected { text.color(crate::ui::theme::on_picked(ui.visuals())) } else { text };
-                            ui.add(egui::Label::new(text).truncate().selectable(false).sense(egui::Sense::hover()));
-                            if labels.len() > 1 {
+                            // The name takes what the × leaves, so the × sits at
+                            // the tab's right edge however long the name is.
+                            let closable = labels.len() > 1;
+                            let cross = if closable { ui.spacing().item_spacing.x + ui.text_style_height(&egui::TextStyle::Body) } else { 0.0 };
+                            let natural = egui::WidgetText::from(text.clone())
+                                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+                                .size()
+                                .x;
+                            let name_width = (natural + cross).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH) - cross;
+                            let name = ui
+                                .scope(|ui| {
+                                    ui.set_max_width(name_width);
+                                    ui.add(egui::Label::new(text).truncate().selectable(false).sense(egui::Sense::hover()))
+                                })
+                                .inner;
+                            let rest = name_width - name.rect.width();
+                            if rest > 0.0 {
+                                ui.add_space(rest);
+                            }
+                            if closable {
                                 close_clicked = close_button(ui, i, selected).on_hover_text(tr!("Close tab (Ctrl+W)")).clicked();
                             }
                         });
@@ -81,10 +141,7 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                         event = Some(TabEvent::Select(i));
                     }
                 }
-                let new = egui::Button::new(egui::RichText::new(NEW).size(16.0)).frame(false);
-                let new = ui.add(new);
-                crate::ui::focus_ring(ui, &new);
-                if new.on_hover_text(tr!("New tab (Ctrl+T)")).clicked() {
+                if new_button(ui).on_hover_text(tr!("New tab (Ctrl+T)")).clicked() {
                     event = Some(TabEvent::New);
                 }
             });
@@ -167,11 +224,112 @@ mod tests {
                 _ => None,
             });
             assert_eq!(colour("a"), Some(text), "{scheme:?} {theme:?}: the active tab's name");
-            let crosses: Vec<egui::Color32> = shapes.iter().filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == CLOSE => Some(crate::ui::testing::shown_colour(t)),
-                _ => None,
-            }).collect();
-            assert_eq!(crosses.first(), Some(&text), "{scheme:?} {theme:?}: the active tab's ×: {crosses:?}");
+            let (_, crosses) = cross_shapes(&ctx, &shapes, 0);
+            assert!(!crosses.is_empty() && crosses.iter().all(|c| *c == text), "{scheme:?} {theme:?}: the active tab's ×: {crosses:?}");
+        }
+    }
+
+    /// The × of every tab sits at its right edge, past a short name or a long,
+    /// truncated one alike.
+    #[test]
+    fn the_cross_sits_at_the_right_edge_of_its_tab() {
+        let ctx = egui::Context::default();
+        let labels = ["a".to_string(), "a much longer folder name that is truncated".to_string(), "medium name".to_string()];
+        run(&ctx, vec![], |ui| show(ui, &labels, 0));
+        for i in 0..labels.len() {
+            let tab = tab_rect(&ctx, i);
+            let cross = ctx.read_response(close_id(i)).expect("the × was drawn").rect;
+            let margin = tab.right() - cross.right();
+            assert!((margin - 8.0).abs() < 0.5, "tab {i}: {margin} from its right edge ({cross:?} in {tab:?})");
+            assert!((cross.center().y - tab.center().y).abs() < 0.5, "tab {i}: centred in height");
+        }
+    }
+
+    /// What lies on the × of tab `i`: the fills behind its centre and the
+    /// colours of its strokes.
+    fn cross_shapes(ctx: &egui::Context, shapes: &[egui::epaint::ClippedShape], i: usize) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+        let cross = ctx.read_response(close_id(i)).expect("the × was drawn").rect;
+        let tab = tab_rect(ctx, i);
+        let fills = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.contains(cross.center()) && !r.rect.contains(tab.left_center() + egui::vec2(2.0, 0.0)) => Some(r.fill),
+            _ => None,
+        }).collect();
+        let strokes = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, stroke } if cross.contains(points[0]) && cross.contains(points[1]) => Some(stroke.color),
+            _ => None,
+        }).collect();
+        (fills, strokes)
+    }
+
+    /// The × is an icon of two strokes; under the pointer a fill lights up
+    /// behind it, on the active tab and on the others.
+    #[test]
+    fn the_cross_lights_up_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let labels = ["a".to_string(), "b".to_string()];
+        let draw = |ui: &mut egui::Ui| show(ui, &labels, 0);
+        run(&ctx, vec![], draw);
+        let v = ctx.global_style().visuals.clone();
+        for i in 0..2 {
+            let (_, shapes) = run(&ctx, vec![egui::Event::PointerGone], draw);
+            let (fills, strokes) = cross_shapes(&ctx, &shapes, i);
+            assert!(fills.is_empty(), "tab {i}: nothing behind the × at rest: {fills:?}");
+            assert_eq!(strokes.len(), 2, "tab {i}: two strokes");
+            let rest = strokes[0];
+            let at = ctx.read_response(close_id(i)).expect("the × was drawn").rect.center();
+            run(&ctx, vec![egui::Event::PointerMoved(at)], draw);
+            let (_, shapes) = run(&ctx, vec![], draw);
+            let (fills, strokes) = cross_shapes(&ctx, &shapes, i);
+            assert_eq!(fills, vec![icon_hover(&v)], "tab {i}: the hover fill behind the ×");
+            assert!(strokes.iter().all(|c| *c == crate::ui::theme::on_picked(&v)), "tab {i}: strong under the pointer: {strokes:?}");
+            if i == 0 {
+                assert_eq!(rest, crate::ui::theme::on_picked(&v), "the active tab's × reads on its fill at rest too");
+            } else {
+                assert_eq!(rest, v.text_color(), "another tab's × is plain at rest");
+            }
+        }
+    }
+
+    /// What lies on the + : the fills behind its centre and its strokes.
+    fn plus_shapes(ctx: &egui::Context, shapes: &[egui::epaint::ClippedShape]) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+        let plus = ctx.read_response(new_id()).expect("the + was drawn").rect;
+        let fills = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if plus.contains_rect(r.rect) && r.fill != egui::Color32::TRANSPARENT => Some(r.fill),
+            _ => None,
+        }).collect();
+        let strokes = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::LineSegment { points, stroke } if plus.contains(points[0]) && plus.contains(points[1]) => Some(stroke.color),
+            _ => None,
+        }).collect();
+        (fills, strokes)
+    }
+
+    /// The + is an icon of two strokes, as tall as a tab and centred with
+    /// them; under the pointer a fill lights up behind it and it turns strong,
+    /// in Gentleman too; a click opens a new tab.
+    #[test]
+    fn the_plus_lights_up_under_the_pointer_and_opens_a_tab() {
+        for (scheme, theme) in [(crate::ui::theme::Scheme::Gentleman, egui::Theme::Dark), (crate::ui::theme::Scheme::Lumen, egui::Theme::Light)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(scheme.visuals(theme));
+            let labels = ["a".to_string(), "b".to_string()];
+            let draw = |ui: &mut egui::Ui| show(ui, &labels, 0);
+            run(&ctx, vec![], draw);
+            let v = ctx.global_style().visuals.clone();
+            let (_, shapes) = run(&ctx, vec![egui::Event::PointerGone], draw);
+            let (fills, strokes) = plus_shapes(&ctx, &shapes);
+            assert!(fills.is_empty(), "{scheme:?} {theme:?}: nothing behind the + at rest: {fills:?}");
+            assert_eq!(strokes, vec![v.text_color(); 2], "{scheme:?} {theme:?}: two plain strokes at rest");
+            let plus = ctx.read_response(new_id()).expect("the + was drawn").rect;
+            let tab = tab_rect(&ctx, 1);
+            assert!((plus.height() - tab.height()).abs() < 0.5, "{scheme:?} {theme:?}: as tall as a tab: {plus:?} {tab:?}");
+            assert!((plus.center().y - tab.center().y).abs() < 0.5, "{scheme:?} {theme:?}: centred with the tabs");
+            run(&ctx, vec![egui::Event::PointerMoved(plus.center())], draw);
+            let (_, shapes) = run(&ctx, vec![], draw);
+            let (fills, strokes) = plus_shapes(&ctx, &shapes);
+            assert_eq!(fills, vec![icon_hover(&v)], "{scheme:?} {theme:?}: the hover fill behind the +");
+            assert_eq!(strokes, vec![v.strong_text_color(); 2], "{scheme:?} {theme:?}: strong under the pointer");
+            assert_eq!(click(&ctx, plus.center(), draw), Some(TabEvent::New), "{scheme:?} {theme:?}");
         }
     }
 

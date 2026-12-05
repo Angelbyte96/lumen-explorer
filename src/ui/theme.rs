@@ -57,12 +57,18 @@ pub const BAR_MARK_OPACITY: f32 = 0.6;
 /// is too weak against the panel to be the used part.
 pub const BAR_TRACK_OPACITY: f32 = 0.15;
 
+/// Whether the accent stands out from the panel at [`STANDS_OUT`]: then it
+/// is a disk bar's used part, else a neutral mark is.
+pub fn accent_stands_out(visuals: &Visuals) -> bool {
+    contrast(accent(visuals), visuals.panel_fill) >= STANDS_OUT
+}
+
 /// The used part of a disk's usage bar: the accent where it stands out from
 /// the panel at 3:1 (Lumen's light blue reads at 1.55 there, its dark blue at
 /// 2.33 and Space's purple at 2.56), else a mark in the strong colour laid
 /// over the panel.
 pub fn bar_used(visuals: &Visuals) -> Color32 {
-    if contrast(accent(visuals), visuals.panel_fill) >= STANDS_OUT {
+    if accent_stands_out(visuals) {
         accent(visuals)
     } else {
         over(visuals.strong_text_color().gamma_multiply(BAR_MARK_OPACITY), visuals.panel_fill)
@@ -75,7 +81,7 @@ pub fn bar_used(visuals: &Visuals) -> Color32 {
 /// colour read at 1.06-1.22 on the panel: the bar showed only how much was
 /// used, not out of what.)
 pub fn bar_track(visuals: &Visuals) -> Color32 {
-    if contrast(accent(visuals), visuals.panel_fill) >= STANDS_OUT {
+    if accent_stands_out(visuals) {
         row_hover(visuals)
     } else {
         visuals.text_color().gamma_multiply(BAR_TRACK_OPACITY)
@@ -89,7 +95,7 @@ pub fn solid_bar_track(visuals: &Visuals) -> Color32 {
     over(bar_track(visuals), visuals.panel_fill)
 }
 
-/// The colour of the name on a disk bar's used part: the one of [`on_accent`],
+/// The colour of the Percent Full label where it sits on a disk bar's used part: the one of [`on_accent`],
 /// [`on_picked`] and the panel that reads best on it. The theme's on-accent
 /// colour pairs with its accent; on the neutral mark of Lumen and Space no
 /// light text reaches AA (2.38-3.50) while the panel colour does (5.66-6.91).
@@ -746,12 +752,14 @@ mod tests {
             for theme in [Theme::Dark, Theme::Light] {
                 let v = scheme.visuals(theme);
                 let accent_stands_out = contrast(accent(&v), v.panel_fill) >= STANDS_OUT;
+                assert_eq!(super::accent_stands_out(&v), accent_stands_out, "{scheme:?} {theme:?}");
                 assert_eq!(bar_track(&v), if accent_stands_out { row_hover(&v) } else { v.text_color().gamma_multiply(BAR_TRACK_OPACITY) }, "{scheme:?} {theme:?}");
                 assert_eq!(bar_used(&v), if accent_stands_out { accent(&v) } else { over(v.strong_text_color().gamma_multiply(BAR_MARK_OPACITY), v.panel_fill) }, "{scheme:?} {theme:?}");
                 let track = over(bar_track(&v), v.panel_fill);
                 let empty = contrast(track, v.panel_fill);
                 assert!(empty >= 1.2, "{scheme:?} {theme:?}: the empty part on the panel {empty:.2}");
-                assert!(empty > contrast(v.extreme_bg_color, v.panel_fill), "{scheme:?} {theme:?}: the field colour it was {empty:.2}");
+                let field = contrast(v.extreme_bg_color, v.panel_fill);
+                assert!(empty > field, "{scheme:?} {theme:?}: the empty part {empty:.2} must beat the field colour it was {field:.2}");
                 let used = contrast(bar_used(&v), track);
                 assert!(used >= 2.3, "{scheme:?} {theme:?}: the used part on the empty one {used:.2}");
                 // The percent reads inside the used part and, when it sits there,
