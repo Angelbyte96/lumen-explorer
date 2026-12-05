@@ -1650,11 +1650,13 @@ mod tests {
 
     #[test]
     fn a_finished_update_turns_into_a_check_to_reopen_lumen() {
-        let fake = installed(false, Switches::INSTALL);
+        // A full path on this platform: the fake refuses a relative one, as
+        // "/home/me/..." is on Windows.
+        let fake = Fake::new(Origin::Installed { record: Record { dir: apps_dir(), version: "0.6.0".into() }, running_it: false }, Switches::INSTALL);
         let mut screen = SetupScreen::open(&fake);
         screen.press_update(0.0);
         screen.handle(&fake, SetupEvent::Install);
-        assert_eq!(*fake.calls.borrow(), ["install /home/me/.local/share/lumen"]);
+        assert_eq!(*fake.calls.borrow(), [format!("install {}", apps_dir().display())]);
         assert_eq!(screen.update(), Update::Done { since: None });
         let shown = texts(&mut screen);
         assert!(shown.split('|').any(|t| t == "Installed: reopen Lumen"), "{shown}");
