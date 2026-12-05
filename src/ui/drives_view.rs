@@ -160,11 +160,11 @@ pub fn fit_width(ctx: &egui::Context, rows: &[DriveRow], column: usize) -> f32 {
     file_list::fitted(widest + file_list::leading_edge(column))
 }
 
-/// The Percent Full bar: the accent fills what is used. `text` is never
-/// split between the two parts, whose colours may need opposite text (a
-/// bright accent wants dark text, the dark track light text): it sits inside
-/// the filled part in the accent's text colour when it fits there, else on
-/// the empty track just past it in the plain text colour.
+/// The Percent Full bar: `bar_used` fills what is used over `solid_bar_track`.
+/// `text` is never split between the two parts, whose colours may need
+/// opposite text (the accent wants its own on-accent colour, the neutral mark
+/// the panel's): it sits inside the used part in `on_bar_used` when it fits
+/// there, else on the empty track just past it in `on_picked`.
 fn percent_bar(ui: &mut egui::Ui, used: f32, width: f32, text: &str) {
     let height = 14.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -175,14 +175,14 @@ fn percent_bar(ui: &mut egui::Ui, used: f32, width: f32, text: &str) {
     let radius = egui::CornerRadius::from(height / 2.0);
     let filled = egui::Rect::from_min_size(rect.min, egui::vec2((rect.width() * used.clamp(0.0, 1.0)).max(height).min(rect.width()), height));
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, visuals.extreme_bg_color);
-    painter.rect_filled(filled, radius, crate::ui::theme::accent(visuals));
+    painter.rect_filled(rect, radius, crate::ui::theme::solid_bar_track(visuals));
+    painter.rect_filled(filled, radius, crate::ui::theme::bar_used(visuals));
     let galley = painter.layout_no_wrap(text.to_owned(), egui::TextStyle::Button.resolve(ui.style()), egui::Color32::PLACEHOLDER);
     let pad = ui.spacing().item_spacing.x;
     let (x, colour) = if filled.width() >= galley.size().x + 2.0 * pad {
-        (filled.min.x + pad, crate::ui::theme::on_accent(visuals))
+        (filled.min.x + pad, crate::ui::theme::on_bar_used(visuals))
     } else {
-        (filled.max.x + pad / 2.0, visuals.widgets.noninteractive.fg_stroke.color)
+        (filled.max.x + pad / 2.0, crate::ui::theme::on_picked(visuals))
     };
     let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
     painter.galley(pos, galley, colour);
@@ -408,6 +408,17 @@ mod tests {
     fn click(at: egui::Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
         let press = |pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE };
         vec![egui::Event::PointerMoved(at), press(true), press(false)]
+    }
+
+    /// Every shape the frame drew, the ones nested in a `Shape::Vec` too.
+    fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::epaint::ClippedShape> {
+        shapes
+            .into_iter()
+            .flat_map(|egui::epaint::ClippedShape { clip_rect, shape }| match shape {
+                egui::Shape::Vec(parts) => flat(parts.into_iter().map(|shape| egui::epaint::ClippedShape { clip_rect, shape }).collect()),
+                shape => vec![egui::epaint::ClippedShape { clip_rect, shape }],
+            })
+            .collect()
     }
 
     #[test]
@@ -718,21 +729,19 @@ mod tests {
         assert!(fitted[0] >= 700.0, "and Name is not cut while they can: {fitted:?}");
     }
 
-    /// The percent is never split between the bar's two parts: inside the
-    /// filled part in the accent's text colour when it fits there, else on the
-    /// empty track in the plain text colour, also when the drive is selected.
+    /// The percent is never split between the bar's two parts: inside the used
+    /// part in `on_bar_used` when it fits there, else on the track in
+    /// `on_picked`, also when the drive is selected.
     #[test]
     fn the_percent_reads_in_one_colour_inside_the_fill_or_on_the_track() {
         let ctx = egui::Context::default();
         let rows = two_drives();
-        let visuals = ctx.global_style().visuals.clone();
-        let on_accent = crate::ui::theme::on_accent(&visuals);
-        let plain = visuals.widgets.noninteractive.fg_stroke.color;
         // Narrow columns before it, so the bar has room for the percent.
         let widths = [80.0, 80.0, 60.0, 80.0, 80.0, 200.0];
         for selected in [None, Some(Path::new("D:\\"))] {
             draw_as(&ctx, &rows, selected, (None, widths), vec![], None);
             let shapes = draw_as(&ctx, &rows, selected, (None, widths), vec![], None).1;
+            let visuals = ctx.global_style().visuals.clone();
             let shown_in = |text: &str| -> Vec<egui::Color32> {
                 shapes
                     .iter()
@@ -740,14 +749,48 @@ mod tests {
                         egui::Shape::Text(t) if t.galley.text() == text => {
                             let rect = t.galley.rect.translate(t.pos.to_vec2());
                             assert!(s.clip_rect.contains_rect(rect), "{text} whole, not cut: {rect:?} in {:?}", s.clip_rect);
-                            Some(t.override_text_color.unwrap_or(t.fallback_color))
+                            Some(crate::ui::testing::shown_colour(t))
                         }
                         _ => None,
                     })
                     .collect()
             };
-            assert_eq!(shown_in("54.3%"), [on_accent], "over the filled part, selected {selected:?}");
-            assert_eq!(shown_in("0%"), [plain], "over the empty track, selected {selected:?}");
+            assert_eq!(shown_in("54.3%"), [crate::ui::theme::on_bar_used(&visuals)], "over the used part, selected {selected:?}");
+            assert_eq!(shown_in("0%"), [crate::ui::theme::on_picked(&visuals)], "over the track, selected {selected:?}");
+        }
+    }
+
+    /// The Percent Full bar is the track `solid_bar_track` under the used part
+    /// `bar_used`: the see-through and the solid accent where they show on the
+    /// panel (Gentleman), a light track and a strong mark where they do not
+    /// (Lumen's light theme: the accent reads at 1.55 on the panel there).
+    #[test]
+    fn a_percent_bar_paints_the_track_and_the_used_part_of_every_drive() {
+        for (scheme, theme) in [(crate::ui::theme::Scheme::Gentleman, egui::Theme::Dark), (crate::ui::theme::Scheme::Lumen, egui::Theme::Light)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(scheme.visuals(theme));
+            let rows = two_drives();
+            let widths = [80.0, 80.0, 60.0, 80.0, 80.0, 200.0];
+            draw_as(&ctx, &rows, None, (None, widths), vec![], None);
+            let shapes = flat(draw_as(&ctx, &rows, None, (None, widths), vec![], None).1);
+            let v = ctx.global_style().visuals.clone();
+            let painted = |colour: egui::Color32| -> Vec<egui::Rect> {
+                shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.fill == colour => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let tracks = painted(crate::ui::theme::solid_bar_track(&v));
+            let used = painted(crate::ui::theme::bar_used(&v));
+            assert_eq!(tracks.len(), 2, "{scheme:?} {theme:?}: a track per drive: {tracks:?}");
+            assert_eq!(used.len(), 2, "{scheme:?} {theme:?}: the used part of each: {used:?}");
+            assert!(tracks.iter().all(|r| r.height() == 14.0 && r.width() == tracks[0].width()), "{scheme:?} {theme:?}: the whole bar: {tracks:?}");
+            assert_eq!(used[0].min.x, tracks[0].min.x, "{scheme:?} {theme:?}: the used part starts at the bar's");
+            assert!((used[0].width() - tracks[0].width() * 0.543).abs() < 1.0, "{scheme:?} {theme:?}: 54.3% used: {used:?} of {tracks:?}");
+            assert_eq!(used[1].width(), 14.0, "{scheme:?} {theme:?}: a sliver for the empty drive");
         }
     }
 
@@ -756,15 +799,6 @@ mod tests {
     /// (Not the whole body's selection colour: the Percent Full bar reads it.)
     #[test]
     fn a_selected_drive_is_lit_like_a_picked_cell_and_its_name_keeps_its_colours() {
-        fn flat(shapes: Vec<egui::epaint::ClippedShape>) -> Vec<egui::epaint::ClippedShape> {
-            shapes
-                .into_iter()
-                .flat_map(|egui::epaint::ClippedShape { clip_rect, shape }| match shape {
-                    egui::Shape::Vec(parts) => flat(parts.into_iter().map(|shape| egui::epaint::ClippedShape { clip_rect, shape }).collect()),
-                    shape => vec![egui::epaint::ClippedShape { clip_rect, shape }],
-                })
-                .collect()
-        }
         let rows = two_drives();
         // A striped row and a plain one.
         for (picked, name) in [("C:\\", "Windows (C:)"), ("D:\\", "Unidad de USB (D:)")] {

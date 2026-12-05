@@ -102,6 +102,13 @@ pub mod testing {
         frame(ctx, vec![button(pos, false, egui::Modifiers::NONE)], &mut ui)
     }
 
+    /// The colour a text shape shows: its override, else the colour its
+    /// layout chose, else the painter's fallback.
+    pub fn shown_colour(text: &egui::epaint::TextShape) -> egui::Color32 {
+        let laid = text.galley.job.sections.first().map_or(egui::Color32::PLACEHOLDER, |s| s.format.color);
+        text.override_text_color.unwrap_or(if laid == egui::Color32::PLACEHOLDER { text.fallback_color } else { laid })
+    }
+
     /// Like `frame`, with the shapes it drew too.
     pub fn run<R>(ctx: &egui::Context, events: Vec<Event>, mut draw: impl FnMut(&mut egui::Ui) -> R) -> (R, Vec<egui::epaint::ClippedShape>) {
         let mut out = None;

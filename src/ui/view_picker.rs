@@ -65,16 +65,17 @@ pub fn show(ui: &mut egui::Ui, size: ViewSize) -> Option<ViewSize> {
     picked
 }
 
-/// "0%" in a small box whose blue part grows with the slider.
+/// "0%" in a small box whose lit part (`lit_fill`) grows with the slider;
+/// the digits in the strong colour read on both parts.
 fn percent_box(ui: &mut egui::Ui, size: ViewSize) -> egui::Response {
     let text = format!("{}%", size.percent());
-    let galley = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+    let galley = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), crate::ui::theme::on_picked(ui.visuals()));
     let box_size = vec2(galley.size().x.max(30.0) + 12.0, galley.size().y + 4.0);
     let (rect, response) = ui.allocate_exact_size(box_size, egui::Sense::click());
     let painter = ui.painter();
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
     let filled = Rect::from_min_size(rect.min, vec2(rect.width() * f32::from(size.percent()) / 100.0, rect.height()));
-    painter.rect_filled(filled, 3.0, ui.visuals().selection.bg_fill);
+    painter.rect_filled(filled, 3.0, crate::ui::theme::lit_fill(ui.visuals()));
     painter.rect_stroke(rect, 3.0, ui.visuals().widgets.inactive.bg_stroke, egui::StrokeKind::Inside);
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::PLACEHOLDER);
     response.on_hover_text(tr!("View size"))
@@ -95,7 +96,7 @@ fn panel(ui: &mut egui::Ui, size: ViewSize) -> Option<ViewSize> {
         let current = size.name() == name;
         let visuals = ui.visuals();
         let (fill, text) = if current {
-            (visuals.selection.bg_fill, visuals.selection.stroke.color)
+            (crate::ui::theme::lit_fill(visuals), crate::ui::theme::on_picked(visuals))
         } else if response.hovered() {
             (visuals.widgets.hovered.weak_bg_fill, visuals.strong_text_color())
         } else {
@@ -198,26 +199,36 @@ mod tests {
         assert_eq!(percent_at(400.0, rail), 0, "below the rail");
     }
 
+    /// One frame of the picker's bar and its panel.
+    struct Drawn {
+        picked: Option<ViewSize>,
+        texts: Vec<(String, Rect)>,
+        /// The knob's centre, while the panel is open.
+        knob: Option<egui::Pos2>,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
     /// Runs the bar's view button a few frames with `events` in the last one;
     /// returns what it picked and the texts painted.
     fn run(ctx: &egui::Context, size: ViewSize, events: Vec<egui::Event>) -> (Option<ViewSize>, Vec<(String, Rect)>) {
-        let (picked, texts, _) = run_shapes(ctx, size, events);
-        (picked, texts)
+        let drawn = run_shapes(ctx, size, events);
+        (drawn.picked, drawn.texts)
     }
 
-    /// `run`, plus the knob's centre when the panel is open.
-    fn run_shapes(ctx: &egui::Context, size: ViewSize, events: Vec<egui::Event>) -> (Option<ViewSize>, Vec<(String, Rect)>, Option<egui::Pos2>) {
+    /// `run`, plus the knob's centre when the panel is open and the shapes.
+    fn run_shapes(ctx: &egui::Context, size: ViewSize, events: Vec<egui::Event>) -> Drawn {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
         let mut picked = None;
-        let mut shapes = Vec::new();
-        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        // A second per frame: the popup's fade-in is over once it shows.
+        let time = ctx.input(|i| i.time) + 1.0;
+        let input = egui::RawInput { screen_rect: Some(screen), events, time: Some(time), ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
                 ui.horizontal(|ui| picked = show(ui, size));
             });
         });
         output.textures_delta.clear();
-        shapes.extend(output.shapes);
+        let shapes = output.shapes;
         let texts = shapes
             .iter()
             .filter_map(|s| match &s.shape {
@@ -229,7 +240,7 @@ mod tests {
             egui::Shape::Circle(c) if c.radius == KNOB_RADIUS => Some(c.center),
             _ => None,
         });
-        (picked, texts, knob)
+        Drawn { picked, texts, knob, shapes }
     }
 
     fn click(pos: egui::Pos2) -> Vec<egui::Event> {
@@ -259,6 +270,63 @@ mod tests {
         assert!(heights.windows(2).all(|w| w[0] > w[1]), "Details at the bottom: {heights:?}");
         assert!(heights[4] - heights[5] > 2.0 * (heights[0] - heights[1]), "XL far above L: {heights:?}");
         assert!(heights.iter().all(|y| *y < name.top()), "above the button");
+    }
+
+    /// Light digits on the solid accent read at 2.27 in Gentleman (1.64 in
+    /// Eridanus): the lit part is `lit_fill`, the digits strong.
+    #[test]
+    fn the_zoom_box_fills_with_lit_fill_and_its_digits_read_on_it() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::ui::theme::Scheme::Gentleman.visuals(egui::Theme::Dark));
+        let v = ctx.global_style().visuals.clone();
+        let mut boxed = Rect::NOTHING;
+        let (_, shapes) = crate::ui::testing::run(&ctx, vec![], |ui| boxed = percent_box(ui, ViewSize::new(65)).rect);
+        let fills: Vec<(Color32, Rect)> = shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) => Some((r.fill, r.rect)),
+            _ => None,
+        }).collect();
+        assert!(!fills.iter().any(|(c, _)| *c == crate::ui::theme::accent(&v)), "no solid accent: {fills:?}");
+        let lit = fills.iter().find(|(c, _)| *c == crate::ui::theme::lit_fill(&v)).expect("the lit part").1;
+        assert!((lit.width() - boxed.width() * 0.65).abs() < 0.5, "65% lit: {lit:?} of {boxed:?}");
+        let digits = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "65%" => Some(crate::ui::testing::shown_colour(t)),
+            _ => None,
+        });
+        assert_eq!(digits, Some(crate::ui::theme::on_picked(&v)));
+    }
+
+    /// The view the picker is at is lit like a picked row, in `lit_fill`, and
+    /// its icon and name take `on_picked`: dark on Gentleman's solid pink read
+    /// at 3.22.
+    #[test]
+    fn the_view_the_picker_is_at_is_lit_with_lit_fill_and_named_in_the_strong_colour() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(crate::ui::theme::Scheme::Gentleman.visuals(egui::Theme::Dark));
+        let size = ViewSize::new(0);
+        // Hovering the button opens the panel.
+        let (_, texts) = run(&ctx, size, vec![]);
+        let name = find(&texts, "Details");
+        run(&ctx, size, vec![egui::Event::PointerMoved(name.center())]);
+        // The popup fades in: a few frames for its colours to show in full.
+        for _ in 0..3 {
+            run(&ctx, size, vec![]);
+        }
+        let drawn = run_shapes(&ctx, size, vec![]);
+        let v = ctx.global_style().visuals.clone();
+        let rows: Vec<Rect> = drawn.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == crate::ui::theme::lit_fill(&v) && r.rect.width() > 1.0 => Some(r.rect),
+            _ => None,
+        }).collect();
+        assert_eq!(rows.len(), 1, "one row lit, the view it is at: {rows:?}");
+        let picked = find(&drawn.texts, "Details");
+        assert!(rows[0].contains(picked.center()), "the row of the view it is at: {rows:?} for {picked:?}");
+        let names: Vec<egui::Color32> = drawn.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Details" && rows[0].contains(t.galley.rect.translate(t.pos.to_vec2()).center()) => {
+                Some(crate::ui::testing::shown_colour(t))
+            }
+            _ => None,
+        }).collect();
+        assert_eq!(names, [crate::ui::theme::on_picked(&v)], "the name on it");
     }
 
     #[test]
@@ -293,9 +361,9 @@ mod tests {
         let (picked, _) = run(&ctx, size, click(list.center()));
         assert_eq!(picked, Some(ViewSize::new(20)));
 
-        let (_, texts, knob) = run_shapes(&ctx, size, vec![]);
-        let (xl, details) = (find(&texts, "XL Icons"), find(&texts, "Details"));
-        let knob = knob.expect("knob painted");
+        let drawn = run_shapes(&ctx, size, vec![]);
+        let (xl, details) = (find(&drawn.texts, "XL Icons"), find(&drawn.texts, "Details"));
+        let knob = drawn.knob.expect("knob painted");
         assert!((knob.y - details.center().y).abs() < 1.0, "the knob sits at Details");
         let at = |y: f32| pos2(knob.x, y);
         let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
