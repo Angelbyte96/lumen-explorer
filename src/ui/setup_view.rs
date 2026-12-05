@@ -1,8 +1,9 @@
 //! The Lumen Setup screen: the logo, the
 //! version, where Lumen is installed, four switches, then Modify (or
-//! Install), Uninstall and Back. What the switches do is the platform's
-//! [`System`]; this only shows the machine's state and asks for changes.
-//! While Install is held, Modify and Install copy a script instead.
+//! Install), then Uninstall and Back side by side in one row, and the note
+//! as a card under them. What the switches do is the platform's [`System`];
+//! this only shows the machine's state and asks for changes. While Install
+//! is held, Modify and Install copy a script instead.
 
 use std::path::PathBuf;
 
@@ -19,6 +20,34 @@ const WIDTH: f32 = 560.0;
 const LOGO: f32 = 132.0;
 /// The size of the big text buttons (Modify, Uninstall, Back).
 const BUTTON_TEXT: f32 = 22.0;
+/// The side of a bottom action (Back, Uninstall): a round icon button.
+const BADGE: f32 = 44.0;
+/// Between the two bottom actions.
+const ACTION_GAP: f32 = 20.0;
+/// How much of its action's colour a badge shows at rest: see-through, light.
+const BADGE_IDLE: f32 = 0.28;
+/// How much of it a hovered badge shows: stronger, so the pointer shows.
+const BADGE_HOVER: f32 = 0.55;
+/// The size of the note's text.
+const NOTE_TEXT: f32 = 16.0;
+/// The side of the note's mark.
+const NOTE_ICON: f32 = 18.0;
+/// Between the note's mark and its text.
+const NOTE_GAP: f32 = 10.0;
+/// Around the note's text, inside its card.
+const NOTE_PAD: egui::Vec2 = egui::vec2(14.0, 10.0);
+/// How round the note's card is.
+const NOTE_CORNERS: u8 = 8;
+/// How much of the strong colour the note's card shows over the panel: barely
+/// lighter in a dark scheme, barely darker in a light one.
+const NOTE_FILL: f32 = 0.06;
+/// How long the update button spins before Install is sent, so the
+/// spinner is seen before the copy holds the window.
+const SPIN_LEAD: f64 = 0.25;
+/// How long the check takes to draw itself.
+const CHECK_DRAW: f64 = 0.35;
+/// How long a held update button says "Script copied" before it can copy again.
+const COPIED_FOR: f64 = 2.5;
 
 /// Above the buttons while Install is held ([`crate::setup::INSTALL_HELD`]).
 pub fn held_note() -> &'static str {
@@ -59,6 +88,17 @@ pub enum Outcome {
     Close,
 }
 
+/// The update button ("Install this copy over …"): idle, installing, or done.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Update {
+    Idle,
+    /// Pressed at `since`: the spinner turns, and Install is sent once, [`SPIN_LEAD`] later.
+    Busy { since: f64, sent: bool },
+    /// Installed (or, while held, the script copied). `since` is stamped by
+    /// the first frame that draws it, the check is drawn from there.
+    Done { since: Option<f64> },
+}
+
 /// The line under the buttons after a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
@@ -83,6 +123,7 @@ pub struct SetupScreen {
     held: bool,
     /// A script waiting to go to the clipboard: the next frame copies it.
     copy: Option<String>,
+    update: Update,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -107,6 +148,7 @@ impl SetupScreen {
             uninstalled: false,
             held: false,
             copy: None,
+            update: Update::Idle,
             logo: None,
         }
     }
@@ -131,6 +173,48 @@ impl SetupScreen {
         self.note.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn update(&self) -> Update {
+        self.update
+    }
+
+    /// The update button was pressed at `now`. Held, the script is copied at
+    /// once; else the button spins and [`Self::tick`] sends Install.
+    fn press_update(&mut self, now: f64) -> Option<SetupEvent> {
+        if self.update != Update::Idle {
+            return None;
+        }
+        if self.held {
+            return Some(SetupEvent::Install);
+        }
+        self.update = Update::Busy { since: now, sent: false };
+        None
+    }
+
+    /// Moves the update button on at `now`; Install once the spinner has shown.
+    fn tick(&mut self, now: f64) -> Option<SetupEvent> {
+        match &mut self.update {
+            Update::Busy { since, sent } if !*sent && now - *since >= SPIN_LEAD => {
+                *sent = true;
+                Some(SetupEvent::Install)
+            }
+            Update::Done { since: since @ None } => {
+                *since = Some(now);
+                None
+            }
+            Update::Done { since: Some(since) } if self.held && now - *since >= COPIED_FOR => {
+                self.update = Update::Idle;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether Install now means the update button: another copy is installed.
+    fn updating(&self) -> bool {
+        matches!(self.origin, Origin::Installed { running_it: false, .. })
+    }
+
     /// Reads the machine again, keeping the note.
     fn reload(&mut self, system: &dyn System) {
         let note = self.note.take();
@@ -138,6 +222,7 @@ impl SetupScreen {
             note,
             held: self.held,
             copy: self.copy.take(),
+            update: self.update,
             logo: self.logo.take(),
             ..Self::open(system)
         };
@@ -164,12 +249,19 @@ impl SetupScreen {
                 } else {
                     system.install_script(&self.install_dir(), self.want)
                 };
+                let update = event == SetupEvent::Install && self.updating();
                 self.note = Some(match script {
                     Ok(script) => {
                         self.copy = Some(script);
+                        if update {
+                            self.update = Update::Done { since: None };
+                        }
                         Note::Done(script_copied().into())
                     }
-                    Err(err) => Note::Failed(err),
+                    Err(err) => {
+                        self.update = Update::Idle;
+                        Note::Failed(err)
+                    }
                 });
             }
             SetupEvent::Modify => {
@@ -183,7 +275,13 @@ impl SetupScreen {
             SetupEvent::Install => {
                 let dir = self.install_dir();
                 let want = self.want;
-                self.note = Some(match system.install(&dir, want) {
+                let update = self.updating();
+                let result = system.install(&dir, want);
+                self.update = match &result {
+                    Ok(()) if update => Update::Done { since: None },
+                    _ => Update::Idle,
+                };
+                self.note = Some(match result {
                     Ok(()) => Note::Done(tr!("Lumen {0} is installed in {1}.", env!("CARGO_PKG_VERSION"), dir.display())),
                     Err(err) => Note::Failed(err),
                 });
@@ -239,11 +337,18 @@ impl SetupScreen {
         if escape {
             event = Some(SetupEvent::Back);
         }
+        let now = ui.input(|i| i.time);
+        if let Some(e) = self.tick(now) {
+            event = Some(e);
+        }
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.set_max_width(WIDTH);
+                    // As wide as the switches when they are wider (Spanish's
+                    // names), so everything centres on the same line.
+                    let switches = switches_width(ui);
+                    ui.set_max_width(WIDTH.max(switches));
                     ui.add_space(16.0);
                     self.header(ui);
                     ui.add_space(12.0);
@@ -259,12 +364,8 @@ impl SetupScreen {
                         event = Some(e);
                     }
                     if let Some(note) = &self.note {
-                        ui.add_space(10.0);
-                        let (text, color) = match note {
-                            Note::Done(text) => (text, ui.visuals().strong_text_color()),
-                            Note::Failed(text) => (text, theme::danger(ui.visuals())),
-                        };
-                        ui.label(egui::RichText::new(text).color(color));
+                        ui.add_space(12.0);
+                        note_card(ui, note);
                     }
                     ui.add_space(16.0);
                 });
@@ -293,7 +394,7 @@ impl SetupScreen {
                 .extra_letter_spacing(2.0),
         );
         ui.add_space(12.0);
-        ui.label(egui::RichText::new(version_line(&self.origin, self.uninstalled)).size(16.0));
+        version_row(ui, &version_parts(&self.origin, self.uninstalled));
     }
 
     /// "Installed Path:", the folder button and the path.
@@ -352,39 +453,41 @@ impl SetupScreen {
     fn switches(&mut self, ui: &mut egui::Ui) {
         let off = self.uninstalled;
         let package = matches!(self.origin, Origin::Package { .. });
-        // Centred by the width it had last frame: a grid knows its width only once drawn.
-        let width_id = egui::Id::new("lumen_setup_switches_width");
-        let width = ui.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(0.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-            let grid = egui::Grid::new("lumen_setup_switches")
-                .num_columns(4)
-                .spacing([14.0, 12.0])
-                .show(ui, |ui| {
-                    // `name` (English) keeps the switch's id, `shown` is what it says.
-                    let pair = |ui: &mut egui::Ui, name: &str, shown: &str, on: &mut bool, enabled: bool| {
-                        ui.label(egui::RichText::new(shown).size(17.0));
-                        ui.add_enabled(enabled, Toggle(on, name, shown));
-                    };
-                    pair(
-                        ui,
-                        "Desktop shortcut:",
-                        tr!("Desktop shortcut:"),
-                        &mut self.want.desktop_shortcut,
-                        !off,
-                    );
-                    pair(ui, "Set as default:", tr!("Set as default:"), &mut self.want.default, !off);
-                    ui.end_row();
-                    pair(ui, "Right-click entries:", tr!("Right-click entries:"), &mut self.want.right_click, !off);
-                    // apt's /usr/bin is always on the PATH.
-                    pair(ui, "Add to PATH:", tr!("Add to PATH:"), &mut self.want.path, !off && !package);
-                    ui.end_row();
-                });
-            ui.data_mut(|d| d.insert_temp(width_id, grid.response.rect.width()));
+        let [left, right] = switch_columns(ui);
+        let width = switches_width(ui);
+        // `name` (English) keeps the switch's id, `shown` is what it says.
+        let pair = |ui: &mut egui::Ui, column: f32, name: &str, shown: &str, on: &mut bool, enabled: bool| {
+            let cell = egui::vec2(column, crate::ui::options::SWITCH.y);
+            ui.allocate_ui_with_layout(cell, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_size(cell);
+                ui.add(egui::Label::new(egui::RichText::new(shown).size(SWITCH_TEXT)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+            ui.add_space(SWITCH_GAP);
+            ui.add_enabled(enabled, Toggle(on, name, shown));
+        };
+        let row = |ui: &mut egui::Ui, f: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                f(ui);
+            });
+        };
+        row(ui, &mut |ui| {
+            pair(ui, left, "Desktop shortcut:", tr!("Desktop shortcut:"), &mut self.want.desktop_shortcut, !off);
+            ui.add_space(COLUMN_GAP);
+            pair(ui, right, "Set as default:", tr!("Set as default:"), &mut self.want.default, !off);
+        });
+        ui.add_space(12.0);
+        row(ui, &mut |ui| {
+            pair(ui, left, "Right-click entries:", tr!("Right-click entries:"), &mut self.want.right_click, !off);
+            ui.add_space(COLUMN_GAP);
+            // apt's /usr/bin is always on the PATH.
+            pair(ui, right, "Add to PATH:", tr!("Add to PATH:"), &mut self.want.path, !off && !package);
         });
     }
 
-    /// Modify or Install, then Uninstall (or apt's note) and Back.
+    /// Modify or Install, then Uninstall (or apt's note) and Back in one
+    /// centred row, each with its icon in an action-coloured badge.
     fn actions(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
         let mut event = None;
         if self.uninstalled {
@@ -417,9 +520,13 @@ impl SetupScreen {
                     } else {
                         tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version)
                     };
-                    if big_button(ui, &text, true) {
-                        event = Some(SetupEvent::Install);
-                    };
+                    ui.add_space(4.0);
+                    if update_button(ui, &text, self.update, held) {
+                        let now = ui.input(|i| i.time);
+                        if let Some(e) = self.press_update(now) {
+                            event = Some(e);
+                        }
+                    }
                 }
             }
             Origin::Package { .. } => {
@@ -430,7 +537,11 @@ impl SetupScreen {
         }
         ui.add_space(6.0);
         ui.separator();
-        ui.add_space(6.0);
+        ui.add_space(10.0);
+        // Uninstall and Back share the row; without Uninstall, Back is alone in it.
+        let alone = [Action::Back];
+        let pair = [Action::Back, Action::Uninstall];
+        let mut row: &[Action] = &alone;
         match &self.origin {
             Origin::Installed { .. } if self.asking_uninstall => {
                 ui.label(tr!("Uninstall Lumen and remove its shortcuts? Your settings stay."));
@@ -460,23 +571,24 @@ impl SetupScreen {
                 if answer.is_some() {
                     event = answer;
                 }
+                // Back stays available below the question.
+                ui.add_space(10.0);
             }
             Origin::Installed { .. } => {
-                if big_button(ui, tr!("Uninstall"), true) {
-                    event = Some(SetupEvent::AskUninstall);
-                }
+                row = &pair;
             }
             Origin::Package { .. } => {
                 ui.label(tr!("Lumen was installed with apt. To uninstall it, run:"));
                 ui.add(
                     egui::Label::new(egui::RichText::new(APT_REMOVE).monospace()).selectable(true),
                 );
+                ui.add_space(10.0);
             }
             Origin::NotInstalled { .. } => {}
         }
-        if big_button(ui, tr!("Back"), true) {
-            event = Some(SetupEvent::Back);
-        };
+        if let Some(e) = action_row(ui, row) {
+            event = Some(e);
+        }
         event
     }
 }
@@ -489,8 +601,373 @@ fn big_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
     response.clicked()
 }
 
+/// A button at the bottom of the screen: it colours its icon's badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    /// Removes Lumen for good: [`theme::danger`]'s red.
+    Uninstall,
+    /// Leaves the screen: the theme's link blue.
+    Back,
+}
+
+impl Action {
+    /// Its name, which keeps its id.
+    fn name(self) -> &'static str {
+        match self {
+            Action::Uninstall => "uninstall",
+            Action::Back => "back",
+        }
+    }
+
+    /// The colour its badge is tinted with: the one its action means.
+    fn tint(self, visuals: &egui::Visuals) -> egui::Color32 {
+        match self {
+            Action::Uninstall => theme::danger(visuals),
+            Action::Back => visuals.hyperlink_color,
+        }
+    }
+
+    /// What it does: its tooltip and its name for assistive tools.
+    fn label(self) -> &'static str {
+        match self {
+            Action::Uninstall => tr!("Uninstall"),
+            Action::Back => tr!("Back"),
+        }
+    }
+
+    /// What pressing it asks for.
+    fn event(self) -> SetupEvent {
+        match self {
+            Action::Uninstall => SetupEvent::AskUninstall,
+            Action::Back => SetupEvent::Back,
+        }
+    }
+
+    /// Draws its icon in `rect`.
+    fn icon(self, painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+        match self {
+            Action::Uninstall => crate::ui::icons::menu_icon(painter, rect, MenuIcon::Trash, color),
+            Action::Back => crate::ui::icons::paint_arrow_left(painter, rect, color),
+        }
+    }
+}
+
+fn action_id(action: Action) -> egui::Id {
+    egui::Id::new(("lumen_setup_action", action.name()))
+}
+
+/// The names of the bottom actions the last frame drew, Back first.
+#[cfg(test)]
+pub fn drawn_actions(ctx: &egui::Context) -> Vec<&'static str> {
+    [Action::Back, Action::Uninstall]
+        .into_iter()
+        .filter(|a| ctx.read_response(action_id(*a)).is_some())
+        .map(Action::label)
+        .collect()
+}
+
+/// An action's badge: its fill, see-through, and the icon's colour on it. The
+/// fill is its action's colour over the panel, lighter at rest (`hovered` 0)
+/// and stronger under the pointer (1); the icon is a mark, so it takes
+/// whichever of the theme's colours reads best on the badge.
+fn badge(visuals: &egui::Visuals, action: Action, hovered: f32) -> (egui::Color32, egui::Color32) {
+    let shown = egui::lerp(BADGE_IDLE..=BADGE_HOVER, hovered.clamp(0.0, 1.0));
+    let fill = action.tint(visuals).gamma_multiply(shown);
+    let behind = theme::over(fill, visuals.panel_fill);
+    let ink = [visuals.strong_text_color(), visuals.panel_fill]
+        .into_iter()
+        .max_by(|a, b| theme::contrast(*a, behind).total_cmp(&theme::contrast(*b, behind)))
+        .unwrap_or_else(|| visuals.strong_text_color());
+    (fill, ink)
+}
+
+/// The bottom actions in one row, side by side, the row centred on the
+/// column: round icon buttons in their action's colour, named by a tooltip.
+fn action_row(ui: &mut egui::Ui, actions: &[Action]) -> Option<SetupEvent> {
+    let count = actions.len() as f32;
+    let total = BADGE * count + ACTION_GAP * (count - 1.0).max(0.0);
+    let (row, _) = ui.allocate_exact_size(egui::vec2(total.min(ui.available_width()), BADGE), egui::Sense::hover());
+    let mut event = None;
+    for (i, action) in actions.iter().enumerate() {
+        let left = row.left() + i as f32 * (BADGE + ACTION_GAP);
+        let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(BADGE, BADGE));
+        if action_button(ui, *action, rect) {
+            event = Some(action.event());
+        }
+    }
+    event
+}
+
+/// One bottom action, drawn in `rect`: a round button in its action's colour
+/// with its icon, stronger under the pointer, its name in a tooltip. True when clicked.
+fn action_button(ui: &mut egui::Ui, action: Action, rect: egui::Rect) -> bool {
+    let response = ui.interact(rect, action_id(action), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), action.label()));
+    let hovered = ui.ctx().animate_bool_responsive(response.id, response.hovered() || response.has_focus());
+    let (fill, glyph) = badge(ui.visuals(), action, hovered);
+    let painter = ui.painter();
+    painter.circle_filled(rect.center(), BADGE / 2.0, theme::over(fill, ui.visuals().panel_fill));
+    action.icon(painter, rect.shrink(BADGE * 0.28), glyph);
+    crate::ui::focus_ring(ui, &response);
+    response.on_hover_text(action.label()).clicked()
+}
+
+/// The note under the buttons, as a toast: a rounded card that stays until
+/// the screen replaces it, with a mark and its text.
+fn note_card(ui: &mut egui::Ui, note: &Note) {
+    let failed = matches!(note, Note::Failed(_));
+    let text = match note {
+        Note::Done(text) | Note::Failed(text) => text.clone(),
+    };
+    let (card, ink, mark) = note_colors(ui.visuals(), failed);
+    let room = (ui.available_width() - NOTE_PAD.x * 2.0 - NOTE_ICON - NOTE_GAP).max(1.0);
+    let text = ui.painter().layout(text, egui::FontId::proportional(NOTE_TEXT), ink, room);
+    let size = egui::vec2(
+        text.size().x + NOTE_ICON + NOTE_GAP + NOTE_PAD.x * 2.0,
+        text.size().y + NOTE_PAD.y * 2.0,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let border = ui.visuals().widgets.inactive.bg_stroke;
+    let painter = ui.painter();
+    painter.rect(rect, NOTE_CORNERS, card, border, egui::StrokeKind::Inside);
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + NOTE_PAD.x + NOTE_ICON / 2.0, rect.center().y),
+        egui::vec2(NOTE_ICON, NOTE_ICON),
+    );
+    if failed {
+        crate::ui::icons::menu_icon(painter, icon, MenuIcon::Delete, mark);
+    } else {
+        crate::ui::icons::paint_check(painter, icon, mark);
+    }
+    painter.galley(
+        egui::pos2(icon.right() + NOTE_GAP, rect.center().y - text.size().y / 2.0),
+        text,
+        ink,
+    );
+}
+
+/// The note's card, the colour of its text and the one of its mark: the
+/// theme's [`theme::danger`] for a failure and its accent for a done note
+/// where they stand out from the card, its error or link colour where they
+/// do not, and the strong text colour as the last resort (the card is close
+/// to the panel, where Lumen's and Space's accents read below 3.0). The card
+/// is the panel lifted by [`NOTE_FILL`] of the strong colour: Lumen's own
+/// faint fill is additive, not something text can be measured on.
+fn note_colors(visuals: &egui::Visuals, failed: bool) -> (egui::Color32, egui::Color32, egui::Color32) {
+    let card = theme::over(visuals.strong_text_color().gamma_multiply(NOTE_FILL), visuals.panel_fill);
+    let ink = visuals.strong_text_color();
+    let preferred = if failed { theme::danger(visuals) } else { theme::accent(visuals) };
+    let fallback = if failed { visuals.error_fg_color } else { visuals.hyperlink_color };
+    let mark = [preferred, fallback, ink]
+        .into_iter()
+        .find(|colour| theme::contrast(*colour, card) >= theme::STANDS_OUT)
+        .unwrap_or(ink);
+    (card, ink, mark)
+}
+
+/// The update button: a filled pill with an icon and its label. Idle it shows
+/// a download arrow (held: the copy icon); pressed, a spinner and
+/// "Installing…"; done, a check that draws itself and "Installed: reopen
+/// Lumen" (held: "Script copied"). True when clicked while idle.
+fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bool {
+    const TEXT: f32 = 18.0;
+    const ICON: f32 = 20.0;
+    const GAP: f32 = 10.0;
+    const PAD: f32 = 22.0;
+    let installing = tr!("Installing…");
+    let done = if held { tr!("Script copied") } else { tr!("Installed: reopen Lumen") };
+    let label = match state {
+        Update::Idle => idle,
+        Update::Busy { .. } => installing,
+        Update::Done { .. } => done,
+    };
+    let (lit, on_accent) = lit_colors(ui.visuals());
+    let galley = |ui: &egui::Ui, text: &str| {
+        ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(TEXT), on_accent)
+    };
+    // As wide as its widest label, so it keeps its size while it changes.
+    let widest = [idle, installing, done]
+        .iter()
+        .map(|text| galley(ui, text).size().x)
+        .fold(0.0, f32::max);
+    let size = egui::vec2((widest + ICON + GAP + PAD * 2.0).min(ui.available_width()), 40.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    let idle_now = state == Update::Idle;
+    let lift = ui.ctx().animate_bool_responsive(response.id, idle_now && response.hovered());
+    let fill = if lift > 0.0 {
+        let hovered = lit_hover(ui.visuals(), lit, true);
+        let base = theme::over(lit, ui.visuals().panel_fill);
+        egui::Color32::from_rgb(
+            egui::lerp(base.r() as f32..=hovered.r() as f32, lift) as u8,
+            egui::lerp(base.g() as f32..=hovered.g() as f32, lift) as u8,
+            egui::lerp(base.b() as f32..=hovered.b() as f32, lift) as u8,
+        )
+    } else {
+        lit
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, rect.height() / 2.0, fill);
+    let text = galley(ui, label);
+    let content = ICON + GAP + text.size().x;
+    let left = rect.center().x - content / 2.0;
+    let icon = egui::Rect::from_center_size(egui::pos2(left + ICON / 2.0, rect.center().y), egui::vec2(ICON, ICON));
+    let stroke = egui::Stroke::new(2.2, on_accent);
+    let now = ui.input(|i| i.time);
+    match state {
+        Update::Idle if held => crate::ui::icons::menu_icon(painter, icon, MenuIcon::Copy, on_accent),
+        Update::Idle => {
+            // A download arrow over a base line.
+            let (c, h) = (icon.center(), ICON / 2.0);
+            painter.line_segment([c + egui::vec2(0.0, -h * 0.85), c + egui::vec2(0.0, h * 0.35)], stroke);
+            painter.line(
+                vec![c + egui::vec2(-h * 0.5, -h * 0.1), c + egui::vec2(0.0, h * 0.4), c + egui::vec2(h * 0.5, -h * 0.1)],
+                stroke,
+            );
+            painter.line_segment([c + egui::vec2(-h * 0.7, h * 0.85), c + egui::vec2(h * 0.7, h * 0.85)], stroke);
+        }
+        Update::Busy { .. } => {
+            // A three-quarter arc going round.
+            let start = (now * std::f64::consts::TAU * 1.1) as f32;
+            let r = ICON * 0.4;
+            let points = (0..=24)
+                .map(|i| {
+                    let a = start + i as f32 / 24.0 * std::f32::consts::PI * 1.5;
+                    icon.center() + r * egui::vec2(a.cos(), a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            ui.ctx().request_repaint();
+        }
+        Update::Done { since } => {
+            let t = since.map_or(0.0, |since| ((now - since) / CHECK_DRAW).clamp(0.0, 1.0)) as f32;
+            let t = egui::emath::easing::cubic_out(t);
+            let c = icon.center();
+            let h = ICON / 2.0;
+            let points = [c + egui::vec2(-h * 0.7, 0.0), c + egui::vec2(-h * 0.2, h * 0.5), c + egui::vec2(h * 0.75, -h * 0.55)];
+            painter.add(egui::Shape::line(partial_path(&points, t), egui::Stroke::new(2.6, on_accent)));
+            if t < 1.0 {
+                ui.ctx().request_repaint();
+            } else if held {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(COPIED_FOR));
+            }
+        }
+    }
+    painter.galley(egui::pos2(left + ICON + GAP, rect.center().y - text.size().y / 2.0), text, on_accent);
+    if matches!(state, Update::Done { since: None }) {
+        // The next frame stamps when the check starts.
+        ui.ctx().request_repaint();
+    }
+    crate::ui::focus_ring(ui, &response);
+    idle_now && response.clicked()
+}
+
+/// The first `t` (0 to 1) of the line through `points`, by length.
+fn partial_path(points: &[egui::Pos2], t: f32) -> Vec<egui::Pos2> {
+    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = total * t;
+    let mut out = vec![points[0]];
+    for w in points.windows(2) {
+        let length = w[0].distance(w[1]);
+        if left >= length {
+            out.push(w[1]);
+            left -= length;
+        } else {
+            if left > 0.0 {
+                out.push(w[0] + (w[1] - w[0]) * (left / length));
+            }
+            break;
+        }
+    }
+    out
+}
+
 /// The command apt's Lumen is removed with.
 pub const APT_REMOVE: &str = "sudo apt remove lumen";
+
+/// [`version_line`] around its version number: before, the number, after.
+fn version_parts(origin: &Origin, uninstalled: bool) -> (String, String, String) {
+    let line = version_line(origin, uninstalled);
+    let version = match origin {
+        Origin::Installed { record, .. } if !uninstalled => record.version.clone(),
+        _ => env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    match line.rfind(&version) {
+        Some(at) => (line[..at].to_owned(), version.clone(), line[at + version.len()..].to_owned()),
+        None => (line, String::new(), String::new()),
+    }
+}
+
+/// The version line, centred, its number on a badge in [`lit_colors`].
+fn version_row(ui: &mut egui::Ui, (before, version, after): &(String, String, String)) {
+    const SIZE: f32 = 16.0;
+    const PAD: egui::Vec2 = egui::vec2(8.0, 2.0);
+    let text = ui.visuals().text_color();
+    let (fill, ink) = lit_colors(ui.visuals());
+    let layout = |ui: &egui::Ui, s: &str, color| ui.painter().layout_no_wrap(s.to_owned(), egui::FontId::proportional(SIZE), color);
+    let (before, number, after) = (layout(ui, before, text), layout(ui, version, ink), layout(ui, after, text));
+    let badge = if version.is_empty() { egui::Vec2::ZERO } else { number.size() + PAD * 2.0 };
+    let gap = if version.is_empty() { 0.0 } else { 2.0 };
+    let width = before.size().x + gap + badge.x + gap + after.size().x;
+    let height = before.size().y.max(badge.y);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let mid = rect.center().y;
+    let painter = ui.painter();
+    let mut x = rect.left();
+    let before_w = before.size().x;
+    painter.galley(egui::pos2(x, mid - before.size().y / 2.0), before, text);
+    x += before_w + gap;
+    if !version.is_empty() {
+        let pill = egui::Rect::from_min_size(egui::pos2(x, mid - badge.y / 2.0), badge);
+        painter.rect_filled(pill, badge.y / 2.0, fill);
+        painter.galley(pill.min + PAD, number, ink);
+        x += badge.x + gap;
+    }
+    painter.galley(egui::pos2(x, mid - after.size().y / 2.0), after, text);
+}
+
+/// The fill and the text of what Setup lights: the update button and the
+/// version badge. The same pair as the active tab ([`theme::lit_fill`] and
+/// [`theme::on_picked`]): the solid accent only where the text reads on it.
+fn lit_colors(visuals: &egui::Visuals) -> (egui::Color32, egui::Color32) {
+    (theme::lit_fill(visuals), theme::on_picked(visuals))
+}
+
+/// [`lit_colors`]'s fill, lit a little more under the pointer.
+fn lit_hover(visuals: &egui::Visuals, fill: egui::Color32, hovered: bool) -> egui::Color32 {
+    if hovered {
+        theme::over(theme::on_picked(visuals).gamma_multiply(0.08), theme::over(fill, visuals.panel_fill))
+    } else {
+        fill
+    }
+}
+
+/// The size of the switches' names.
+const SWITCH_TEXT: f32 = 17.0;
+/// Between a switch's name and the switch.
+const SWITCH_GAP: f32 = 14.0;
+/// Between the left pair of switches and the right one.
+const COLUMN_GAP: f32 = 28.0;
+
+/// The widths of the two columns of switch names: the widest name in each.
+fn switch_columns(ui: &egui::Ui) -> [f32; 2] {
+    let width = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(SWITCH_TEXT), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    [
+        width(tr!("Desktop shortcut:")).max(width(tr!("Right-click entries:"))).ceil(),
+        width(tr!("Set as default:")).max(width(tr!("Add to PATH:"))).ceil(),
+    ]
+}
+
+/// The width of the four switches, two by two, with their names.
+fn switches_width(ui: &egui::Ui) -> f32 {
+    let [left, right] = switch_columns(ui);
+    left + right + 2.0 * (SWITCH_GAP + crate::ui::options::SWITCH.x) + COLUMN_GAP
+}
 
 /// "Installed version 0.7.0." and the like.
 fn version_line(origin: &Origin, uninstalled: bool) -> String {
@@ -507,16 +984,14 @@ fn toggle_id(name: &str) -> egui::Id {
     egui::Id::new(("lumen_setup_switch", name))
 }
 
-/// A switch: a pill with a knob, ✓ on the right when on,
-/// ✕ on the left when off.
+/// A switch drawn as the Options window's ([`crate::ui::options::paint_switch`]).
 /// Its `name` (English) keeps its id, `shown` is the name it has for assistive tools.
 struct Toggle<'a>(&'a mut bool, &'a str, &'a str);
 
 impl egui::Widget for Toggle<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let Toggle(on, name, shown) = self;
-        let size = egui::vec2(52.0, 28.0);
-        let rect = ui.allocate_space(size).1;
+        let rect = ui.allocate_space(crate::ui::options::SWITCH).1;
         let mut response = ui.interact(rect, toggle_id(name), egui::Sense::click());
         if response.clicked() {
             *on = !*on;
@@ -526,43 +1001,7 @@ impl egui::Widget for Toggle<'_> {
             egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, shown)
         });
         let t = ui.ctx().animate_bool_responsive(response.id, *on);
-        let visuals = ui.visuals();
-        let track = if *on {
-            theme::accent(visuals)
-        } else {
-            visuals.widgets.inactive.bg_fill
-        };
-        let knob = visuals.widgets.active.fg_stroke.color;
-        let painter = ui.painter();
-        painter.rect_filled(rect, rect.height() / 2.0, track);
-        let radius = rect.height() / 2.0 - 4.0;
-        let x = egui::lerp(
-            (rect.left() + radius + 4.0)..=(rect.right() - radius - 4.0),
-            t,
-        );
-        let center = egui::pos2(x, rect.center().y);
-        painter.circle_filled(center, radius, knob);
-        let mark = egui::Stroke::new(1.8, track);
-        let r = radius * 0.45;
-        if *on {
-            painter.line(
-                vec![
-                    center + egui::vec2(-r, 0.0),
-                    center + egui::vec2(-r * 0.3, r * 0.8),
-                    center + egui::vec2(r, -r * 0.7),
-                ],
-                mark,
-            );
-        } else {
-            painter.line_segment(
-                [center + egui::vec2(-r, -r), center + egui::vec2(r, r)],
-                mark,
-            );
-            painter.line_segment(
-                [center + egui::vec2(-r, r), center + egui::vec2(r, -r)],
-                mark,
-            );
-        }
+        crate::ui::options::paint_switch(ui.painter(), rect, t, ui.visuals());
         crate::ui::focus_ring(ui, &response);
         response
     }
@@ -677,6 +1116,7 @@ mod tests {
     }
 
     /// The text of every label and button the screen drew.
+    /// The icon buttons drawn count by their names (Back, Uninstall).
     fn texts(screen: &mut SetupScreen) -> String {
         let ctx = egui::Context::default();
         let (_, shapes) = crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
@@ -684,6 +1124,7 @@ mod tests {
         for clipped in shapes {
             collect_text(&clipped.shape, &mut out);
         }
+        out.extend(drawn_actions(&ctx).into_iter().map(String::from));
         out.join("|")
     }
 
@@ -714,7 +1155,8 @@ mod tests {
         let shown = texts(&mut screen);
         for line in [
             "LUMEN",
-            "Installed version 0.6.0.",
+            "Installed version ",
+            "0.6.0",
             "Installed Path:",
             "/home/me/.local/share/lumen",
             "Desktop shortcut:",
@@ -797,7 +1239,9 @@ mod tests {
         );
         let shown = texts(&mut screen);
         for line in [
-            &format!("Lumen {} is not installed.", env!("CARGO_PKG_VERSION")),
+            "Lumen ",
+            env!("CARGO_PKG_VERSION"),
+            " is not installed.",
             "Install Path:",
             "Install",
             "Back",
@@ -903,7 +1347,7 @@ mod tests {
         screen.want.desktop_shortcut = true;
         let shown = texts(&mut screen);
         let over = format!("Copy script to install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"));
-        for line in ["Installed version 0.6.0.", "Copy script", over.as_str(), "Uninstall", "Back", held_note()] {
+        for line in ["Installed version ", "0.6.0", "Copy script", over.as_str(), "Uninstall", "Back", held_note()] {
             assert!(shown.split('|').any(|t| t == line), "{line} missing from {shown}");
         }
         assert!(!shown.split('|').any(|t| t == "Modify"), "{shown}");
@@ -1086,7 +1530,9 @@ mod tests {
         let mut screen = SetupScreen::open(&fake);
         let shown = texts(&mut screen);
         for line in [
-            &format!("Installed version {} (apt).", env!("CARGO_PKG_VERSION")),
+            "Installed version ",
+            env!("CARGO_PKG_VERSION"),
+            " (apt).",
             "/usr/bin",
             "Lumen was installed with apt. To uninstall it, run:",
             APT_REMOVE,
@@ -1180,5 +1626,351 @@ mod tests {
             .rect;
         crate::ui::testing::click(&ctx, rect.center(), |ui| screen.show(ui));
         assert!(screen.want.path);
+    }
+
+    fn over_label() -> String {
+        format!("Install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"))
+    }
+
+    #[test]
+    fn pressing_update_spins_before_it_installs_and_installs_once() {
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        assert_eq!(screen.press_update(10.0), None, "the spinner shows first");
+        assert_eq!(screen.update(), Update::Busy { since: 10.0, sent: false });
+        assert_eq!(screen.tick(10.1), None);
+        assert!(fake.calls.borrow().is_empty(), "nothing installed yet");
+        let shown = texts(&mut screen);
+        assert!(shown.split('|').any(|t| t == "Installing…"), "{shown}");
+        assert!(!shown.contains(&over_label()), "{shown}");
+        assert_eq!(screen.tick(10.0 + SPIN_LEAD), Some(SetupEvent::Install));
+        assert_eq!(screen.tick(11.0), None, "Install is sent once");
+        assert_eq!(screen.press_update(11.0), None, "a busy button ignores presses");
+    }
+
+    #[test]
+    fn a_finished_update_turns_into_a_check_to_reopen_lumen() {
+        // A full path on this platform: the fake refuses a relative one, as
+        // "/home/me/..." is on Windows.
+        let fake = Fake::new(Origin::Installed { record: Record { dir: apps_dir(), version: "0.6.0".into() }, running_it: false }, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        screen.press_update(0.0);
+        screen.handle(&fake, SetupEvent::Install);
+        assert_eq!(*fake.calls.borrow(), [format!("install {}", apps_dir().display())]);
+        assert_eq!(screen.update(), Update::Done { since: None });
+        let shown = texts(&mut screen);
+        assert!(shown.split('|').any(|t| t == "Installed: reopen Lumen"), "{shown}");
+        assert!(!shown.contains(&over_label()), "{shown}");
+        assert_eq!(screen.press_update(5.0), None, "no second install");
+        assert_eq!(screen.tick(500.0), None);
+        assert!(matches!(screen.update(), Update::Done { .. }), "it stays done until Lumen is reopened");
+    }
+
+    #[test]
+    fn a_failed_update_shows_why_and_offers_the_button_again() {
+        let fake = Fake::new(Origin::Installed { record: record("relative/lumen"), running_it: false }, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        screen.press_update(0.0);
+        screen.handle(&fake, SetupEvent::Install);
+        assert_eq!(screen.update(), Update::Idle);
+        assert_eq!(screen.note(), Some(&Note::Failed("Choose a full path, not relative/lumen".into())));
+        let shown = texts(&mut screen);
+        assert!(shown.contains(&over_label()), "{shown}");
+    }
+
+    #[test]
+    fn held_update_copies_the_script_at_once_and_says_copied_for_a_moment() {
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake).held(true);
+        assert_eq!(screen.press_update(0.0), Some(SetupEvent::Install), "copying needs no spinner");
+        screen.handle(&fake, SetupEvent::Install);
+        assert!(fake.calls.borrow().is_empty(), "a script, not an install");
+        assert_eq!(screen.note(), Some(&Note::Done(script_copied().into())));
+        assert_eq!(screen.update(), Update::Done { since: None });
+        assert_eq!(screen.tick(1.0), None);
+        assert_eq!(screen.update(), Update::Done { since: Some(1.0) });
+        let shown = texts(&mut screen);
+        assert!(shown.split('|').any(|t| t == "Script copied"), "{shown}");
+        assert_eq!(screen.tick(1.0 + COPIED_FOR), None);
+        assert_eq!(screen.update(), Update::Idle, "it can be copied again");
+        let over = format!("Copy script to install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"));
+        assert!(texts(&mut screen).contains(&over));
+    }
+
+    #[test]
+    fn a_first_install_leaves_the_update_button_alone() {
+        let fake = not_installed_fake();
+        let mut screen = SetupScreen::open(&fake);
+        screen.handle(&fake, SetupEvent::Install);
+        assert_eq!(screen.update(), Update::Idle);
+    }
+
+    #[test]
+    fn installing_over_from_the_installed_copy_has_no_update_button() {
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let shown = texts(&mut screen);
+        assert!(!shown.contains("over v0.6.0"), "{shown}");
+        assert!(!shown.contains("Installing"), "{shown}");
+    }
+
+    #[test]
+    fn the_version_is_split_out_to_be_highlighted() {
+        let fake = installed(true, Switches::default());
+        let origin = fake.origin();
+        assert_eq!(version_parts(&origin, false), ("Installed version ".into(), "0.6.0".into(), ".".into()));
+        let own = env!("CARGO_PKG_VERSION");
+        assert_eq!(version_parts(&origin, true), ("Lumen ".into(), own.into(), " was uninstalled.".into()));
+        crate::i18n::set(crate::i18n::Lang::Es);
+        let spanish = version_parts(&origin, false);
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(spanish, ("Versión instalada ".into(), "0.6.0".into(), ".".into()));
+    }
+
+    #[test]
+    fn the_update_button_and_the_version_badge_read_in_every_scheme() {
+        use crate::ui::theme::{Scheme, contrast, over, READABLE};
+        use egui::Theme;
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let v = scheme.visuals(theme);
+                let (fill, ink) = lit_colors(&v);
+                for hovered in [false, true] {
+                    let under = over(lit_hover(&v, fill, hovered), v.panel_fill);
+                    let c = contrast(ink, under);
+                    assert!(c >= READABLE, "{scheme:?} {theme:?} hovered {hovered}: {c:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_switches_are_the_size_of_the_options_ones() {
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let ctx = egui::Context::default();
+        crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
+        let rect = ctx.read_response(toggle_id("Add to PATH:")).expect("the switch was drawn").rect;
+        assert_eq!(rect.size(), crate::ui::options::SWITCH);
+    }
+
+    /// Where the text `text` was drawn.
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> egui::Rect {
+        fn find(shape: &egui::epaint::Shape, text: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| find(&c.shape, text)).unwrap_or_else(|| panic!("{text} not drawn"))
+    }
+
+    /// The bottom actions are icons only: Back first, then Uninstall, on
+    /// one row, no label drawn, in both languages.
+    #[test]
+    fn back_then_uninstall_as_icons_on_one_row() {
+        let fake = installed(true, Switches::INSTALL);
+        for (lang, uninstall, back) in [
+            (crate::i18n::Lang::En, "Uninstall", "Back"),
+            (crate::i18n::Lang::Es, "Desinstalar", "Atrás"),
+        ] {
+            crate::i18n::set(lang);
+            let mut screen = SetupScreen::open(&fake);
+            let (ctx, shapes) = drawn(&mut screen);
+            let mut words = Vec::new();
+            shapes.iter().for_each(|c| collect_text(&c.shape, &mut words));
+            assert!(!words.iter().any(|t| t == uninstall || t == back), "{lang:?}: no label drawn: {words:?}");
+            let first = ctx.read_response(action_id(Action::Back)).expect("Back was drawn").rect;
+            let second = ctx.read_response(action_id(Action::Uninstall)).expect("Uninstall was drawn").rect;
+            assert!(first.right() < second.left(), "{lang:?}: Back before Uninstall, {first:?} {second:?}");
+            assert!((first.center().y - second.center().y).abs() < 1.0, "{lang:?}: one row");
+            assert_eq!((first.size(), second.size()), (egui::vec2(BADGE, BADGE), egui::vec2(BADGE, BADGE)), "{lang:?}: round icon buttons");
+        }
+        crate::i18n::set(crate::i18n::Lang::En);
+    }
+
+    /// Hovering an action names it in a tooltip.
+    #[test]
+    fn hovering_an_action_shows_its_name() {
+        let fake = installed(true, Switches::INSTALL);
+        for (action, name) in [(Action::Back, "Back"), (Action::Uninstall, "Uninstall")] {
+            let mut screen = SetupScreen::open(&fake);
+            let (ctx, _) = drawn(&mut screen);
+            ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+            let at = ctx.read_response(action_id(action)).expect("drawn").rect.center();
+            let mut words = Vec::new();
+            for _ in 0..3 {
+                let (_, shapes) = crate::ui::testing::run(&ctx, vec![egui::Event::PointerMoved(at)], |ui| screen.show(ui));
+                words.clear();
+                shapes.iter().for_each(|c| collect_text(&c.shape, &mut words));
+            }
+            assert!(words.iter().any(|t| t == name), "{name} in a tooltip: {words:?}");
+        }
+    }
+
+    /// A machine with Lumen from apt.
+    fn package_fake() -> Fake {
+        Fake::new(
+            Origin::Package {
+                exe: PathBuf::from("/usr/bin/lumen"),
+            },
+            Switches {
+                path: true,
+                ..Switches::default()
+            },
+        )
+    }
+
+    /// The context and the shapes of a frame of the settled screen.
+    fn drawn(screen: &mut SetupScreen) -> (egui::Context, Vec<egui::epaint::ClippedShape>) {
+        let ctx = egui::Context::default();
+        settle(&ctx, screen);
+        let (_, shapes) = crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
+        (ctx, shapes)
+    }
+
+    /// Uninstall and Back on one centred row, in both languages; Back alone
+    /// and still centred where there is nothing to uninstall.
+    #[test]
+    fn the_bottom_actions_are_one_centred_row() {
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Es] {
+            crate::i18n::set(lang);
+            let mut screen = SetupScreen::open(&installed(true, Switches::INSTALL));
+            let (ctx, shapes) = drawn(&mut screen);
+            let lumen = text_rect(&shapes, "LUMEN").center().x;
+            let left = ctx.read_response(action_id(Action::Back)).expect("Back was drawn").rect;
+            let right = ctx
+                .read_response(action_id(Action::Uninstall))
+                .unwrap_or_else(|| panic!("{lang:?}: Uninstall was not drawn"))
+                .rect;
+            assert!(left.right() < right.left(), "{lang:?}: Back must be left of Uninstall, {left:?} {right:?}");
+            assert!((left.center().y - right.center().y).abs() < 1.0, "{lang:?}: one row, at y {:.1} and {:.1}", left.center().y, right.center().y);
+            let pair = (left.left() + right.right()) / 2.0;
+            assert!((pair - lumen).abs() < 1.5, "{lang:?}: the pair centred at {pair:.1}, the column at {lumen:.1}");
+        }
+        crate::i18n::set(crate::i18n::Lang::En);
+        for fake in [not_installed_fake(), package_fake()] {
+            let mut screen = SetupScreen::open(&fake);
+            let (ctx, shapes) = drawn(&mut screen);
+            let lumen = text_rect(&shapes, "LUMEN").center().x;
+            assert!(ctx.read_response(action_id(Action::Uninstall)).is_none(), "nothing to uninstall");
+            let back = ctx.read_response(action_id(Action::Back)).expect("Back was drawn").rect;
+            assert!((back.center().x - lumen).abs() < 1.5, "Back alone centred at {:.1}, the column at {lumen:.1}", back.center().x);
+            assert!((back.height() - BADGE).abs() < 0.5, "the same style: {back:?}");
+        }
+    }
+
+    /// The row's buttons still ask to uninstall and still leave; Back stays
+    /// available under the question.
+    #[test]
+    fn the_bottom_actions_still_ask_to_uninstall_and_go_back() {
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let (ctx, _) = drawn(&mut screen);
+        let rect = ctx.read_response(action_id(Action::Uninstall)).expect("Uninstall was drawn").rect;
+        let event = crate::ui::testing::click(&ctx, rect.center(), |ui| screen.show(ui));
+        assert_eq!(event, Some(SetupEvent::AskUninstall), "still asking first");
+        screen.handle(&fake, SetupEvent::AskUninstall);
+        assert!(screen.asking_uninstall);
+        let (ctx, _) = drawn(&mut screen);
+        let rect = ctx.read_response(action_id(Action::Back)).expect("Back stays while asking").rect;
+        // Under the question the row reaches the test window's bottom edge: click its visible part.
+        let at = egui::pos2(rect.center().x, rect.center().y.min(crate::ui::testing::SCREEN.bottom() - 8.0));
+        let event = crate::ui::testing::click(&ctx, at, |ui| screen.show(ui));
+        assert_eq!(event, Some(SetupEvent::Back));
+        assert!(fake.calls.borrow().is_empty(), "nothing was removed: {:?}", fake.calls.borrow());
+    }
+
+    /// Each bottom action's badged icon stands out from its badge, at rest and
+    /// under the pointer, and its label reads on the panel in every scheme:
+    /// red for the permanent delete, the link's blue for leaving.
+    #[test]
+    fn the_action_badges_and_their_labels_read_in_every_scheme() {
+        use crate::ui::theme::{contrast, over, Scheme, STANDS_OUT};
+        for scheme in Scheme::ALL {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let v = scheme.visuals(theme);
+                assert_eq!(Action::Uninstall.tint(&v), theme::danger(&v), "{scheme:?} {theme:?}: red to uninstall");
+                assert_eq!(Action::Back.tint(&v), v.hyperlink_color, "{scheme:?} {theme:?}: the link's blue to leave");
+                for action in [Action::Uninstall, Action::Back] {
+                    let mut shown = Vec::new();
+                    for hovered in [0.0, 1.0] {
+                        let (fill, ink) = badge(&v, action, hovered);
+                        let behind = over(fill, v.panel_fill);
+                        let stands = contrast(ink, behind);
+                        assert!(stands >= STANDS_OUT, "{scheme:?} {theme:?} {action:?} hovered {hovered}: the icon on its badge {stands:.2}");
+                        shown.push(contrast(behind, v.panel_fill));
+                    }
+                    assert!(shown[1] > shown[0], "{scheme:?} {theme:?} {action:?}: the hovered badge {:.2} stronger than at rest {:.2}", shown[1], shown[0]);
+                }
+            }
+        }
+    }
+
+    /// The note's card: its text reads at AA and its mark stands out on it,
+    /// done and failed, in every scheme.
+    #[test]
+    fn the_note_card_reads_in_every_scheme() {
+        use crate::ui::theme::{contrast, Scheme, READABLE, STANDS_OUT};
+        for scheme in Scheme::ALL {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let v = scheme.visuals(theme);
+                for failed in [false, true] {
+                    let (card, text, mark) = note_colors(&v, failed);
+                    let lift = contrast(card, v.panel_fill);
+                    assert!(lift >= 1.05, "{scheme:?} {theme:?}: the card on the panel {lift:.2}");
+                    let reads = contrast(text, card);
+                    assert!(reads >= READABLE, "{scheme:?} {theme:?} failed {failed}: the note {reads:.2}");
+                    let stands = contrast(mark, card);
+                    assert!(stands >= STANDS_OUT, "{scheme:?} {theme:?} failed {failed}: its mark {stands:.2}");
+                }
+            }
+        }
+    }
+
+    /// The note shows as a card centred under the buttons, and stays frame
+    /// after frame until the screen replaces it.
+    #[test]
+    fn the_note_is_a_card_under_the_buttons_that_stays() {
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        screen.want.default = true;
+        screen.handle(&fake, SetupEvent::Modify);
+        let note = Note::Done("Changes applied.".into());
+        assert_eq!(screen.note(), Some(&note));
+        let (ctx, shapes) = drawn(&mut screen);
+        let lumen = text_rect(&shapes, "LUMEN").center().x;
+        let back = ctx.read_response(action_id(Action::Back)).expect("Back was drawn").rect;
+        for _ in 0..3 {
+            let (_, shapes) = crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
+            let text = text_rect(&shapes, "Changes applied.");
+            assert!(text.center().y > back.bottom(), "the note sits under the buttons: {text:?} {back:?}");
+            // The card is centred; its text starts after its mark.
+            let centred = lumen + (NOTE_ICON + NOTE_GAP) / 2.0;
+            assert!((text.center().x - centred).abs() < 1.5, "the card centred on the column: the note at {:.1}, the column at {centred:.1}", text.center().x);
+            assert_eq!(screen.note(), Some(&note), "it stays until replaced");
+        }
+    }
+
+    #[test]
+    fn in_spanish_the_header_and_the_buttons_centre_on_the_switches() {
+        crate::i18n::set(crate::i18n::Lang::Es);
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let ctx = egui::Context::default();
+        crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
+        let (_, shapes) = crate::ui::testing::run(&ctx, Vec::new(), |ui| screen.show(ui));
+        let left = text_rect(&shapes, "Acceso directo en el escritorio:").left();
+        let right = ctx.read_response(toggle_id("Set as default:")).expect("drawn").rect.right();
+        let lumen = text_rect(&shapes, "LUMEN").center().x;
+        let uninstall = ctx.read_response(action_id(Action::Uninstall)).expect("Uninstall was drawn").rect;
+        let back = ctx.read_response(action_id(Action::Back)).expect("Back was drawn").rect;
+        crate::i18n::set(crate::i18n::Lang::En);
+        let switches = (left + right) / 2.0;
+        assert!((lumen - switches).abs() < 1.5, "LUMEN at {lumen}, switches at {switches}");
+        // The pair of buttons, not either label: each has its badge on its left.
+        let pair = (uninstall.left() + back.right()) / 2.0;
+        assert!((pair - switches).abs() < 1.5, "the buttons at {pair}, switches at {switches}");
     }
 }

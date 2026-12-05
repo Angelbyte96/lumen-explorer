@@ -263,6 +263,23 @@ pub fn paint_tab_new(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([g.center_top(), g.center_bottom()], stroke);
 }
 
+/// An arrow pointing left, after Lucide's `arrow-left`: a shaft with its head.
+pub fn paint_arrow_left(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    let stroke = Stroke::new((side * 0.1).max(1.0), color);
+    let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
+    painter.line_segment([p(0.85, 0.5), p(0.15, 0.5)], stroke);
+    painter.add(Shape::line(vec![p(0.45, 0.2), p(0.15, 0.5), p(0.45, 0.8)], stroke));
+}
+
+/// A check mark, after Lucide's `check`: done.
+pub fn paint_check(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    let stroke = Stroke::new((side * 0.1).max(1.0), color);
+    let p = |x: f32, y: f32| rect.min + vec2(x * side, y * side);
+    painter.add(Shape::line(vec![p(0.12, 0.55), p(0.4, 0.82), p(0.88, 0.2)], stroke));
+}
+
 /// A folder icon, for rows that are not entries (the side panel).
 pub fn folder(ui: &mut egui::Ui) -> egui::Response {
     let side = ui.text_style_height(&egui::TextStyle::Body);
@@ -610,6 +627,22 @@ mod tests {
             let bounds = output.shapes.iter().map(|s| s.shape.visual_bounding_rect()).fold(Rect::NOTHING, |a, b| a.union(b));
             assert!(!output.shapes.is_empty(), "{icon:?} draws nothing");
             assert!(rect.expand(1.5).contains_rect(bounds), "{icon:?} spills out: {bounds:?}");
+        }
+    }
+
+    #[test]
+    fn the_action_icons_draw_inside_their_box() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(40.0, 40.0), vec2(18.0, 18.0));
+        let icons: [fn(&egui::Painter, Rect, Color32); 2] = [paint_arrow_left, paint_check];
+        for draw in icons {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), rect, Color32::WHITE);
+            });
+            output.textures_delta.clear();
+            let bounds = output.shapes.iter().map(|s| s.shape.visual_bounding_rect()).fold(Rect::NOTHING, |a, b| a.union(b));
+            assert!(!output.shapes.is_empty(), "draws nothing");
+            assert!(rect.expand(1.5).contains_rect(bounds), "spills out: {bounds:?}");
         }
     }
 

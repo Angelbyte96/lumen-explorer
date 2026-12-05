@@ -11712,7 +11712,7 @@ mod tests {
         app.open_setup();
         window_frame(&ctx, &mut app, vec![]);
         let texts = window_frame(&ctx, &mut app, vec![]);
-        assert!(texts.iter().any(|t| t == "Uninstall"), "{texts:?}");
+        assert!(ui::setup_view::drawn_actions(&ctx).contains(&"Uninstall"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Copy script"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Modify"), "{texts:?}");
     }
@@ -11742,9 +11742,8 @@ mod tests {
         let (ctx, mut app, _) = app_with_setup("app-setup-window");
         window_frame(&ctx, &mut app, vec![]);
         let texts = window_frame(&ctx, &mut app, vec![]);
-        for shown in ["Modify", "Uninstall", "Back"] {
-            assert!(texts.iter().any(|t| t == shown), "{shown} is on the screen: {texts:?}");
-        }
+        assert!(texts.iter().any(|t| t == "Modify"), "Modify is on the screen: {texts:?}");
+        assert_eq!(ui::setup_view::drawn_actions(&ctx), ["Back", "Uninstall"], "the icon buttons are on the screen");
         for hidden in ["a.txt", "b.txt", "sub", "New tab", "Name"] {
             assert!(!texts.iter().any(|t| t.contains(hidden)), "{hidden} is not drawn under Setup: {texts:?}");
         }
