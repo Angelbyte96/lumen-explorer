@@ -242,14 +242,25 @@ pub fn paint_close(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([g.right_top(), g.left_bottom()], stroke);
 }
 
-/// A tab's close icon, after Lucide's `x`: two strokes across the middle
-/// half of `rect`, as thick as a twelfth of its side (never under a pixel).
-pub fn paint_tab_close(painter: &egui::Painter, rect: Rect, color: Color32) {
+/// The box and stroke of a tab icon in `rect`: the middle half of its
+/// square, and a stroke a twelfth of its side thick (never under a pixel).
+fn tab_glyph(rect: Rect, color: Color32) -> (Rect, Stroke) {
     let side = rect.width().min(rect.height());
-    let g = Rect::from_center_size(rect.center(), vec2(1.0, 1.0) * side * 0.5);
-    let stroke = Stroke::new((side / 12.0).max(1.0), color);
+    (Rect::from_center_size(rect.center(), vec2(1.0, 1.0) * side * 0.5), Stroke::new((side / 12.0).max(1.0), color))
+}
+
+/// A tab's close icon, after Lucide's `x`: two diagonal strokes.
+pub fn paint_tab_close(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let (g, stroke) = tab_glyph(rect, color);
     painter.line_segment([g.left_top(), g.right_bottom()], stroke);
     painter.line_segment([g.right_top(), g.left_bottom()], stroke);
+}
+
+/// The new tab icon, after Lucide's `plus`: a stroke across and one down.
+pub fn paint_tab_new(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let (g, stroke) = tab_glyph(rect, color);
+    painter.line_segment([g.left_center(), g.right_center()], stroke);
+    painter.line_segment([g.center_top(), g.center_bottom()], stroke);
 }
 
 /// A folder icon, for rows that are not entries (the side panel).
