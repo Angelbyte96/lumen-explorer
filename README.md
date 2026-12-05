@@ -67,6 +67,12 @@ afterwards to see the switches as the machine has them. Uninstall still works
 from Lumen itself. Windows SmartScreen may warn before the first run: More
 info ▸ Run anyway.
 
+Updating: started from a newer copy while another Lumen is installed, Setup
+offers **Install this copy (vX) over vY**. On Linux the button spins while it
+installs and turns into a check, "Installed: reopen Lumen": close Lumen and
+open it again. On Windows the same button has a copy icon, puts the install
+script on the clipboard and says "Script copied" for a moment.
+
 Lumen opens on Setup by itself only on its first start (before it has saved
 any settings) when it is not installed; any other time, open it with ☰ (F10)
 ▸ Lumen Setup or `lumen --setup`.

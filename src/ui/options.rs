@@ -516,19 +516,24 @@ fn symbol_button(ui: &mut egui::Ui, id: egui::Id, symbol: &str, hint: &str) -> e
 }
 
 /// The switch's track: a pill twice as long as it is high, nearly.
-const SWITCH: egui::Vec2 = egui::vec2(34.0, 18.0);
+pub const SWITCH: egui::Vec2 = egui::vec2(34.0, 18.0);
 /// The gap between the knob and the track's edge.
 const KNOB_GAP: f32 = 2.5;
 
 /// A switch, on or off: the knob rests at the right end when on.
 fn switch(ui: &mut egui::Ui, on: bool) {
     let (rect, _) = ui.allocate_exact_size(SWITCH, egui::Sense::hover());
-    let visuals = ui.visuals();
-    let fill = if on { visuals.selection.bg_fill } else { visuals.widgets.inactive.bg_fill };
-    let end = SWITCH.y / 2.0;
-    ui.painter().rect_filled(rect, end, fill);
-    let knob = if on { rect.right() - end } else { rect.left() + end };
-    ui.painter().circle_filled(egui::pos2(knob, rect.center().y), end - KNOB_GAP, visuals.strong_text_color());
+    paint_switch(ui.painter(), rect, if on { 1.0 } else { 0.0 }, ui.visuals());
+}
+
+/// A switch in `rect`, `t` of the way from off (0) to on (1): Lumen Setup's
+/// switches slide, these snap.
+pub fn paint_switch(painter: &egui::Painter, rect: egui::Rect, t: f32, visuals: &egui::Visuals) {
+    let fill = if t >= 0.5 { visuals.selection.bg_fill } else { visuals.widgets.inactive.bg_fill };
+    let end = rect.height() / 2.0;
+    painter.rect_filled(rect, end, fill);
+    let knob = egui::lerp((rect.left() + end)..=(rect.right() - end), t);
+    painter.circle_filled(egui::pos2(knob, rect.center().y), end - KNOB_GAP, visuals.strong_text_color());
 }
 
 /// A row of the window: the name over what it does, the control on the right
