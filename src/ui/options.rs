@@ -4,8 +4,9 @@
 //! does and holds its control, with a reset icon while it differs from the
 //! default. Up/Down pick a row, Enter uses it, Left/Right step a number row
 //! while the search box is empty (with text in it they move the caret), and
-//! Escape closes (or goes back from a list of choices). The font rows open the
-//! installed families with a search of their own, read once per session.
+//! Escape closes (or goes back from a list of choices). The font rows open a
+//! short list of the families Lumen offers, with a last line that shows every
+//! other installed family, read once per session.
 
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -263,6 +264,24 @@ impl Opt {
         matches!(self, Opt::Font | Opt::InspectorFont)
     }
 
+    /// The families added to this row's list, in the order they were added.
+    fn custom(self, prefs: &Prefs) -> &[String] {
+        match self {
+            Opt::Font => &prefs.appearance.custom_fonts,
+            Opt::InspectorFont => &prefs.appearance.custom_inspector_fonts,
+            _ => &[],
+        }
+    }
+
+    /// The same, to add one or take one off; None for a row without a list.
+    fn custom_mut(self, prefs: &mut Prefs) -> Option<&mut Vec<String>> {
+        match self {
+            Opt::Font => Some(&mut prefs.appearance.custom_fonts),
+            Opt::InspectorFont => Some(&mut prefs.appearance.custom_inspector_fonts),
+            _ => None,
+        }
+    }
+
     /// What a row that opens a list shows on its right: the choice in use.
     fn shown(self, prefs: &Prefs) -> Option<String> {
         match self {
@@ -426,6 +445,8 @@ enum Ask {
     /// A number row's new value: a step from its button, or where its slider
     /// was let go.
     Number(Opt, u8),
+    /// The "×" of an added family: takes it off the row's list.
+    RemoveFamily(String),
     /// The back button of the list.
     Back,
 }
@@ -435,6 +456,8 @@ const WIDTH: f32 = 520.0;
 const CONTROL: f32 = 170.0;
 const RESET: &str = "↺";
 const BACK: &str = "‹";
+/// The "×" of an added family in a font list.
+const REMOVE: &str = "×";
 /// The Font Size stepper's buttons, either side of the number.
 const LESS: &str = "−";
 const MORE: &str = "+";
@@ -478,6 +501,9 @@ pub struct Options {
     windows: bool,
     /// What a font list filters its families by; it starts empty each time.
     list_search: String,
+    /// Whether the font list shows every family the short list does not, to add
+    /// one, instead of the short list.
+    all_fonts: bool,
     /// The installed families, scanned once and kept for the session.
     catalogue: Catalogue,
 }
@@ -503,7 +529,7 @@ impl Options {
     fn use_row(&mut self, prefs: &mut Prefs, here: &Path, index: usize) {
         if let Some(opt) = self.list {
             if opt.is_font() {
-                self.choose_family(prefs, opt, index);
+                self.choose_font(prefs, opt, index);
             } else if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
                 opt.choose(prefs, choice);
             }
@@ -515,6 +541,7 @@ impl Options {
         } else if opt.is_font() {
             // The list shows the families as soon as the scan lands: start it.
             self.list = Some(opt);
+            self.all_fonts = false;
             self.list_search.clear();
             self.catalogue.start();
             self.picked = self.family_index(prefs, opt);
@@ -526,25 +553,51 @@ impl Options {
         }
     }
 
-    /// The installed families a font list shows, narrowed by what is typed in
-    /// its own search (a substring, in any case).
-    fn families(&self) -> Vec<String> {
-        let filter = self.list_search.to_lowercase();
-        self.catalogue.families().unwrap_or(&[]).iter().filter(|family| family.to_lowercase().contains(&filter)).cloned().collect()
+    /// The short list of a font row: "Default", the families Lumen offers for
+    /// it, the added ones, the family in use and the line that shows every
+    /// other family.
+    fn short_rows<'a>(&'a self, prefs: &'a Prefs, opt: Opt) -> Vec<FontRow<'a>> {
+        font_rows(opt, prefs, self.catalogue.families().unwrap_or(&[]), false, "")
     }
 
-    /// Where the family a font row uses sits in its list: "Default" is 0.
+    /// The lines the open font list shows, in order: the short list, or every
+    /// installed family it does not name, narrowed by the all-fonts view's own
+    /// search.
+    fn open_rows<'a>(&'a self, prefs: &'a Prefs, opt: Opt) -> Vec<FontRow<'a>> {
+        let search = if self.all_fonts { self.list_search.as_str() } else { "" };
+        font_rows(opt, prefs, self.catalogue.families().unwrap_or(&[]), self.all_fonts, search)
+    }
+
+    /// What the `index`th line of the open font list is.
+    fn font_pick(&self, prefs: &Prefs, opt: Opt, index: usize) -> Option<FontPick> {
+        self.open_rows(prefs, opt).get(index).map(|row| match row {
+            FontRow::Default => FontPick::Default,
+            FontRow::Family { name, .. } => FontPick::Family((*name).to_owned()),
+            FontRow::All => FontPick::All,
+        })
+    }
+
+    /// Where the family a font row uses sits in its short list: "Default" is 0.
     fn family_index(&self, prefs: &Prefs, opt: Opt) -> usize {
         let Some(family) = opt.family(prefs) else { return 0 };
-        self.families().iter().position(|installed| installed == family).map_or(0, |index| index + 1)
+        self.short_rows(prefs, opt).iter().position(|row| row.is_family(family)).unwrap_or(0)
     }
 
-    /// Chooses the family at `index` of a font list: 0 is egui's own font.
-    fn choose_family(&mut self, prefs: &mut Prefs, opt: Opt, index: usize) {
-        let family = match index {
-            0 => None,
-            index => self.families().get(index - 1).cloned(),
-        };
+    /// Uses the `index`th line of the open font list: sets that family, opens
+    /// the all-fonts view, or adds a family from it and applies it.
+    fn choose_font(&mut self, prefs: &mut Prefs, opt: Opt, index: usize) {
+        let adding = self.all_fonts;
+        match self.font_pick(prefs, opt, index) {
+            Some(FontPick::All) => self.show_all_fonts(),
+            Some(FontPick::Default) => self.set_family(prefs, opt, None),
+            Some(FontPick::Family(family)) if adding => self.add_family(prefs, opt, &family),
+            Some(FontPick::Family(family)) => self.set_family(prefs, opt, Some(family)),
+            None => {}
+        }
+    }
+
+    /// Sets the family of a font row (`None` is egui's own font).
+    fn set_family(&mut self, prefs: &mut Prefs, opt: Opt, family: Option<String>) {
         match opt {
             Opt::Font => prefs.appearance.fonts.ui = family,
             Opt::InspectorFont => prefs.appearance.fonts.inspector = family,
@@ -552,11 +605,54 @@ impl Options {
         }
     }
 
+    /// Shows every installed family the short list does not, to add one.
+    fn show_all_fonts(&mut self) {
+        self.all_fonts = true;
+        self.list_search.clear();
+        self.picked = 0;
+    }
+
+    /// Leaves the all-fonts view for the short list, picked on the family in
+    /// use.
+    fn short_list(&mut self, prefs: &Prefs) {
+        self.all_fonts = false;
+        self.list_search.clear();
+        if let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+            self.picked = self.family_index(prefs, opt);
+        }
+    }
+
+    /// Adds `family` to the row's own list, applies it at once and goes back
+    /// to the short list picked on it.
+    fn add_family(&mut self, prefs: &mut Prefs, opt: Opt, family: &str) {
+        if let Some(added) = opt.custom_mut(prefs)
+            && !added.iter().any(|name| name.eq_ignore_ascii_case(family))
+        {
+            added.push(family.to_owned());
+        }
+        self.set_family(prefs, opt, Some(family.to_owned()));
+        self.all_fonts = false;
+        self.list_search.clear();
+        self.picked = self.family_index(prefs, opt);
+    }
+
+    /// Takes `family` off the row's own list; the row goes back to Default when
+    /// that was the family in use.
+    fn remove_family(&mut self, prefs: &mut Prefs, opt: Opt, family: &str) {
+        let in_use = opt.family(prefs).is_some_and(|current| current.eq_ignore_ascii_case(family));
+        if let Some(added) = opt.custom_mut(prefs) {
+            added.retain(|name| !name.eq_ignore_ascii_case(family));
+        }
+        if in_use {
+            self.set_family(prefs, opt, None);
+        }
+    }
+
     /// How many rows (or choices of the list) Up/Down go through.
     fn count(&self, prefs: &Prefs, here: &Path) -> usize {
         match self.list {
-            // The installed families, with "Default" first.
-            Some(opt) if opt.is_font() => 1 + self.families().len(),
+            // The lines of the font list, the short one or every other family.
+            Some(opt) if opt.is_font() => self.open_rows(prefs, opt).len(),
             Some(opt) => opt.choices(prefs, here).len(),
             None => listed(prefs, &self.search, self.windows).len(),
         }
@@ -569,8 +665,9 @@ impl Options {
 
     /// Leaves the list for the rows, with the row it came from picked.
     fn back(&mut self, prefs: &Prefs) {
+        self.all_fonts = false;
+        self.list_search.clear();
         if let Some(opt) = self.list.take() {
-            self.list_search.clear();
             self.picked = listed(prefs, &self.search, self.windows).iter().position(|&o| o == opt).unwrap_or(0);
         }
     }
@@ -609,10 +706,13 @@ impl Options {
         }
         if landed && let Some(opt) = self.list.filter(|opt| opt.is_font()) {
             // The list opened before the scan did: pick the family in use.
-            self.picked = self.family_index(prefs, opt);
+            self.picked = if self.all_fonts { 0 } else { self.family_index(prefs, opt) };
         }
         if keys.escape {
-            if self.list.is_some() {
+            if self.all_fonts {
+                // The all-fonts view goes back to the short list, not to the rows.
+                self.short_list(prefs);
+            } else if self.list.is_some() {
                 self.back(prefs);
             } else {
                 self.close();
@@ -664,10 +764,11 @@ impl Options {
         let frame = egui::Frame::popup(&ctx.global_style());
         let width = WIDTH.min(ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0);
         let (picked, list) = (self.picked, self.list);
-        // The list of families, all of them: it filters in the same frame as
-        // its own search changes.
-        let families = self.catalogue.families().unwrap_or(&[]).to_vec();
+        // The families the scan found and whether it still runs: the font list
+        // builds its lines from them, borrowed, both to draw and to choose.
+        let families = self.catalogue.families().unwrap_or(&[]);
         let loading = self.catalogue.loading();
+        let all = self.all_fonts;
         // The arrows bring the row they pick into view; the wheel is left alone.
         let follow = keys.up || keys.down;
         let search = &mut self.search;
@@ -682,7 +783,7 @@ impl Options {
                 Some(opt) if opt.is_font() => {
                     // The search of the rows gives way to the list's own.
                     ctx.memory_mut(|m| m.surrender_focus(field_id()));
-                    let (asked, filter_typed) = font_list(ui, opt, shown, FontList { families: &families, loading, search: list_search, picked, follow });
+                    let (asked, filter_typed) = font_list(ui, opt, shown, FontList { families, loading, search: list_search, picked, follow, all });
                     ask = asked;
                     typed |= filter_typed;
                 }
@@ -734,7 +835,19 @@ impl Options {
             }
             Some(Ask::Reset(opt)) => opt.restore(prefs),
             Some(Ask::Number(opt, value)) => opt.set_number(prefs, value),
-            Some(Ask::Back) => self.back(prefs),
+            Some(Ask::RemoveFamily(family)) => {
+                if let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+                    self.remove_family(prefs, opt, &family);
+                }
+            }
+            Some(Ask::Back) => {
+                // The back button of the all-fonts view leaves that view only.
+                if self.all_fonts {
+                    self.short_list(prefs);
+                } else {
+                    self.back(prefs);
+                }
+            }
             None => {}
         }
         if modal.should_close() {
@@ -905,60 +1018,181 @@ fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usiz
     ask
 }
 
-/// What a font list draws: the families the scan found (all of them), whether
-/// the scan is still running, the filter typed in the list, the row picked,
-/// and whether the arrows picked it (to bring it into view).
+/// One line of a font list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FontRow<'a> {
+    /// egui's own font: the line that puts the row back to Default.
+    Default,
+    /// A family, `custom` when the user added it (it can be taken off the
+    /// list).
+    Family { name: &'a str, custom: bool },
+    /// The last line of the short list: shows every other installed family.
+    All,
+}
+
+impl FontRow<'_> {
+    /// Whether this line is `family`'s, in any case.
+    fn is_family(&self, family: &str) -> bool {
+        matches!(self, Self::Family { name, .. } if name.eq_ignore_ascii_case(family))
+    }
+}
+
+/// What using a line of a font list does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FontPick {
+    /// egui's own font.
+    Default,
+    /// A family: set in the short list, added to it from the all-fonts view.
+    Family(String),
+    /// The line that shows every other installed family.
+    All,
+}
+
+/// The installed family named `wanted`, matched in any case: the name that is
+/// kept is the installed one.
+fn installed_named<'a>(families: &'a [String], wanted: &str) -> Option<&'a str> {
+    families.iter().find(|name| name.eq_ignore_ascii_case(wanted)).map(String::as_str)
+}
+
+/// Adds `name` after the ones there unless it already is, in any case.
+fn push_unique<'a>(names: &mut Vec<&'a str>, name: &'a str) -> bool {
+    if names.iter().any(|kept| kept.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    names.push(name);
+    true
+}
+
+/// The lines a font list shows, in order. The short list is "Default", then
+/// the curated families of `opt` that are installed (in their priority order,
+/// at most [`crate::fonts::CURATED_LIMIT`]), then the families the user added,
+/// then the family in use, whatever it is, and last the line that shows all the
+/// others. The all-fonts view is every installed family the short list does not
+/// name, narrowed by `search` (a substring, in any case). Drawing and choosing
+/// both read the lines from here, so an index means the same line in both.
+fn font_rows<'a>(opt: Opt, prefs: &'a Prefs, families: &'a [String], all: bool, search: &str) -> Vec<FontRow<'a>> {
+    let custom = opt.custom(prefs);
+    let mut short: Vec<&'a str> = Vec::new();
+    let mut curated = 0;
+    for wanted in crate::fonts::curated(opt == Opt::Font) {
+        if curated == crate::fonts::CURATED_LIMIT {
+            break;
+        }
+        if let Some(name) = installed_named(families, wanted)
+            && push_unique(&mut short, name)
+        {
+            curated += 1;
+        }
+    }
+    for added in custom {
+        // As installed when it is; the added name otherwise, so a family taken
+        // off the system keeps its line while it is on the list.
+        let name = installed_named(families, added).unwrap_or(added.as_str());
+        push_unique(&mut short, name);
+    }
+    if let Some(in_use) = opt.family(prefs) {
+        push_unique(&mut short, in_use);
+    }
+    if !all {
+        let mut rows: Vec<FontRow<'a>> = Vec::with_capacity(short.len() + 2);
+        rows.push(FontRow::Default);
+        rows.extend(short.into_iter().map(|name| FontRow::Family { name, custom: custom.iter().any(|added| added.eq_ignore_ascii_case(name)) }));
+        rows.push(FontRow::All);
+        return rows;
+    }
+    let filter = search.to_lowercase();
+    families
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&filter))
+        .filter(|name| !short.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+        .map(|name| FontRow::Family { name, custom: false })
+        .collect()
+}
+
+/// One line of a font list: its name, lit while picked, marked (•) while it is
+/// the family in use and, for an added family, ended by the "×" that takes it
+/// off the list. Returns what a click asked for and the line itself.
+fn family_row(ui: &mut egui::Ui, name: &str, marked: bool, removable: bool, picked: bool, index: usize) -> (Option<Ask>, egui::Response) {
+    let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_family", index))).sense(egui::Sense::click());
+    let mut removed = None;
+    let row = ui.scope_builder(line, |ui| {
+        ui.set_min_width(ui.available_width());
+        let fill = light_if_picked(ui, picked);
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if removable && symbol_button(ui, egui::Id::new(("lumen_options_remove", name)), REMOVE, tr!("Remove from the list")).clicked() {
+                        removed = Some(Ask::RemoveFamily(name.to_owned()));
+                    }
+                    if marked {
+                        ui.label(CURRENT);
+                    }
+                });
+            });
+        });
+    });
+    let ask = removed.or_else(|| row.response.clicked().then_some(Ask::Use(index)));
+    (ask, row.response)
+}
+
+/// What a font list draws: the families the scan found, whether the scan is
+/// still running, the filter of the all-fonts view, the row picked, whether the
+/// arrows picked it (to bring it into view), and whether it shows the short
+/// list or every other family.
 struct FontList<'a> {
     families: &'a [String],
     loading: bool,
     search: &'a mut String,
     picked: usize,
     follow: bool,
+    all: bool,
 }
 
 fn font_field_id() -> egui::Id {
     egui::Id::new("lumen_options_font_field")
 }
 
-/// The font list: its own search box, "Default" (egui's own font, always
-/// first) and the installed families, narrowed by that search as it is typed.
-/// Returns what a click asked for and whether the search changed.
+/// The font list: its name under a back button, the search of the all-fonts
+/// view (the short list has none) and its lines, from [`font_rows`]. Returns
+/// what a click asked for and whether the search changed.
 fn font_list(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, list: FontList<'_>) -> (Option<Ask>, bool) {
     let mut ask = list_header(ui, opt);
     let mut typed = false;
-    ui.horizontal(|ui| {
-        crate::ui::icons::magnifier(ui);
-        let field = egui::TextEdit::singleline(&mut *list.search)
-            .id(font_field_id())
-            .hint_text(tr!("Search fonts…"))
-            .desired_width(f32::INFINITY)
-            .frame(egui::Frame::NONE)
-            .show(ui);
-        // The list's search keeps the keyboard while the list shows.
-        if !field.response.has_focus() {
-            field.response.request_focus();
-        }
-        typed = field.response.changed();
-    });
-    ui.separator();
+    if list.all {
+        ui.horizontal(|ui| {
+            crate::ui::icons::magnifier(ui);
+            let field = egui::TextEdit::singleline(&mut *list.search)
+                .id(font_field_id())
+                .hint_text(tr!("Search fonts…"))
+                .desired_width(f32::INFINITY)
+                .frame(egui::Frame::NONE)
+                .show(ui);
+            // The list's search keeps the keyboard while the list shows.
+            if !field.response.has_focus() {
+                field.response.request_focus();
+            }
+            typed = field.response.changed();
+        });
+        ui.separator();
+    }
     let current = opt.family(prefs);
+    let filter = if list.all { list.search.as_str() } else { "" };
+    let rows = font_rows(opt, prefs, list.families, list.all, filter);
     // Hundreds of families: the list scrolls like the rows, and the arrows
     // bring the one they pick into view.
     let room = (ui.ctx().content_rect().height() - CHROME).max(0.0);
     egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
-        let (clicked, row) = choice_row(ui, tr!("Default"), current.is_none(), list.picked == 0, 0);
-        if list.follow && list.picked == 0 {
-            row.scroll_to_me(None);
-        }
-        if clicked.is_some() {
-            ask = clicked;
-        }
-        let filter = list.search.to_lowercase();
-        for (index, family) in list.families.iter().filter(|family| family.to_lowercase().contains(&filter)).enumerate() {
-            // "Default" is the first line: the families come after it.
-            let (clicked, row) = choice_row(ui, family, current == Some(family.as_str()), list.picked == index + 1, index + 1);
-            if list.follow && list.picked == index + 1 {
-                row.scroll_to_me(None);
+        for (index, row) in rows.iter().enumerate() {
+            let (name, marked, removable) = match row {
+                FontRow::Default => (tr!("Default"), current.is_none(), false),
+                FontRow::Family { name, custom } => (*name, current.is_some_and(|chosen| chosen.eq_ignore_ascii_case(name)), *custom),
+                FontRow::All => (tr!("Add custom font…"), false, false),
+            };
+            let (clicked, line) = family_row(ui, name, marked, removable, list.picked == index, index);
+            if list.follow && list.picked == index {
+                line.scroll_to_me(None);
             }
             if clicked.is_some() {
                 ask = clicked;
@@ -975,7 +1209,7 @@ fn font_list(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, list: FontList<'_>) -> 
 mod tests {
     use super::*;
     use crate::appearance::{DEFAULT_FONT_SIZE, DEFAULT_INSPECTOR_FONT_SIZE, DEFAULT_SPACING, INSPECTOR_FONT_SIZES, InspectorLayout};
-    use crate::fonts::Catalogue;
+    use crate::fonts::{CURATED_LIMIT, Catalogue, Fonts, curated};
     use crate::ui::testing::run_on;
     use crate::ui::theme::Scheme;
     use eframe::egui::{Event, Key, Modifiers};
@@ -1457,24 +1691,74 @@ mod tests {
     }
 
     #[test]
-    fn the_font_row_opens_a_searchable_list_with_the_families_and_applies_the_chosen_one() {
-        let mut window = Window::appearing(Appearance::default()).fonts(&["Cantarell", "DejaVu Sans", "Hack"]);
+    fn the_font_list_shows_default_the_curated_installed_families_up_to_ten_and_add_custom() {
+        let curated = curated(true);
+        let installed: Vec<&str> = curated.iter().copied().chain(["Zeta Sans"]).collect();
+        let mut window = Window::appearing(Appearance::default()).fonts(&installed);
         let list = window.click_on(FONT);
-        let tops: Vec<f32> = ["Default", "Cantarell", "DejaVu Sans", "Hack"].iter().map(|name| at(&list, name).top()).collect();
-        assert!(tops.windows(2).all(|w| w[0] < w[1]), "Default first, then the families: {tops:?}");
+        let shown = &curated[..CURATED_LIMIT];
+        let tops: Vec<f32> = shown.iter().map(|name| at(&list, name).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "the curated families in their order: {tops:?}");
+        assert!(at(&list, "Default").top() < tops[0], "Default first");
+        assert!(at(&list, shown[CURATED_LIMIT - 1]).bottom() < at(&list, "Add custom font…").top(), "Add custom font… last");
+        assert!(!painted(&list, curated[CURATED_LIMIT]), "past the tenth curated family, nothing shows");
+        assert!(!painted(&list, "Zeta Sans"), "nor a family that is neither curated, added nor in use");
+        assert!(!painted(&list, "Search fonts…"), "the short list has no search of its own");
+    }
+
+    #[test]
+    fn the_curated_families_that_are_not_installed_are_left_out() {
+        let curated = curated(true);
+        let (first, missing, third) = (curated[0], curated[1], curated[2]);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[first, third]);
+        let list = window.click_on(FONT);
+        at(&list, first);
+        at(&list, third);
+        assert!(!painted(&list, missing), "{missing:?} is not installed");
+        assert!(at(&list, first).top() < at(&list, third).top(), "in the curated order");
+    }
+
+    #[test]
+    fn a_curated_family_is_matched_and_named_as_it_is_installed() {
+        let curated = curated(true);
+        let installed = curated[0].to_lowercase();
+        let mut window = Window::appearing(Appearance::default()).fonts(&[installed.as_str()]);
+        let list = window.click_on(FONT);
+        at(&list, &installed);
+        assert!(!painted(&list, curated[0]), "the installed name is the one listed");
+        window.click_on(&installed);
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(installed.as_str()), "and the one kept");
+    }
+
+    #[test]
+    fn the_family_in_use_is_listed_even_when_it_is_neither_curated_nor_added() {
+        let curated = curated(true);
+        let in_use = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(in_use).fonts(&[curated[0], "Zeta Sans"]);
+        let list = window.click_on(FONT);
+        at(&list, "Zeta Sans");
+        let (after, before_add) = (at(&list, curated[0]).top(), at(&list, "Add custom font…").top());
+        assert!(after < at(&list, "Zeta Sans").top() && at(&list, "Zeta Sans").top() < before_add, "after the curated ones, before the last line");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Zeta Sans").center().y).abs() < 1.0, "marked as the one in use");
+        // A hand-edited settings file: not installed either, and it still shows.
+        let hand_edited = Appearance { fonts: Fonts { ui: Some("Unheard Of".to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(hand_edited).fonts(&[]);
+        at(&window.click_on(FONT), "Unheard Of");
+    }
+
+    #[test]
+    fn choosing_a_family_of_the_short_list_applies_it_at_once_and_the_reset_puts_default_back() {
+        let curated = curated(true);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[curated[0], curated[1]]);
+        let list = window.click_on(FONT);
         assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "egui's own font is marked");
-        assert!(!painted(&list, "Inspector Font"), "the rows give way to the list");
-        // Typing narrows the families, in any case.
-        window.step(vec![Event::Text("SAN".into())]);
-        let filtered = window.step(vec![]);
-        assert!(painted(&filtered, "DejaVu Sans") && !painted(&filtered, "Hack") && !painted(&filtered, "Cantarell"), "{filtered:?}");
-        at(&filtered, "Default");
-        // Choosing it applies the family at once and marks it.
-        let list = window.click_on("DejaVu Sans");
-        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("DejaVu Sans"));
-        assert!((at(&list, CURRENT).center().y - at(&list, "DejaVu Sans").center().y).abs() < 1.0, "the mark follows the choice");
+        assert!(!painted(&list, INSPECTOR_FONT), "the rows give way to the list");
+        let list = window.click_on(curated[1]);
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(curated[1]));
+        assert!((at(&list, CURRENT).center().y - at(&list, curated[1]).center().y).abs() < 1.0, "the mark follows the choice");
+        assert!(window.appearance.custom_fonts.is_empty(), "choosing a curated family does not add it");
         let rows = window.back();
-        at(&rows, "DejaVu Sans ›");
+        at(&rows, &format!("{} ›", curated[1]));
         window.click_on(RESET);
         assert_eq!(window.appearance.fonts.ui, None, "the reset icon puts egui's own font back");
         at(&window.step(vec![]), "Default ›");
@@ -1482,22 +1766,24 @@ mod tests {
 
     #[test]
     fn down_and_enter_pick_a_family_and_the_pick_starts_on_the_one_in_use() {
-        let mut window = Window::appearing(Appearance { fonts: crate::fonts::Fonts { ui: Some("Hack".to_owned()), inspector: None }, ..Appearance::default() }).fonts(&["Cantarell", "Hack"]);
+        let curated = curated(true);
+        let chosen = Appearance { fonts: Fonts { ui: Some(curated[1].to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(chosen).fonts(&[curated[0], curated[1]]);
         let list = window.click_on(FONT);
-        assert!((at(&list, CURRENT).center().y - at(&list, "Hack").center().y).abs() < 1.0, "the family in use is marked");
-        // The list opens on the family in use (Default, Cantarell, Hack): Up
-        // goes to Cantarell, Enter chooses it.
+        assert!((at(&list, CURRENT).center().y - at(&list, curated[1]).center().y).abs() < 1.0, "the family in use is marked");
+        // The list opens on the family in use (Default, curated[0], curated[1]): Up goes to curated[0].
         window.step(key(Key::ArrowUp));
         window.step(key(Key::Enter));
-        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Cantarell"));
-        at(&window.back(), "Cantarell ›");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(curated[0]));
+        at(&window.back(), &format!("{} ›", curated[0]));
     }
 
     #[test]
     fn the_arrows_bring_a_family_past_the_fold_into_view() {
         let names: Vec<String> = (0..80).map(|index| format!("Family {index:02}")).collect();
         let list: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut window = Window::appearing(Appearance::default()).fonts(&list);
+        let added = Appearance { custom_fonts: names.clone(), ..Appearance::default() };
+        let mut window = Window::appearing(added).fonts(&list);
         let painted_list = window.click_on(FONT);
         assert!(!painted(&painted_list, "Family 79"), "past the fold: the list scrolls");
         for _ in 0..80 {
@@ -1511,28 +1797,139 @@ mod tests {
     }
 
     #[test]
-    fn the_inspector_font_row_chooses_the_family_of_the_preview_alone() {
-        let mut window = Window::appearing(Appearance::default()).fonts(&["Cantarell", "Hack"]);
+    fn the_inspector_font_list_offers_the_monospace_families_first() {
+        let mono = curated(false);
+        let ui_family = curated(true).iter().copied().find(|name| !mono.iter().copied().any(|mono| mono.eq_ignore_ascii_case(name))).expect("a UI family that is not monospace");
+        let mut window = Window::appearing(Appearance::default()).fonts(&[mono[0], mono[1], ui_family]);
         let list = window.click_on(INSPECTOR_FONT);
         at(&list, "Default");
-        window.click_on("Hack");
-        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some("Hack"));
+        assert!(at(&list, mono[0]).top() < at(&list, mono[1]).top(), "in the monospace order");
+        assert!(!painted(&list, ui_family), "the interface's families are not offered here");
+        window.click_on(mono[1]);
+        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some(mono[1]));
         assert_eq!(window.appearance.fonts.ui, None, "the UI's own family is left alone");
-        at(&window.back(), "Hack ›");
+        assert!(window.appearance.custom_inspector_fonts.is_empty(), "choosing a curated family does not add it");
+        at(&window.back(), &format!("{} ›", mono[1]));
+    }
+
+    #[test]
+    fn adding_a_family_from_the_all_fonts_view_lists_applies_and_marks_it() {
+        let curated = curated(true);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[curated[0], "Zeta Sans", "Omega Sans"]);
+        window.click_on(FONT);
+        let all = window.click_on("Add custom font…");
+        at(&all, "Search fonts…");
+        at(&all, "Zeta Sans");
+        at(&all, "Omega Sans");
+        assert!(!painted(&all, curated[0]), "only the families the short list does not name");
+        assert!(!painted(&all, "Default"), "nothing to set here but the other families");
+        assert!(!painted(&all, "Add custom font…"), "nor the short list's own last line");
+        // Its own search narrows them, in any case.
+        window.step(vec![Event::Text("OMEGA".into())]);
+        let filtered = window.step(vec![]);
+        assert!(painted(&filtered, "Omega Sans") && !painted(&filtered, "Zeta Sans"), "{filtered:?}");
+        let list = window.click_on("Omega Sans");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Omega Sans"), "applied at once");
+        assert_eq!(window.appearance.custom_fonts, ["Omega Sans"], "kept in the row's own list");
+        assert!(painted(&list, "Add custom font…"), "back on the short list");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Omega Sans").center().y).abs() < 1.0, "marked as the one in use");
+    }
+
+    #[test]
+    fn adding_an_inspector_family_keeps_its_own_list() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Zeta Mono"]);
+        window.click_on(INSPECTOR_FONT);
+        window.click_on("Add custom font…");
+        window.click_on("Zeta Mono");
+        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some("Zeta Mono"));
+        assert_eq!(window.appearance.custom_inspector_fonts, ["Zeta Mono"]);
+        assert!(window.appearance.custom_fonts.is_empty(), "the Font row's list is left alone");
+    }
+
+    #[test]
+    fn escape_and_the_back_button_leave_the_all_fonts_view_for_the_short_list() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Zeta Sans"]);
+        window.click_on(FONT);
+        window.click_on("Add custom font…");
+        let short = window.back();
+        at(&short, "Default");
+        at(&short, "Add custom font…");
+        at(&short, FONT);
+        assert!(!painted(&short, "Search fonts…"), "the search belongs to the all-fonts view");
+        assert!(window.options.is_open(), "the list stays open");
+        // The back button does the same, and the list then leaves for the rows.
+        window.click_on("Add custom font…");
+        let short = window.click_on("‹");
+        at(&short, "Default");
+        let rows = window.back();
+        at(&rows, SYSTEM);
+        assert!(window.options.is_open(), "only the list closed");
+    }
+
+    #[test]
+    fn the_removal_button_takes_an_added_family_off_the_list_and_back_to_default() {
+        // The added family is stored in another case: the installed one is shown
+        // and both the mark and the "×" match it in any case.
+        let spin = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, custom_fonts: vec!["ZETA SANS".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans"]);
+        let list = window.click_on(FONT);
+        at(&list, "×");
+        window.click_on("×");
+        assert!(window.appearance.custom_fonts.is_empty(), "off the row's list");
+        assert_eq!(window.appearance.fonts.ui, None, "it was the family in use: the row goes back to Default");
+        let list = window.step(vec![]);
+        assert!(!painted(&list, "Zeta Sans"), "{list:?}");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "Default is the one in use");
+        // Still installed and no longer listed: offered again by Add custom font…
+        at(&window.click_on("Add custom font…"), "Zeta Sans");
+    }
+
+    #[test]
+    fn the_removal_button_keeps_the_other_families_and_the_one_in_use() {
+        let spin = Appearance { fonts: Fonts { ui: Some("Omega Sans".to_owned()), inspector: None }, custom_fonts: vec!["Zeta Sans".to_owned(), "Omega Sans".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans", "Omega Sans"]);
+        let list = window.click_on(FONT);
+        let (zeta, omega) = (at(&list, "Zeta Sans").center().y, at(&list, "×").center().y);
+        assert!((zeta - omega).abs() < 20.0, "the first × belongs to Zeta Sans: {list:?}");
+        window.click_on("×");
+        assert_eq!(window.appearance.custom_fonts, ["Omega Sans"], "only Zeta Sans went");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Omega Sans"), "the family in use stays");
+    }
+
+    #[test]
+    fn the_reset_of_a_font_row_keeps_the_added_families() {
+        let spin = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, custom_fonts: vec!["Zeta Sans".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans"]);
+        window.click_on(FONT);
+        let list = window.step(ctrl(Key::R));
+        assert_eq!(window.appearance.fonts.ui, None, "the row is back to Default");
+        assert_eq!(window.appearance.custom_fonts, ["Zeta Sans"], "the added families stay");
+        let list = if painted(&list, CURRENT) { list } else { window.step(vec![]) };
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "the mark moved to Default");
+        at(&list, "Zeta Sans");
+        // The row's reset icon keeps them too.
+        window.click_on("Zeta Sans");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Zeta Sans"));
+        window.back();
+        window.click_on(RESET);
+        assert_eq!(window.appearance.fonts.ui, None, "the reset icon puts Default back");
+        assert_eq!(window.appearance.custom_fonts, ["Zeta Sans"], "and keeps the added families");
     }
 
     #[test]
     fn a_font_list_says_so_while_the_scan_runs_and_keeps_the_families_for_the_session() {
+        let curated = curated(true);
         let mut window = Window::appearing(Appearance::default());
         let (sender, receiver) = std::sync::mpsc::channel();
         window.options.catalogue = Catalogue::Loading(receiver);
         let list = window.click_on(FONT);
         at(&list, "Loading fonts…");
-        assert!(!painted(&list, "Hack"), "nothing is listed yet");
+        assert!(!painted(&list, curated[0]), "nothing is listed yet");
         assert!(painted(&list, "Default"), "egui's own font is always there");
-        sender.send(vec!["Hack".to_owned()]).unwrap();
+        at(&list, "Add custom font…");
+        sender.send(vec![curated[0].to_owned()]).unwrap();
         let list = window.step(vec![]);
-        at(&list, "Hack");
+        at(&list, curated[0]);
         assert!(!painted(&list, "Loading fonts…"), "the scan landed");
         // Closing the window keeps the families: no second scan.
         window.back();
@@ -1542,7 +1939,7 @@ mod tests {
         window.step(vec![]);
         window.step(vec![]);
         let list = window.click_on(FONT);
-        at(&list, "Hack");
+        at(&list, curated[0]);
         assert!(!painted(&list, "Loading fonts…"), "the families were cached for the session");
     }
 

@@ -125,6 +125,8 @@ impl Config {
                 "show_tooltips" => config.appearance.tooltips = parse_bool(value).unwrap_or(config.appearance.tooltips),
                 "font" => config.appearance.fonts.ui = parse_family(value),
                 "inspector_font" => config.appearance.fonts.inspector = parse_family(value),
+                "custom_font" if !value.is_empty() => push_family(&mut config.appearance.custom_fonts, value),
+                "custom_inspector_font" if !value.is_empty() => push_family(&mut config.appearance.custom_inspector_fonts, value),
                 "inspector_font_size" => config.appearance.inspector_font_size = parse_range(value, INSPECTOR_FONT_SIZES).unwrap_or(config.appearance.inspector_font_size),
                 "inspector_layout" => config.appearance.inspector_layout = InspectorLayout::from_key(value).unwrap_or(config.appearance.inspector_layout),
                 _ => {}
@@ -223,6 +225,16 @@ impl Config {
         }
         if let Some(family) = one_line_name(&appearance.fonts.inspector) {
             text += &format!("inspector_font = {family}\n");
+        }
+        for family in &appearance.custom_fonts {
+            if let Some(family) = one_line_value(family) {
+                text += &format!("custom_font = {family}\n");
+            }
+        }
+        for family in &appearance.custom_inspector_fonts {
+            if let Some(family) = one_line_value(family) {
+                text += &format!("custom_inspector_font = {family}\n");
+            }
         }
         if appearance.inspector_font_size != default.inspector_font_size {
             text += &format!("inspector_font_size = {}\n", appearance.inspector_font_size);
@@ -369,6 +381,8 @@ impl Config {
         if was.inspector_layout != now.inspector_layout {
             kept.inspector_layout = now.inspector_layout;
         }
+        merge_list(&mut merged.appearance.custom_fonts, &before.appearance.custom_fonts, &after.appearance.custom_fonts);
+        merge_list(&mut merged.appearance.custom_inspector_fonts, &before.appearance.custom_inspector_fonts, &after.appearance.custom_inspector_fonts);
         if (&before.tabs, before.active_tab) != (&after.tabs, after.active_tab) {
             (merged.tabs, merged.active_tab) = (after.tabs.clone(), after.active_tab);
         }
@@ -396,6 +410,18 @@ impl Config {
         let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
         std::fs::write(&tmp, self.to_text())?;
         std::fs::rename(&tmp, path)
+    }
+}
+
+/// `kept` with the edits from `before` to `after`: what this window added
+/// stays, what it took off goes, and what another window added meanwhile is
+/// kept (as the bookmarks do).
+fn merge_list(kept: &mut Vec<String>, before: &[String], after: &[String]) {
+    kept.retain(|name| !before.contains(name) || after.contains(name));
+    for name in after {
+        if !before.contains(name) && !kept.contains(name) {
+            kept.push(name.clone());
+        }
     }
 }
 
@@ -461,10 +487,25 @@ fn parse_family(value: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// A family added to a font list, from its own line: trimmed, kept once (in any
+/// case) and skipped when empty.
+fn push_family(list: &mut Vec<String>, value: &str) {
+    let name = value.trim();
+    if !name.is_empty() && !list.iter().any(|kept| kept.eq_ignore_ascii_case(name)) {
+        list.push(name.to_owned());
+    }
+}
+
 /// A chosen family as a value on one line; `None` when there is none or it
 /// holds a line break or the spaces a value would lose.
 fn one_line_name(family: &Option<String>) -> Option<&str> {
-    family.as_deref().filter(|name| !name.contains(['\n', '\r']) && name.trim() == *name)
+    family.as_deref().and_then(one_line_value)
+}
+
+/// A family's name as a value on one line: a name with a line break in it, or
+/// spaces a value would lose, cannot be read back.
+fn one_line_value(name: &str) -> Option<&str> {
+    (!name.is_empty() && !name.contains(['\n', '\r']) && name.trim() == name).then_some(name)
 }
 
 /// The settings to start with and where to save them.
@@ -664,6 +705,8 @@ mod tests {
                 animations: false,
                 tooltips: false,
                 fonts: Fonts { ui: Some("DejaVu Sans".to_owned()), inspector: Some("Hack".to_owned()) },
+                custom_fonts: vec!["Zeta Sans".to_owned()],
+                custom_inspector_fonts: vec!["Zeta Mono".to_owned()],
                 inspector_font_size: 15,
                 inspector_layout: InspectorLayout::Vertical,
             },
@@ -790,7 +833,7 @@ mod tests {
         assert!(text.contains("bookmark = /srv/my files\n"), "{text}");
         assert!(text.contains("tab = /home/u\ntab = /srv/my files\nactive_tab = 1\n"), "{text}");
         assert!(text.contains("visited = 2.5 1760000000 /home/u/Descargas\nvisited = 0.1 1 /srv/my files\n"), "{text}");
-        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\nfont = DejaVu Sans\ninspector_font = Hack\ninspector_font_size = 15\ninspector_layout = vertical\n"), "{text}");
+        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\nfont = DejaVu Sans\ninspector_font = Hack\ncustom_font = Zeta Sans\ncustom_inspector_font = Zeta Mono\ninspector_font_size = 15\ninspector_layout = vertical\n"), "{text}");
         assert_eq!(Config::parse(&text), sample());
         assert_eq!(Config::parse(&Config::default().to_text()), Config::default());
     }
@@ -1182,6 +1225,51 @@ bookmark =
         assert_eq!(Config::parse("inspector_font_size = 99\n").appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.end());
         assert_eq!(Config::parse("inspector_font_size = huge\n").appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
         assert_eq!(Config::parse("inspector_layout = below\n").appearance.inspector_layout, InspectorLayout::Auto);
+    }
+
+    #[test]
+    fn the_added_fonts_are_kept_a_line_each() {
+        let appearance = Appearance {
+            custom_fonts: vec!["Zeta Sans".to_owned(), "Omega Sans".to_owned()],
+            custom_inspector_fonts: vec!["Zeta Mono".to_owned()],
+            ..Appearance::default()
+        };
+        let lines = "custom_font = Zeta Sans\ncustom_font = Omega Sans\ncustom_inspector_font = Zeta Mono\n";
+        assert_eq!(Config::parse(lines).appearance, appearance, "one line per family, in the order they were added");
+        let written = Config { appearance: appearance.clone(), ..Config::default() }.to_text();
+        assert!(written.contains(lines), "{written}");
+        assert_eq!(Config::parse(&written).appearance, appearance);
+        let defaults = Config::default().to_text();
+        for key in ["custom_font", "custom_inspector_font"] {
+            assert!(!defaults.contains(key), "nothing added: no {key} line");
+        }
+        // Empty lines add nothing, and a family is listed once.
+        assert!(Config::parse("custom_font =\ncustom_font =  \ncustom_inspector_font =\n").appearance.custom_fonts.is_empty());
+        assert_eq!(Config::parse("custom_font = Zeta\ncustom_font = zeta\n").appearance.custom_fonts, ["Zeta"], "one line per family");
+        // A name that cannot be written on one line is left out.
+        let broken = Appearance { custom_fonts: vec!["Two\nLines".to_owned(), "Fine".to_owned()], ..Appearance::default() };
+        let written = Config { appearance: broken, ..Config::default() }.to_text();
+        assert!(written.contains("custom_font = Fine\n") && !written.contains("custom_font = Two"), "{written}");
+    }
+
+    #[test]
+    fn the_added_fonts_are_merged_like_bookmarks() {
+        let added = |fonts: &[&str], inspector: &[&str]| Appearance {
+            custom_fonts: fonts.iter().map(|name| (*name).to_owned()).collect(),
+            custom_inspector_fonts: inspector.iter().map(|name| (*name).to_owned()).collect(),
+            ..Appearance::default()
+        };
+        let disk = Config { appearance: added(&["A", "B"], &["X"]), ..Config::default() };
+        let before = Config { appearance: added(&["A", "B"], &["X"]), ..Config::default() };
+        let here = Config { appearance: added(&["A", "C"], &["Y"]), ..Config::default() };
+        let merged = Config::merge(&disk, &before, &here).appearance;
+        assert_eq!(merged.custom_fonts, ["A", "C"], "B removed here goes, C added here comes, A stays");
+        assert_eq!(merged.custom_inspector_fonts, ["Y"]);
+        // Another window's addition is kept when this one changed nothing.
+        let other = Config { appearance: added(&["A", "D"], &["X", "Z"]), ..Config::default() };
+        let merged = Config::merge(&other, &before, &before).appearance;
+        assert_eq!(merged.custom_fonts, ["A", "D"]);
+        assert_eq!(merged.custom_inspector_fonts, ["X", "Z"]);
     }
 
     #[test]

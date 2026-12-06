@@ -16,6 +16,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Inspector Font Size", "Tamaño de fuente del inspector"),
     ("Inspector Layout", "Disposición del inspector"),
     ("Default", "Predeterminada"),
+    ("Add custom font…", "Agregar fuente personalizada…"),
+    ("Remove from the list", "Quitar de la lista"),
     ("Loading fonts…", "Cargando fuentes…"),
     ("Search fonts…", "Buscar fuentes…"),
     ("Auto", "Automática"),

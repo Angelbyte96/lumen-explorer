@@ -12,6 +12,30 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 
+/// The most curated families a font list shows, even when more of its list is
+/// installed.
+pub const CURATED_LIMIT: usize = 10;
+
+/// The interface families the Font row offers first, in priority order: the
+/// ones most Windows machines have. Only the installed ones show, up to
+/// [`CURATED_LIMIT`].
+#[cfg(windows)]
+pub const UI_FAMILIES: &[&str] = &["Segoe UI", "Segoe UI Variable Text", "Arial", "Calibri", "Verdana", "Tahoma", "Trebuchet MS", "Inter", "Roboto", "Open Sans", "Noto Sans"];
+
+/// The same on Linux, where most desktops have these.
+#[cfg(not(windows))]
+pub const UI_FAMILIES: &[&str] = &["Inter", "Noto Sans", "Ubuntu", "Ubuntu Sans", "Cantarell", "Roboto", "Open Sans", "DejaVu Sans", "Liberation Sans", "Fira Sans", "Source Sans 3"];
+
+/// The monospace families the Inspector Font row offers first, in priority
+/// order (the same on every platform).
+pub const MONOSPACE_FAMILIES: &[&str] = &["JetBrains Mono", "Fira Code", "Cascadia Code", "Cascadia Mono", "Consolas", "Source Code Pro", "Hack", "DejaVu Sans Mono", "Ubuntu Mono", "Noto Sans Mono", "Liberation Mono"];
+
+/// The families a font row offers first, in priority order: the interface's
+/// own for the Font row, the monospace ones for the Inspector Font row.
+pub fn curated(for_ui: bool) -> &'static [&'static str] {
+    if for_ui { UI_FAMILIES } else { MONOSPACE_FAMILIES }
+}
+
 /// The family names chosen in Options. `None` is egui's bundled font.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Fonts {
@@ -288,6 +312,19 @@ mod tests {
             db.load_font_data(bundled.font_data[name].font.to_vec());
         }
         db
+    }
+
+    #[test]
+    fn the_curated_lists_are_in_priority_order_without_repeats() {
+        for families in [UI_FAMILIES, MONOSPACE_FAMILIES] {
+            assert!(families.len() > CURATED_LIMIT, "more than the cap, so the cap can bite: {families:?}");
+            for (index, name) in families.iter().enumerate() {
+                assert!(!families[..index].iter().any(|earlier| earlier.eq_ignore_ascii_case(name)), "{name:?} is listed twice");
+                assert_eq!(name.trim(), *name, "{name:?} has spaces around it");
+            }
+        }
+        assert_eq!(curated(true), UI_FAMILIES, "the interface's own families");
+        assert_eq!(curated(false), MONOSPACE_FAMILIES, "the inspector's");
     }
 
     #[test]

@@ -102,6 +102,11 @@ pub struct Appearance {
     /// egui's bundled ones for `None`. [`Appearance::apply`] leaves them to
     /// [`crate::fonts`], which loads them off the UI thread.
     pub fonts: Fonts,
+    /// The families the user added to the Font row's list, in the order they
+    /// were added; kept as `custom_font` lines in the settings file.
+    pub custom_fonts: Vec<String>,
+    /// The same for the Inspector Font row (`custom_inspector_font`).
+    pub custom_inspector_fonts: Vec<String>,
     /// The size of the inspector's text contents, in points.
     pub inspector_font_size: u8,
     /// Where the inspector opens.
@@ -117,6 +122,8 @@ impl Default for Appearance {
             animations: true,
             tooltips: true,
             fonts: Fonts::default(),
+            custom_fonts: Vec::new(),
+            custom_inspector_fonts: Vec::new(),
             inspector_font_size: DEFAULT_INSPECTOR_FONT_SIZE,
             inspector_layout: InspectorLayout::Auto,
         }
@@ -292,6 +299,7 @@ mod tests {
     fn the_default_appearance_uses_egui_s_fonts_and_picks_the_inspector_s_side() {
         let default = Appearance::default();
         assert_eq!(default.fonts, crate::fonts::Fonts::default(), "egui's own fonts");
+        assert!(default.custom_fonts.is_empty() && default.custom_inspector_fonts.is_empty(), "no family added to either list");
         assert_eq!(default.inspector_layout, InspectorLayout::Auto);
         assert_eq!(default.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
         let (wide, tall) = (egui::vec2(900.0, 400.0), egui::vec2(400.0, 900.0));
