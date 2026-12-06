@@ -497,4 +497,112 @@ mod tests {
         assert!(!catalogue.poll(), "a second look changes nothing");
         assert_eq!(Catalogue::ready(vec!["Hack".to_owned()]).families(), catalogue.families());
     }
+
+    #[test]
+    fn older_fonts_landed_in_a_frame_never_win_over_a_newer_default_in_it() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let family = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(family.clone()), inspector: None }, &db);
+        let mut requests = Requests::new();
+        let first = requests.request();
+        assert!(requests.offer(first, older), "the older pick is the latest when it lands");
+        crate::ui::testing::frame(&ctx, vec![], |ui| {
+            // LumenApp::ui lands here; the user picks Default later in the frame.
+            requests.land(ui.ctx());
+            let second = requests.request();
+            assert!(requests.offer(second, egui::FontDefinitions::default()));
+        });
+        for _ in 0..3 {
+            crate::ui::testing::frame(&ctx, vec![], |ui| requests.land(ui.ctx()));
+        }
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, egui::FontDefinitions::default().families, "the older {family:?} stayed after the newer Default");
+    }
+
+    #[test]
+    fn an_inspector_pick_landed_in_a_frame_never_wins_over_a_newer_default_in_it() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let family = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: None, inspector: Some(family.clone()) }, &db);
+        let mut requests = Requests::new();
+        let first = requests.request();
+        assert!(requests.offer(first, older));
+        crate::ui::testing::frame(&ctx, vec![], |ui| {
+            requests.land(ui.ctx());
+            let second = requests.request();
+            assert!(requests.offer(second, egui::FontDefinitions::default()));
+        });
+        for _ in 0..3 {
+            crate::ui::testing::frame(&ctx, vec![], |ui| requests.land(ui.ctx()));
+        }
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, egui::FontDefinitions::default().families, "the older inspector {family:?} stayed after the newer Default");
+    }
+
+    #[test]
+    fn a_multi_pass_frame_lands_the_fonts_of_the_latest_request() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let family = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(family.clone()), inspector: None }, &db);
+        let mut requests = Requests::new();
+        let first = requests.request();
+        assert!(requests.offer(first, older));
+        let mut passes = 0;
+        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            passes += 1;
+            requests.land(ui.ctx());
+            if passes == 1 {
+                let second = requests.request();
+                assert!(requests.offer(second, egui::FontDefinitions::default()));
+                ui.ctx().request_discard("the same frame runs again");
+            }
+        })
+        .drop_without_applying_deltas();
+        assert!(passes >= 2, "egui ran a second pass (ran {passes})");
+        for _ in 0..3 {
+            crate::ui::testing::frame(&ctx, vec![], |ui| requests.land(ui.ctx()));
+        }
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, egui::FontDefinitions::default().families, "the older {family:?} stayed after the newer Default in a multi-pass frame");
+    }
+
+    #[test]
+    fn scans_finishing_in_any_order_leave_only_the_latest_generation_waiting() {
+        use std::sync::{Arc, Barrier, Mutex as Shared};
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let family = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(family), inspector: None }, &db);
+        let newest = egui::FontDefinitions::default();
+        let requests = Arc::new(Shared::new(Requests::new()));
+        // A pick per frame; each scan (one thread each) finishes later, in any order.
+        let generations: Vec<u64> = (0..24).map(|_| requests.lock().unwrap().request()).collect();
+        let accepted = Arc::new(Shared::new(Vec::new()));
+        let gate = Arc::new(Barrier::new(generations.len()));
+        let threads: Vec<_> = generations
+            .iter()
+            .enumerate()
+            .map(|(i, &generation)| {
+                let (requests, accepted, gate) = (requests.clone(), accepted.clone(), gate.clone());
+                let defs = if i % 2 == 0 { older.clone() } else { newest.clone() };
+                std::thread::spawn(move || {
+                    gate.wait();
+                    if requests.lock().unwrap().offer(generation, defs) {
+                        accepted.lock().unwrap().push((generation, i));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let accepted = accepted.lock().unwrap().clone();
+        assert_eq!(accepted.len(), 1, "only the latest generation is kept: {accepted:?}");
+        assert_eq!(accepted[0].0, *generations.last().unwrap());
+        let expected = if accepted[0].1 % 2 == 0 { older } else { newest };
+        requests.lock().unwrap().land(&ctx);
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, expected.families, "the newest offered fonts are the ones active");
+    }
 }
