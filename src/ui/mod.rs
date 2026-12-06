@@ -30,8 +30,9 @@ pub mod view_size;
 use eframe::egui;
 
 /// The panels whose border drags to resize them: egui makes that border a
-/// Tab stop although it does nothing with keys.
-pub const RESIZABLE_PANELS: [&str; 2] = ["sidebar", "preview"];
+/// Tab stop although it does nothing with keys. The inspector's panel is a
+/// right one or a bottom one (Inspector Layout), hence its two ids.
+pub const RESIZABLE_PANELS: [&str; 3] = ["sidebar", "preview", "preview_bottom"];
 
 /// Passes the keyboard focus over a panel's resize border, the way Tab or
 /// Shift+Tab was going. Call each frame before the panels are drawn.

@@ -6,7 +6,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use crate::appearance::{Appearance, FONT_SIZES, SPACINGS};
+use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::i18n::Language;
 use crate::app::{Sort, SortColumn};
@@ -123,6 +123,10 @@ impl Config {
                 "round_corners" => config.appearance.round_corners = parse_bool(value).unwrap_or(config.appearance.round_corners),
                 "animations" => config.appearance.animations = parse_bool(value).unwrap_or(config.appearance.animations),
                 "show_tooltips" => config.appearance.tooltips = parse_bool(value).unwrap_or(config.appearance.tooltips),
+                "font" => config.appearance.fonts.ui = parse_family(value),
+                "inspector_font" => config.appearance.fonts.inspector = parse_family(value),
+                "inspector_font_size" => config.appearance.inspector_font_size = parse_range(value, INSPECTOR_FONT_SIZES).unwrap_or(config.appearance.inspector_font_size),
+                "inspector_layout" => config.appearance.inspector_layout = InspectorLayout::from_key(value).unwrap_or(config.appearance.inspector_layout),
                 _ => {}
             }
         }
@@ -198,7 +202,7 @@ impl Config {
         if behavior.show_system != default.show_system {
             text += &format!("show_system_files = {}\n", behavior.show_system);
         }
-        let (appearance, default) = (self.appearance, Appearance::default());
+        let (appearance, default) = (&self.appearance, Appearance::default());
         if appearance.font_size != default.font_size {
             text += &format!("font_size = {}\n", appearance.font_size);
         }
@@ -213,6 +217,18 @@ impl Config {
         }
         if appearance.tooltips != default.tooltips {
             text += &format!("show_tooltips = {}\n", appearance.tooltips);
+        }
+        if let Some(family) = one_line_name(&appearance.fonts.ui) {
+            text += &format!("font = {family}\n");
+        }
+        if let Some(family) = one_line_name(&appearance.fonts.inspector) {
+            text += &format!("inspector_font = {family}\n");
+        }
+        if appearance.inspector_font_size != default.inspector_font_size {
+            text += &format!("inspector_font_size = {}\n", appearance.inspector_font_size);
+        }
+        if appearance.inspector_layout != default.inspector_layout {
+            text += &format!("inspector_layout = {}\n", appearance.inspector_layout.key());
         }
         for path in self.bookmarks.iter().filter_map(|p| one_line(p)) {
             text += &format!("bookmark = {path}\n");
@@ -325,7 +341,7 @@ impl Config {
         if was.language != now.language {
             kept.language = now.language;
         }
-        let (was, now, kept) = (before.appearance, after.appearance, &mut merged.appearance);
+        let (was, now, kept) = (&before.appearance, &after.appearance, &mut merged.appearance);
         if was.font_size != now.font_size {
             kept.font_size = now.font_size;
         }
@@ -340,6 +356,18 @@ impl Config {
         }
         if was.tooltips != now.tooltips {
             kept.tooltips = now.tooltips;
+        }
+        if was.fonts.ui != now.fonts.ui {
+            kept.fonts.ui = now.fonts.ui.clone();
+        }
+        if was.fonts.inspector != now.fonts.inspector {
+            kept.fonts.inspector = now.fonts.inspector.clone();
+        }
+        if was.inspector_font_size != now.inspector_font_size {
+            kept.inspector_font_size = now.inspector_font_size;
+        }
+        if was.inspector_layout != now.inspector_layout {
+            kept.inspector_layout = now.inspector_layout;
         }
         if (&before.tabs, before.active_tab) != (&after.tabs, after.active_tab) {
             (merged.tabs, merged.active_tab) = (after.tabs.clone(), after.active_tab);
@@ -424,6 +452,19 @@ fn parse_visit(value: &str) -> Option<Visit> {
 /// break or start/end with spaces.
 fn one_line(path: &Path) -> Option<&str> {
     path.to_str().filter(|p| !p.contains(['\n', '\r']) && p.trim() == *p)
+}
+
+/// A font family as a value, written as it is: `None` (egui's own font) when
+/// the line is empty.
+fn parse_family(value: &str) -> Option<String> {
+    let name = value.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// A chosen family as a value on one line; `None` when there is none or it
+/// holds a line break or the spaces a value would lose.
+fn one_line_name(family: &Option<String>) -> Option<&str> {
+    family.as_deref().filter(|name| !name.contains(['\n', '\r']) && name.trim() == *name)
 }
 
 /// The settings to start with and where to save them.
@@ -591,6 +632,8 @@ fn column_name(column: SortColumn) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::appearance::DEFAULT_INSPECTOR_FONT_SIZE;
+    use crate::fonts::Fonts;
 
     fn sample() -> Config {
         Config {
@@ -614,16 +657,25 @@ mod tests {
             folder_views: FolderViews::default(),
             schemes: Schemes::default(),
             behavior: Behavior::default(),
-            appearance: Appearance { font_size: 12, spacing: 7, round_corners: false, animations: false, tooltips: false },
+            appearance: Appearance {
+                font_size: 12,
+                spacing: 7,
+                round_corners: false,
+                animations: false,
+                tooltips: false,
+                fonts: Fonts { ui: Some("DejaVu Sans".to_owned()), inspector: Some("Hack".to_owned()) },
+                inspector_font_size: 15,
+                inspector_layout: InspectorLayout::Vertical,
+            },
         }
     }
 
     #[test]
     fn the_appearance_options_are_kept_as_numbers_and_switches() {
-        let appearance = Appearance { font_size: 12, spacing: 7, round_corners: false, animations: false, tooltips: false };
+        let appearance = Appearance { font_size: 12, spacing: 7, round_corners: false, animations: false, tooltips: false, ..Appearance::default() };
         let lines = "font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\n";
         assert_eq!(Config::parse(lines).appearance, appearance);
-        let written = Config { appearance, ..Config::default() }.to_text();
+        let written = Config { appearance: appearance.clone(), ..Config::default() }.to_text();
         assert!(written.contains(lines), "{written}");
         assert_eq!(Config::parse(&written).appearance, appearance);
         let defaults = Config::default().to_text();
@@ -738,7 +790,7 @@ mod tests {
         assert!(text.contains("bookmark = /srv/my files\n"), "{text}");
         assert!(text.contains("tab = /home/u\ntab = /srv/my files\nactive_tab = 1\n"), "{text}");
         assert!(text.contains("visited = 2.5 1760000000 /home/u/Descargas\nvisited = 0.1 1 /srv/my files\n"), "{text}");
-        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\n"), "{text}");
+        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\nfont = DejaVu Sans\ninspector_font = Hack\ninspector_font_size = 15\ninspector_layout = vertical\n"), "{text}");
         assert_eq!(Config::parse(&text), sample());
         assert_eq!(Config::parse(&Config::default().to_text()), Config::default());
     }
@@ -1105,5 +1157,49 @@ bookmark =
 
         assert_eq!(Location { path: new, old: Some(old.clone()) }.resolve(), old);
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "sidebar = false\n", "untouched");
+    }
+
+    #[test]
+    fn the_fonts_and_the_inspector_look_are_kept_as_lines() {
+        let appearance = Appearance {
+            fonts: Fonts { ui: Some("DejaVu Sans".to_owned()), inspector: Some("Hack".to_owned()) },
+            inspector_font_size: 18,
+            inspector_layout: InspectorLayout::Vertical,
+            ..Appearance::default()
+        };
+        let lines = "font = DejaVu Sans\ninspector_font = Hack\ninspector_font_size = 18\ninspector_layout = vertical\n";
+        assert_eq!(Config::parse(lines).appearance, appearance, "a family as it is, spaces and all");
+        let written = Config { appearance: appearance.clone(), ..Config::default() }.to_text();
+        assert!(written.contains(lines), "{written}");
+        assert_eq!(Config::parse(&written).appearance, appearance);
+        let defaults = Config::default().to_text();
+        for key in ["font =", "inspector_font", "inspector_font_size", "inspector_layout"] {
+            assert!(!defaults.contains(key), "the defaults: no {key} line");
+        }
+        // An empty family is egui's own font; a number is clamped like font_size.
+        assert_eq!(Config::parse("font =\ninspector_font =  \n").appearance.fonts, Fonts::default());
+        assert_eq!(Config::parse("inspector_font_size = 1\n").appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.start());
+        assert_eq!(Config::parse("inspector_font_size = 99\n").appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.end());
+        assert_eq!(Config::parse("inspector_font_size = huge\n").appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
+        assert_eq!(Config::parse("inspector_layout = below\n").appearance.inspector_layout, InspectorLayout::Auto);
+    }
+
+    #[test]
+    fn a_font_changed_here_does_not_undo_one_changed_in_another_window() {
+        let before = Config::default();
+        let here = Config { appearance: Appearance { fonts: Fonts { ui: Some("Hack".to_owned()), inspector: None }, ..Appearance::default() }, ..before.clone() };
+        let disk = Config {
+            appearance: Appearance {
+                fonts: Fonts { ui: None, inspector: Some("Hack".to_owned()) },
+                inspector_font_size: 20,
+                inspector_layout: InspectorLayout::Horizontal,
+                ..Appearance::default()
+            },
+            ..before.clone()
+        };
+        let merged = Config::merge(&disk, &before, &here).appearance;
+        assert_eq!(merged.fonts, Fonts { ui: Some("Hack".to_owned()), inspector: Some("Hack".to_owned()) });
+        assert_eq!((merged.inspector_font_size, merged.inspector_layout), (20, InspectorLayout::Horizontal));
+        assert_eq!(Config::merge(&disk, &before, &before).appearance, disk.appearance, "nothing changed here: the other window's stays");
     }
 }

@@ -48,7 +48,8 @@ impl PreviewPane {
 }
 
 /// Draws the panel for the selected `entry`.
-/// `totals` are the entry's Alt+R counts, when computed.
+/// `totals` are the entry's Alt+R counts, when computed; `text_size` is the
+/// Inspector Font Size, for the text contents only.
 pub fn show(
     ui: &mut egui::Ui,
     entry: &Entry,
@@ -56,6 +57,7 @@ pub fn show(
     pane: &mut PreviewPane,
     filters: Filters,
     sort: Sort,
+    text_size: u8,
 ) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -84,7 +86,7 @@ pub fn show(
                 ui.weak(tr!("Showing the first 256 KB"));
             }
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).extend());
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace().size(f32::from(text_size))).extend());
             });
         }
         Some(Content::Image(picture)) => {
@@ -227,7 +229,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut pane = PreviewPane { content: Some(Content::Folder(Ok(entries))), ..PreviewPane::new(&folder) };
         let mut drawn = |filters: Filters| -> Vec<String> {
-            let (_, shapes) = crate::ui::testing::run(&ctx, vec![], |ui| show(ui, &folder, None, &mut pane, filters, Sort::default()));
+            let (_, shapes) = crate::ui::testing::run(&ctx, vec![], |ui| show(ui, &folder, None, &mut pane, filters, Sort::default(), 13));
             let mut texts = Vec::new();
             fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
                 match shape {
@@ -255,5 +257,35 @@ mod tests {
         assert_eq!(details(&dir, Some(&totals), None), "Folder · 3 folders · 9 files · 2.2 MB");
         let one = Totals { folders: 1, files: 1, bytes: 0, unreadable: 0 };
         assert_eq!(details(&dir, Some(&one), None), "Folder · 1 folder · 1 file · 0 B");
+    }
+
+    /// The size of every text shape painted, by its text.
+    fn text_sizes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, f32)> {
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let size = t.galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);
+                    texts.push((t.galley.text().to_owned(), size));
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+        texts
+    }
+
+    #[test]
+    fn the_text_contents_are_drawn_at_the_inspector_font_size() {
+        let entry = file("main.rs", Some(14));
+        let ctx = egui::Context::default();
+        let mut pane = PreviewPane { content: Some(Content::Text { text: "let x = 1;".into(), truncated: false }), ..PreviewPane::new(&entry) };
+        for size in [13, 18, 24] {
+            let (_, shapes) = crate::ui::testing::run(&ctx, vec![], |ui| show(ui, &entry, None, &mut pane, Filters::default(), Sort::default(), size));
+            let painted = text_sizes(&shapes);
+            let (text, painted_size) = painted.iter().find(|(text, _)| text == "let x = 1;").unwrap_or_else(|| panic!("{size}: {painted:?}"));
+            assert_eq!(*painted_size, f32::from(size), "{text:?} at {size}");
+        }
     }
 }

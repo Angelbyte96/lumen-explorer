@@ -2,16 +2,19 @@
 //! centred on the window. A search box on top narrows the rows by name and by
 //! the words that point to them; each row names its option, says what it
 //! does and holds its control, with a reset icon while it differs from the
-//! default. Up/Down pick a row, Enter uses it, Left/Right step a number row,
-//! Escape closes (or goes back from a list of choices).
+//! default. Up/Down pick a row, Enter uses it, Left/Right step a number row
+//! while the search box is empty (with text in it they move the caret), and
+//! Escape closes (or goes back from a list of choices). The font rows open the
+//! installed families with a search of their own, read once per session.
 
 use std::ops::RangeInclusive;
 use std::path::Path;
 
 use eframe::egui;
 
-use crate::appearance::{Appearance, FONT_SIZES, SPACINGS};
+use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
+use crate::fonts::Catalogue;
 use crate::i18n::{Language, tr};
 use crate::ui::theme::{Scheme, Schemes};
 
@@ -35,13 +38,18 @@ enum Opt {
     /// The scheme for the light and the dark system theme, with the switch on.
     Light,
     Dark,
-    /// The appearance options: the scale of the whole interface, the space
-    /// between list items, the corners, the animations and the tooltips.
+    /// The appearance options: the fonts of the whole UI and of the
+    /// inspector, their sizes, the space between list items, the corners, the
+    /// animations and the tooltips, and where the inspector opens.
+    Font,
     FontSize,
+    InspectorFont,
+    InspectorFontSize,
     Spacing,
     Animations,
     RoundCorners,
     Tooltips,
+    InspectorLayout,
     Overscroll,
     ReverseScroll,
     CharKey,
@@ -52,8 +60,27 @@ enum Opt {
     SystemFiles,
 }
 
-/// The appearance rows, between the color schemes and the behavior.
-const APPEARANCE: [Opt; 5] = [Opt::FontSize, Opt::Spacing, Opt::Animations, Opt::RoundCorners, Opt::Tooltips];
+/// The appearance rows, between the color schemes and the behavior, in File
+/// Pilot's order.
+const APPEARANCE: [Opt; 9] = [Opt::Font, Opt::FontSize, Opt::InspectorFont, Opt::InspectorFontSize, Opt::Spacing, Opt::Animations, Opt::RoundCorners, Opt::Tooltips, Opt::InspectorLayout];
+
+/// A number a row edits and how: its value, the range it stays in (its own,
+/// never another row's) and the control that edits it. Every row steps by one.
+#[derive(Debug, Clone)]
+struct Number {
+    value: u8,
+    range: RangeInclusive<u8>,
+    control: Control,
+}
+
+/// How a number row is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    /// The "− n +" stepper.
+    Stepper,
+    /// The slider, its track 0 to 10.
+    Slider,
+}
 
 /// The behavior rows, after the color schemes and the appearance options.
 const BEHAVIOR: [Opt; 7] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions, Opt::SystemFiles];
@@ -66,11 +93,15 @@ impl Opt {
             Opt::Scheme => tr!("Color Scheme"),
             Opt::Light => tr!("Light Color Scheme"),
             Opt::Dark => tr!("Dark Color Scheme"),
+            Opt::Font => tr!("Font"),
             Opt::FontSize => tr!("Font Size"),
+            Opt::InspectorFont => tr!("Inspector Font"),
+            Opt::InspectorFontSize => tr!("Inspector Font Size"),
             Opt::Spacing => tr!("Spacing"),
             Opt::Animations => tr!("Animations"),
             Opt::RoundCorners => tr!("Round Corners"),
             Opt::Tooltips => tr!("Show Tooltips"),
+            Opt::InspectorLayout => tr!("Inspector Layout"),
             Opt::Overscroll => tr!("Scroll Beyond Last Item"),
             Opt::ReverseScroll => tr!("Reverse Scroll Direction"),
             Opt::CharKey => tr!("Character Key Action"),
@@ -88,11 +119,15 @@ impl Opt {
             Opt::Language => &["language", "english", "spanish", "translation", "idioma", "lenguaje", "español", "inglés", "traducción"],
             Opt::System => &["theme", "dark", "light", "system", "tema", "oscuro", "claro", "sistema"],
             Opt::Scheme | Opt::Light | Opt::Dark => &["theme", "color", "palette", "tema", "paleta"],
+            Opt::Font => &["font", "typeface", "family", "fuente", "tipografía", "letra"],
             Opt::FontSize => &["size", "scale", "zoom", "text", "font", "tamaño", "escala", "letra", "fuente"],
+            Opt::InspectorFont => &["inspector", "preview", "font", "family", "fuente", "vista previa", "previsualización"],
+            Opt::InspectorFontSize => &["size", "inspector", "preview", "tamaño", "fuente", "vista previa"],
             Opt::Spacing => &["spacing", "gap", "space", "espacio", "separación"],
             Opt::Animations => &["animation", "motion", "blink", "animación"],
             Opt::RoundCorners => &["corner", "round", "radius", "esquina", "redondeado"],
             Opt::Tooltips => &["tooltip", "hint", "hover", "ayuda", "sugerencia"],
+            Opt::InspectorLayout => &["layout", "inspector", "preview", "side", "panel", "disposición", "posición", "lado"],
             Opt::Overscroll => &["scroll", "overscroll", "space", "end", "desplazar", "espacio", "final"],
             Opt::ReverseScroll => &["scroll", "wheel", "invert", "natural", "desplazar", "rueda", "invertir"],
             Opt::CharKey => &["key", "letter", "type", "filter", "hotkey", "jump", "tecla", "letra", "escribir", "filtro", "atajo", "saltar"],
@@ -110,11 +145,15 @@ impl Opt {
             Opt::Scheme => tr!("Applies a color palette to all UI elements."),
             Opt::Light => tr!("Color theme applied when the system uses bright colors."),
             Opt::Dark => tr!("Color theme applied when the system uses dark colors."),
+            Opt::Font => tr!("The system-installed font name that is applied to the entire UI."),
             Opt::FontSize => tr!("Determines the scale of the whole UI."),
+            Opt::InspectorFont => tr!("The system-installed font used when previewing text contents in the inspector."),
+            Opt::InspectorFontSize => tr!("Specifies the font size used to display text contents in the inspector."),
             Opt::Spacing => tr!("Defines the space between items in a list."),
             Opt::Animations => tr!("Applies animations to new popups, view scrolling, text cursor, etc."),
             Opt::RoundCorners => tr!("Applies rounding to the corners of UI elements such as popups, buttons, and selections."),
             Opt::Tooltips => tr!("Show tooltips when hovering over files, folders and interface elements."),
+            Opt::InspectorLayout => tr!("Default layout for opening the new inspector."),
             Opt::Overscroll => tr!("Allows scrolling past the last item for extra space."),
             Opt::ReverseScroll => tr!("Reverses the scroll direction in scrollable views."),
             Opt::CharKey => tr!("Determines the action when you press raw character keys without modifiers."),
@@ -162,6 +201,7 @@ impl Opt {
             Opt::Scheme | Opt::Light | Opt::Dark => Scheme::ALL.map(Choice::Scheme).to_vec(),
             Opt::CharKey => CharKey::ALL.map(Choice::CharKey).to_vec(),
             Opt::NewTab => NewTab::ALL.map(Choice::NewTab).to_vec(),
+            Opt::InspectorLayout => InspectorLayout::ALL.map(Choice::Layout).to_vec(),
             Opt::Startup => {
                 let mut all = vec![Startup::LastSession, Startup::Home, Startup::Folder(here.to_path_buf())];
                 if let Startup::Folder(chosen) = &prefs.behavior.startup
@@ -172,34 +212,32 @@ impl Opt {
                 all.into_iter().map(Choice::Startup).collect()
             }
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
-            Opt::FontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
+            Opt::Font | Opt::InspectorFont => Vec::new(),
+            Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
         }
     }
 
-    /// The number a row holds and edits, if it holds one: the Font Size
-    /// stepper and the Spacing slider.
-    fn number(self, prefs: &Prefs) -> Option<u8> {
-        match self {
-            Opt::FontSize => Some(prefs.appearance.font_size),
-            Opt::Spacing => Some(prefs.appearance.spacing),
-            _ => None,
-        }
+    /// The number a row holds and edits, if it holds one: the Font Size and
+    /// Inspector Font Size steppers and the Spacing slider. Each row names its
+    /// own range and control, so none can inherit another's.
+    fn number(self, prefs: &Prefs) -> Option<Number> {
+        let number = match self {
+            Opt::FontSize => Number { value: prefs.appearance.font_size, range: FONT_SIZES, control: Control::Stepper },
+            Opt::InspectorFontSize => Number { value: prefs.appearance.inspector_font_size, range: INSPECTOR_FONT_SIZES, control: Control::Stepper },
+            Opt::Spacing => Number { value: prefs.appearance.spacing, range: SPACINGS, control: Control::Slider },
+            _ => return None,
+        };
+        Some(number)
     }
 
-    /// The range the number stays in.
-    fn range(self) -> RangeInclusive<u8> {
-        match self {
-            Opt::Spacing => SPACINGS,
-            _ => FONT_SIZES,
-        }
-    }
-
-    /// Puts the number at `value`, kept in its range: a button at either end
-    /// asks for one past it and the number stays where it is.
+    /// Puts the number at `value`, kept in its own range: a button at either
+    /// end asks for one past it and the number stays where it is.
     fn set_number(self, prefs: &mut Prefs, value: u8) {
-        let value = value.clamp(*self.range().start(), *self.range().end());
+        let Some(number) = self.number(prefs) else { return };
+        let value = value.clamp(*number.range.start(), *number.range.end());
         match self {
             Opt::FontSize => prefs.appearance.font_size = value,
+            Opt::InspectorFontSize => prefs.appearance.inspector_font_size = value,
             Opt::Spacing => prefs.appearance.spacing = value,
             _ => {}
         }
@@ -208,7 +246,29 @@ impl Opt {
     /// One step up or down, the ends holding.
     fn step(self, prefs: &mut Prefs, up: bool) {
         let Some(number) = self.number(prefs) else { return };
-        self.set_number(prefs, if up { number.saturating_add(1) } else { number.saturating_sub(1) });
+        self.set_number(prefs, if up { number.value.saturating_add(1) } else { number.value.saturating_sub(1) });
+    }
+
+    /// The family a font row chooses, if it is one: `None` is egui's own.
+    fn family(self, prefs: &Prefs) -> Option<&str> {
+        match self {
+            Opt::Font => prefs.appearance.fonts.ui.as_deref(),
+            Opt::InspectorFont => prefs.appearance.fonts.inspector.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the row opens the installed families instead of `choices`.
+    fn is_font(self) -> bool {
+        matches!(self, Opt::Font | Opt::InspectorFont)
+    }
+
+    /// What a row that opens a list shows on its right: the choice in use.
+    fn shown(self, prefs: &Prefs) -> Option<String> {
+        match self {
+            Opt::Font | Opt::InspectorFont => Some(self.family(prefs).unwrap_or_else(|| tr!("Default")).to_owned()),
+            _ => self.chosen(prefs).map(|choice| choice.short()),
+        }
     }
 
     /// The value a row that opens a list holds.
@@ -221,8 +281,10 @@ impl Opt {
             Opt::Startup => Some(Choice::Startup(prefs.behavior.startup.clone())),
             Opt::NewTab => Some(Choice::NewTab(prefs.behavior.new_tab)),
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
+            Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
-            Opt::FontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
+            Opt::Font | Opt::InspectorFont => None,
+            Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
         }
     }
 
@@ -235,6 +297,7 @@ impl Opt {
             (Opt::Startup, Choice::Startup(s)) => prefs.behavior.startup = s,
             (Opt::NewTab, Choice::NewTab(n)) => prefs.behavior.new_tab = n,
             (Opt::Language, Choice::Language(l)) => prefs.behavior.language = l,
+            (Opt::InspectorLayout, Choice::Layout(layout)) => prefs.appearance.inspector_layout = layout,
             _ => {}
         }
     }
@@ -254,11 +317,15 @@ impl Opt {
             Opt::Scheme => schemes.scheme = default.schemes.scheme,
             Opt::Light => schemes.light = default.schemes.light,
             Opt::Dark => schemes.dark = default.schemes.dark,
+            Opt::Font => appearance.fonts.ui = default.appearance.fonts.ui.clone(),
             Opt::FontSize => appearance.font_size = default.appearance.font_size,
+            Opt::InspectorFont => appearance.fonts.inspector = default.appearance.fonts.inspector.clone(),
+            Opt::InspectorFontSize => appearance.inspector_font_size = default.appearance.inspector_font_size,
             Opt::Spacing => appearance.spacing = default.appearance.spacing,
             Opt::Animations => appearance.animations = default.appearance.animations,
             Opt::RoundCorners => appearance.round_corners = default.appearance.round_corners,
             Opt::Tooltips => appearance.tooltips = default.appearance.tooltips,
+            Opt::InspectorLayout => appearance.inspector_layout = default.appearance.inspector_layout,
             Opt::Overscroll => behavior.overscroll = default.behavior.overscroll,
             Opt::ReverseScroll => behavior.reverse_scroll = default.behavior.reverse_scroll,
             Opt::CharKey => behavior.char_key = default.behavior.char_key,
@@ -279,6 +346,7 @@ enum Choice {
     Startup(Startup),
     NewTab(NewTab),
     Language(Language),
+    Layout(InspectorLayout),
 }
 
 impl Choice {
@@ -289,6 +357,7 @@ impl Choice {
             Choice::CharKey(c) => c.name().to_owned(),
             Choice::NewTab(n) => n.name().to_owned(),
             Choice::Language(l) => l.name().to_owned(),
+            Choice::Layout(layout) => layout.name().to_owned(),
             Choice::Startup(Startup::LastSession) => tr!("Last Session").to_owned(),
             Choice::Startup(Startup::Home) => tr!("Home").to_owned(),
             Choice::Startup(Startup::Folder(path)) => tr!("Folder: {0}", path.display()),
@@ -407,11 +476,17 @@ pub struct Options {
     picked: usize,
     /// Whether the platform is Windows, where the Show System Files row shows.
     windows: bool,
+    /// What a font list filters its families by; it starts empty each time.
+    list_search: String,
+    /// The installed families, scanned once and kept for the session.
+    catalogue: Catalogue,
 }
 
 impl Options {
     pub fn open(&mut self) {
-        *self = Self { open: true, ..Self::default() };
+        // The families are scanned once a session: opening again keeps them.
+        let catalogue = std::mem::take(&mut self.catalogue);
+        *self = Self { open: true, catalogue, ..Self::default() };
     }
 
     pub fn is_open(&self) -> bool {
@@ -419,13 +494,17 @@ impl Options {
     }
 
     fn close(&mut self) {
-        *self = Self::default();
+        // Closing only hides the window: the families stay for the session.
+        let catalogue = std::mem::take(&mut self.catalogue);
+        *self = Self { catalogue, ..Self::default() };
     }
 
     /// Enter or a click on the row (or choice) `index`.
     fn use_row(&mut self, prefs: &mut Prefs, here: &Path, index: usize) {
         if let Some(opt) = self.list {
-            if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
+            if opt.is_font() {
+                self.choose_family(prefs, opt, index);
+            } else if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
                 opt.choose(prefs, choice);
             }
             return;
@@ -433,6 +512,12 @@ impl Options {
         let Some(&opt) = listed(prefs, &self.search, self.windows).get(index) else { return };
         if opt.switched(prefs).is_some() {
             opt.flip(prefs);
+        } else if opt.is_font() {
+            // The list shows the families as soon as the scan lands: start it.
+            self.list = Some(opt);
+            self.list_search.clear();
+            self.catalogue.start();
+            self.picked = self.family_index(prefs, opt);
         } else if !opt.choices(prefs, here).is_empty() {
             // A number row has nothing to open: Enter leaves it alone.
             self.list = Some(opt);
@@ -441,9 +526,37 @@ impl Options {
         }
     }
 
+    /// The installed families a font list shows, narrowed by what is typed in
+    /// its own search (a substring, in any case).
+    fn families(&self) -> Vec<String> {
+        let filter = self.list_search.to_lowercase();
+        self.catalogue.families().unwrap_or(&[]).iter().filter(|family| family.to_lowercase().contains(&filter)).cloned().collect()
+    }
+
+    /// Where the family a font row uses sits in its list: "Default" is 0.
+    fn family_index(&self, prefs: &Prefs, opt: Opt) -> usize {
+        let Some(family) = opt.family(prefs) else { return 0 };
+        self.families().iter().position(|installed| installed == family).map_or(0, |index| index + 1)
+    }
+
+    /// Chooses the family at `index` of a font list: 0 is egui's own font.
+    fn choose_family(&mut self, prefs: &mut Prefs, opt: Opt, index: usize) {
+        let family = match index {
+            0 => None,
+            index => self.families().get(index - 1).cloned(),
+        };
+        match opt {
+            Opt::Font => prefs.appearance.fonts.ui = family,
+            Opt::InspectorFont => prefs.appearance.fonts.inspector = family,
+            _ => {}
+        }
+    }
+
     /// How many rows (or choices of the list) Up/Down go through.
     fn count(&self, prefs: &Prefs, here: &Path) -> usize {
         match self.list {
+            // The installed families, with "Default" first.
+            Some(opt) if opt.is_font() => 1 + self.families().len(),
             Some(opt) => opt.choices(prefs, here).len(),
             None => listed(prefs, &self.search, self.windows).len(),
         }
@@ -457,6 +570,7 @@ impl Options {
     /// Leaves the list for the rows, with the row it came from picked.
     fn back(&mut self, prefs: &Prefs) {
         if let Some(opt) = self.list.take() {
+            self.list_search.clear();
             self.picked = listed(prefs, &self.search, self.windows).iter().position(|&o| o == opt).unwrap_or(0);
         }
     }
@@ -471,7 +585,7 @@ impl Options {
             return;
         }
         self.windows = windows;
-        let mut prefs = Prefs { schemes: *schemes, appearance: *appearance, behavior: behavior.clone() };
+        let mut prefs = Prefs { schemes: *schemes, appearance: appearance.clone(), behavior: behavior.clone() };
         self.frame(ctx, &mut prefs, here);
         // The scheme sets the corners and the cursor blink again: it goes first.
         if prefs.schemes != *schemes || prefs.appearance != *appearance {
@@ -488,6 +602,15 @@ impl Options {
 
     fn frame(&mut self, ctx: &egui::Context, prefs: &mut Prefs, here: &Path) {
         let keys = Keys::read(ctx);
+        // The families land on their own thread: take them as soon as they do.
+        let landed = self.catalogue.poll();
+        if self.catalogue.loading() {
+            ctx.request_repaint();
+        }
+        if landed && let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+            // The list opened before the scan did: pick the family in use.
+            self.picked = self.family_index(prefs, opt);
+        }
         if keys.escape {
             if self.list.is_some() {
                 self.back(prefs);
@@ -522,8 +645,9 @@ impl Options {
         // Enter may have opened or left the list: pick within what shows now.
         self.clamp_picked(prefs, here);
         // A number row takes the left and right arrows from the search field,
-        // whose caret keeps them while any other row is picked: they step it.
-        if self.list.is_none() {
+        // whose caret keeps them while any other row is picked or the search
+        // holds text: only with an empty search do they step it.
+        if self.list.is_none() && self.search.is_empty() {
             let opt = listed(prefs, &self.search, self.windows).get(self.picked).copied();
             if let Some(opt) = opt.filter(|opt| opt.number(prefs).is_some()) {
                 let (left, right) = ctx
@@ -540,9 +664,14 @@ impl Options {
         let frame = egui::Frame::popup(&ctx.global_style());
         let width = WIDTH.min(ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0);
         let (picked, list) = (self.picked, self.list);
+        // The list of families, all of them: it filters in the same frame as
+        // its own search changes.
+        let families = self.catalogue.families().unwrap_or(&[]).to_vec();
+        let loading = self.catalogue.loading();
         // The arrows bring the row they pick into view; the wheel is left alone.
         let follow = keys.up || keys.down;
         let search = &mut self.search;
+        let list_search = &mut self.list_search;
         let mut ask = None;
         let mut typed = false;
         let shown: &Prefs = prefs;
@@ -550,6 +679,13 @@ impl Options {
             ui.set_width(width);
             ui.style_mut().interaction.selectable_labels = false;
             match list {
+                Some(opt) if opt.is_font() => {
+                    // The search of the rows gives way to the list's own.
+                    ctx.memory_mut(|m| m.surrender_focus(field_id()));
+                    let (asked, filter_typed) = font_list(ui, opt, shown, FontList { families: &families, loading, search: list_search, picked, follow });
+                    ask = asked;
+                    typed |= filter_typed;
+                }
                 Some(opt) => {
                     ctx.memory_mut(|m| m.surrender_focus(field_id()));
                     ask = list_of(ui, opt, shown, here, picked);
@@ -674,8 +810,7 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
                     None => match opt.number(prefs) {
                         Some(number) => number_control(ui, opt, number, &mut ask),
                         None => {
-                            let shown = opt.chosen(prefs).map_or_else(String::new, |c| c.short());
-                            ui.label(format!("{shown} ›"));
+                            ui.label(format!("{} ›", opt.shown(prefs).unwrap_or_default()));
                         }
                     },
                 }
@@ -688,12 +823,13 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
     (ask, row.response)
 }
 
-/// The control of a number row: the Font Size stepper ("− n +") or the
-/// Spacing slider. Both report the value asked for, kept in the row's range.
-fn number_control(ui: &mut egui::Ui, opt: Opt, number: u8, ask: &mut Option<Ask>) {
-    if opt == Opt::Spacing {
-        let mut value = number;
-        if ui.add(egui::Slider::new(&mut value, SPACINGS)).changed() {
+/// The control of a number row: the "− n +" stepper or the slider, as the
+/// row's own [`Number`] says. Both report the value asked for, kept in the
+/// row's range.
+fn number_control(ui: &mut egui::Ui, opt: Opt, number: Number, ask: &mut Option<Ask>) {
+    if number.control == Control::Slider {
+        let mut value = number.value;
+        if ui.add(egui::Slider::new(&mut value, number.range.clone())).changed() {
             *ask = Some(Ask::Number(opt, value));
         }
         return;
@@ -701,11 +837,11 @@ fn number_control(ui: &mut egui::Ui, opt: Opt, number: u8, ask: &mut Option<Ask>
     // Right to left, so they read "− n +": the plus first, then the number,
     // then the minus.
     if symbol_button(ui, egui::Id::new(("lumen_options_more", opt.label())), MORE, tr!("Larger")).clicked() {
-        *ask = Some(Ask::Number(opt, number.saturating_add(1)));
+        *ask = Some(Ask::Number(opt, number.value.saturating_add(1)));
     }
-    ui.label(number.to_string());
+    ui.label(number.value.to_string());
     if symbol_button(ui, egui::Id::new(("lumen_options_less", opt.label())), LESS, tr!("Smaller")).clicked() {
-        *ask = Some(Ask::Number(opt, number.saturating_sub(1)));
+        *ask = Some(Ask::Number(opt, number.value.saturating_sub(1)));
     }
 }
 
@@ -722,46 +858,124 @@ fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
     crate::ui::theme::row_picked(visuals)
 }
 
-/// The choices for `opt`, under a back button and its name.
-fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
-    let mut ask = None;
+/// The top of a list: the back button and the option's name.
+fn list_header(ui: &mut egui::Ui, opt: Opt) -> Option<Ask> {
+    let mut back = false;
     ui.horizontal(|ui| {
-        if symbol_button(ui, egui::Id::new("lumen_options_back"), BACK, tr!("Back (Escape)")).clicked() {
-            ask = Some(Ask::Back);
-        }
+        back = symbol_button(ui, egui::Id::new("lumen_options_back"), BACK, tr!("Back (Escape)")).clicked();
         ui.label(egui::RichText::new(opt.label()).strong());
     });
     ui.separator();
-    let current = opt.chosen(prefs);
-    for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
-        let name = choice.name();
-        let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_choice", index))).sense(egui::Sense::click());
-        let row = ui.scope_builder(line, |ui| {
+    back.then_some(Ask::Back)
+}
+
+/// One line of a list: its name, lit while picked and marked (•) while it is
+/// the one in use. Returns what a click asked for and the line itself.
+fn choice_row(ui: &mut egui::Ui, name: &str, marked: bool, picked: bool, index: usize) -> (Option<Ask>, egui::Response) {
+    let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_choice", index))).sense(egui::Sense::click());
+    let row = ui.scope_builder(line, |ui| {
+        ui.set_min_width(ui.available_width());
+        let fill = light_if_picked(ui, picked);
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let fill = light_if_picked(ui, picked == index);
-            egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if current.as_ref() == Some(&choice) {
-                            ui.label(CURRENT);
-                        }
-                    });
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if marked {
+                        ui.label(CURRENT);
+                    }
                 });
             });
         });
-        if row.response.clicked() {
-            ask = Some(Ask::Use(index));
+    });
+    (row.response.clicked().then_some(Ask::Use(index)), row.response)
+}
+
+/// The choices for `opt`, under a back button and its name.
+fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
+    let mut ask = list_header(ui, opt);
+    let current = opt.chosen(prefs);
+    for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
+        let name = choice.name();
+        let (clicked, _) = choice_row(ui, &name, current.as_ref() == Some(&choice), picked == index, index);
+        if clicked.is_some() {
+            ask = clicked;
         }
     }
     ask
 }
 
+/// What a font list draws: the families the scan found (all of them), whether
+/// the scan is still running, the filter typed in the list, the row picked,
+/// and whether the arrows picked it (to bring it into view).
+struct FontList<'a> {
+    families: &'a [String],
+    loading: bool,
+    search: &'a mut String,
+    picked: usize,
+    follow: bool,
+}
+
+fn font_field_id() -> egui::Id {
+    egui::Id::new("lumen_options_font_field")
+}
+
+/// The font list: its own search box, "Default" (egui's own font, always
+/// first) and the installed families, narrowed by that search as it is typed.
+/// Returns what a click asked for and whether the search changed.
+fn font_list(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, list: FontList<'_>) -> (Option<Ask>, bool) {
+    let mut ask = list_header(ui, opt);
+    let mut typed = false;
+    ui.horizontal(|ui| {
+        crate::ui::icons::magnifier(ui);
+        let field = egui::TextEdit::singleline(&mut *list.search)
+            .id(font_field_id())
+            .hint_text(tr!("Search fonts…"))
+            .desired_width(f32::INFINITY)
+            .frame(egui::Frame::NONE)
+            .show(ui);
+        // The list's search keeps the keyboard while the list shows.
+        if !field.response.has_focus() {
+            field.response.request_focus();
+        }
+        typed = field.response.changed();
+    });
+    ui.separator();
+    let current = opt.family(prefs);
+    // Hundreds of families: the list scrolls like the rows, and the arrows
+    // bring the one they pick into view.
+    let room = (ui.ctx().content_rect().height() - CHROME).max(0.0);
+    egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+        let (clicked, row) = choice_row(ui, tr!("Default"), current.is_none(), list.picked == 0, 0);
+        if list.follow && list.picked == 0 {
+            row.scroll_to_me(None);
+        }
+        if clicked.is_some() {
+            ask = clicked;
+        }
+        let filter = list.search.to_lowercase();
+        for (index, family) in list.families.iter().filter(|family| family.to_lowercase().contains(&filter)).enumerate() {
+            // "Default" is the first line: the families come after it.
+            let (clicked, row) = choice_row(ui, family, current == Some(family.as_str()), list.picked == index + 1, index + 1);
+            if list.follow && list.picked == index + 1 {
+                row.scroll_to_me(None);
+            }
+            if clicked.is_some() {
+                ask = clicked;
+            }
+        }
+        if list.loading {
+            ui.weak(tr!("Loading fonts…"));
+        }
+    });
+    (ask, typed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appearance::DEFAULT_SPACING;
+    use crate::appearance::{DEFAULT_FONT_SIZE, DEFAULT_INSPECTOR_FONT_SIZE, DEFAULT_SPACING, INSPECTOR_FONT_SIZES, InspectorLayout};
+    use crate::fonts::Catalogue;
     use crate::ui::testing::run_on;
     use crate::ui::theme::Scheme;
     use eframe::egui::{Event, Key, Modifiers};
@@ -1145,6 +1359,13 @@ mod tests {
             Self::with(behavior, windows, Appearance::default())
         }
 
+        /// The window with the font families a font list offers: tests never
+        /// depend on the fonts installed on the machine that runs them.
+        fn fonts(mut self, families: &[&str]) -> Self {
+            self.options.catalogue = Catalogue::ready(families.iter().map(|family| (*family).to_owned()).collect());
+            self
+        }
+
         fn with(behavior: Behavior, windows: bool, appearance: Appearance) -> Self {
             let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), appearance, behavior, here: "/srv/work".into(), windows };
             window.options.open();
@@ -1177,20 +1398,30 @@ mod tests {
     const CHAR_KEY: &str = "Character Key Action";
     const STARTUP: &str = "Load On Startup";
     const NEW_TAB: &str = "New Tab Show";
+    const FONT: &str = "Font";
     const FONT_SIZE: &str = "Font Size";
+    const INSPECTOR_FONT: &str = "Inspector Font";
+    const INSPECTOR_FONT_SIZE: &str = "Inspector Font Size";
     const SPACING: &str = "Spacing";
     const ANIMATIONS: &str = "Animations";
     const ROUND_CORNERS: &str = "Round Corners";
     const TOOLTIPS: &str = "Show Tooltips";
-    const APPEARANCE_ROWS: [&str; 5] = [FONT_SIZE, SPACING, ANIMATIONS, ROUND_CORNERS, TOOLTIPS];
+    const INSPECTOR_LAYOUT: &str = "Inspector Layout";
+    const APPEARANCE_ROWS: [&str; 9] = [FONT, FONT_SIZE, INSPECTOR_FONT, INSPECTOR_FONT_SIZE, SPACING, ANIMATIONS, ROUND_CORNERS, TOOLTIPS, INSPECTOR_LAYOUT];
 
     #[test]
     fn the_appearance_rows_come_after_the_color_schemes_and_before_the_behavior_with_their_values() {
         let mut window = Window::appearing(Appearance::default());
         let texts = window.step(vec![]);
         for text in [
+            FONT,
+            "The system-installed font name that is applied to the entire UI.",
             FONT_SIZE,
             "Determines the scale of the whole UI.",
+            INSPECTOR_FONT,
+            "The system-installed font used when previewing text contents in the inspector.",
+            INSPECTOR_FONT_SIZE,
+            "Specifies the font size used to display text contents in the inspector.",
             SPACING,
             "Defines the space between items in a list.",
             ANIMATIONS,
@@ -1199,14 +1430,178 @@ mod tests {
             "Applies rounding to the corners of UI elements such as popups, buttons, and selections.",
             TOOLTIPS,
             "Show tooltips when hovering over files, folders and interface elements.",
+            INSPECTOR_LAYOUT,
+            "Default layout for opening the new inspector.",
         ] {
             at(&texts, text);
         }
         let tops: Vec<f32> = ["Color Scheme"].into_iter().chain(APPEARANCE_ROWS).chain([OVERSCROLL]).map(|t| at(&texts, t).top()).collect();
         assert!(tops.windows(2).all(|w| w[0] < w[1]), "in this order, between the schemes and the behavior: {tops:?}");
         at(&texts, "10");
+        at(&texts, "13");
         assert_eq!(texts.iter().filter(|(t, _)| t == "4").count(), 1, "the slider shows the Spacing");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "Default ›").count(), 2, "both font rows start on egui's own font");
+        at(&texts, "Auto ›");
         assert!(!painted(&texts, RESET), "all at their defaults");
+    }
+
+    /// Clicks the `nth` symbol of a row's control, top to bottom: the second
+    /// "+" is the Inspector Font Size's, the first the Font Size's.
+    fn stepper(window: &mut Window, nth: usize, symbol: &str) -> Texts {
+        let texts = window.step(vec![]);
+        let mut controls: Vec<egui::Pos2> = texts.iter().filter(|(text, _)| text == symbol).map(|(_, rect)| rect.center()).collect();
+        controls.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let pos = *controls.get(nth).unwrap_or_else(|| panic!("no {symbol:?} number {nth}: {texts:?}"));
+        window.step(click_at(pos));
+        window.step(vec![])
+    }
+
+    #[test]
+    fn the_font_row_opens_a_searchable_list_with_the_families_and_applies_the_chosen_one() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Cantarell", "DejaVu Sans", "Hack"]);
+        let list = window.click_on(FONT);
+        let tops: Vec<f32> = ["Default", "Cantarell", "DejaVu Sans", "Hack"].iter().map(|name| at(&list, name).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "Default first, then the families: {tops:?}");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "egui's own font is marked");
+        assert!(!painted(&list, "Inspector Font"), "the rows give way to the list");
+        // Typing narrows the families, in any case.
+        window.step(vec![Event::Text("SAN".into())]);
+        let filtered = window.step(vec![]);
+        assert!(painted(&filtered, "DejaVu Sans") && !painted(&filtered, "Hack") && !painted(&filtered, "Cantarell"), "{filtered:?}");
+        at(&filtered, "Default");
+        // Choosing it applies the family at once and marks it.
+        let list = window.click_on("DejaVu Sans");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("DejaVu Sans"));
+        assert!((at(&list, CURRENT).center().y - at(&list, "DejaVu Sans").center().y).abs() < 1.0, "the mark follows the choice");
+        let rows = window.back();
+        at(&rows, "DejaVu Sans ›");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.fonts.ui, None, "the reset icon puts egui's own font back");
+        at(&window.step(vec![]), "Default ›");
+    }
+
+    #[test]
+    fn down_and_enter_pick_a_family_and_the_pick_starts_on_the_one_in_use() {
+        let mut window = Window::appearing(Appearance { fonts: crate::fonts::Fonts { ui: Some("Hack".to_owned()), inspector: None }, ..Appearance::default() }).fonts(&["Cantarell", "Hack"]);
+        let list = window.click_on(FONT);
+        assert!((at(&list, CURRENT).center().y - at(&list, "Hack").center().y).abs() < 1.0, "the family in use is marked");
+        // The list opens on the family in use (Default, Cantarell, Hack): Up
+        // goes to Cantarell, Enter chooses it.
+        window.step(key(Key::ArrowUp));
+        window.step(key(Key::Enter));
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Cantarell"));
+        at(&window.back(), "Cantarell ›");
+    }
+
+    #[test]
+    fn the_arrows_bring_a_family_past_the_fold_into_view() {
+        let names: Vec<String> = (0..80).map(|index| format!("Family {index:02}")).collect();
+        let list: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut window = Window::appearing(Appearance::default()).fonts(&list);
+        let painted_list = window.click_on(FONT);
+        assert!(!painted(&painted_list, "Family 79"), "past the fold: the list scrolls");
+        for _ in 0..80 {
+            window.step(key(Key::ArrowDown));
+        }
+        // The scroll eases to the picked row over a frame or two.
+        for _ in 0..5 {
+            window.step(vec![]);
+        }
+        at(&window.step(vec![]), "Family 79");
+    }
+
+    #[test]
+    fn the_inspector_font_row_chooses_the_family_of_the_preview_alone() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Cantarell", "Hack"]);
+        let list = window.click_on(INSPECTOR_FONT);
+        at(&list, "Default");
+        window.click_on("Hack");
+        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some("Hack"));
+        assert_eq!(window.appearance.fonts.ui, None, "the UI's own family is left alone");
+        at(&window.back(), "Hack ›");
+    }
+
+    #[test]
+    fn a_font_list_says_so_while_the_scan_runs_and_keeps_the_families_for_the_session() {
+        let mut window = Window::appearing(Appearance::default());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        window.options.catalogue = Catalogue::Loading(receiver);
+        let list = window.click_on(FONT);
+        at(&list, "Loading fonts…");
+        assert!(!painted(&list, "Hack"), "nothing is listed yet");
+        assert!(painted(&list, "Default"), "egui's own font is always there");
+        sender.send(vec!["Hack".to_owned()]).unwrap();
+        let list = window.step(vec![]);
+        at(&list, "Hack");
+        assert!(!painted(&list, "Loading fonts…"), "the scan landed");
+        // Closing the window keeps the families: no second scan.
+        window.back();
+        window.step(key(Key::Escape));
+        assert!(!window.options.is_open());
+        window.options.open();
+        window.step(vec![]);
+        window.step(vec![]);
+        let list = window.click_on(FONT);
+        at(&list, "Hack");
+        assert!(!painted(&list, "Loading fonts…"), "the families were cached for the session");
+    }
+
+    #[test]
+    fn the_inspector_font_size_stepper_steps_within_its_own_range() {
+        let mut window = Window::appearing(Appearance::default());
+        let texts = window.step(vec![]);
+        at(&texts, "13");
+        stepper(&mut window, 1, "+");
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE + 1);
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the UI's own size is left alone");
+        let texts = window.step(vec![]);
+        assert_eq!(texts.iter().filter(|(text, _)| text == "14").count(), 1, "the stepper shows the size it set");
+        assert!(painted(&texts, RESET), "off its default, the row can be reset");
+        for _ in 0..20 {
+            stepper(&mut window, 1, "+");
+        }
+        assert_eq!(window.appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.end(), "the top end holds");
+        for _ in 0..30 {
+            stepper(&mut window, 1, LESS);
+        }
+        assert_eq!(window.appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.start(), "the bottom end holds");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
+    }
+
+    #[test]
+    fn the_inspector_layout_row_offers_auto_horizontal_and_vertical() {
+        let mut window = Window::appearing(Appearance::default());
+        at(&window.step(vec![]), "Auto ›");
+        let list = window.click_on(INSPECTOR_LAYOUT);
+        let tops: Vec<f32> = ["Auto", "Horizontal", "Vertical"].iter().map(|name| at(&list, name).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Auto").center().y).abs() < 1.0, "Auto is the default");
+        window.click_on("Vertical");
+        assert_eq!(window.appearance.inspector_layout, InspectorLayout::Vertical);
+        at(&window.back(), "Vertical ›");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.inspector_layout, InspectorLayout::Auto);
+    }
+
+    #[test]
+    fn the_arrows_go_to_the_search_not_a_number_row_while_it_has_text() {
+        let mut window = Window::appearing(Appearance::default());
+        window.step(vec![Event::Text("font".into())]);
+        // The second row the search leaves is Font Size, which holds a number.
+        window.step(key(Key::ArrowDown));
+        assert_eq!(window.options.picked, 1, "Font Size is picked");
+        let caret = |window: &Window| {
+            egui::text_edit::TextEditState::load(&window.ctx, field_id()).and_then(|state| state.cursor.char_range()).map(|range| range.primary.index.0)
+        };
+        assert_eq!(caret(&window), Some(4), "the caret is after what was typed");
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(caret(&window), Some(3), "left moves the caret, not the number");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the Font Size is left alone");
+        window.step(key(Key::ArrowRight));
+        assert_eq!(caret(&window), Some(4), "right moves it back");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
     }
 
     #[test]
@@ -1327,19 +1722,22 @@ mod tests {
             APPEARANCE_ROWS.map(|row| painted(&texts, row))
         };
         let only = |index: usize| {
-            let mut shown = [false; 5];
+            let mut shown = [false; 9];
             shown[index] = true;
             shown
         };
-        assert_eq!(rows("scale"), only(0), "Font Size: the scale of the whole UI");
-        assert_eq!(rows("tamaño"), only(0));
-        assert_eq!(rows("espacio"), only(1), "Spacing, in Spanish");
-        assert_eq!(rows("motion"), only(2));
-        assert_eq!(rows("animación"), only(2), "Spanish, any case");
-        assert_eq!(rows("ESQUINA"), only(3));
-        assert_eq!(rows("hover"), only(4));
-        assert_eq!(rows("corner"), only(3));
-        assert_eq!(rows("sugerencia"), only(4));
+        assert_eq!(rows("scale"), only(1), "Font Size: the scale of the whole UI");
+        assert_eq!(rows("escala"), only(1));
+        assert_eq!(rows("espacio"), only(4), "Spacing, in Spanish");
+        assert_eq!(rows("motion"), only(5));
+        assert_eq!(rows("animación"), only(5), "Spanish, any case");
+        assert_eq!(rows("ESQUINA"), only(6));
+        assert_eq!(rows("hover"), only(7));
+        assert_eq!(rows("corner"), only(6));
+        assert_eq!(rows("sugerencia"), only(7));
+        assert_eq!(rows("typeface"), only(0), "Font");
+        assert_eq!(rows("disposición"), only(8), "Inspector Layout, in Spanish");
+        assert_eq!(rows("tamaño"), [false, true, false, true, false, false, false, false, false], "both sizes, in Spanish");
     }
 
     #[test]
@@ -1523,7 +1921,7 @@ mod tests {
 
     /// Up or Down until `row` is picked: the rows in order, from the first.
     fn pick(window: &mut Window, row: Opt) {
-        let prefs = Prefs { schemes: window.schemes, appearance: window.appearance, behavior: window.behavior.clone() };
+        let prefs = Prefs { schemes: window.schemes, appearance: window.appearance.clone(), behavior: window.behavior.clone() };
         let index = listed(&prefs, "", window.windows).iter().position(|&o| o == row).unwrap();
         for _ in 0..index {
             window.step(key(Key::ArrowDown));

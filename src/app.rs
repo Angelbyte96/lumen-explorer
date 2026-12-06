@@ -1685,6 +1685,20 @@ fn apply_style(ctx: &egui::Context) {
     crate::appearance::Appearance::default().apply(ctx);
 }
 
+/// The preview panel: the inspector to the right (Horizontal) or along the
+/// bottom (Vertical), and Auto picks from the room the list and the inspector
+/// share. Returns the rect the panel took.
+fn show_preview_panel(ui: &mut egui::Ui, layout: crate::appearance::InspectorLayout, content: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    use crate::appearance::InspectorLayout;
+    let room = ui.available_rect_before_wrap().size();
+    let panel = match layout.resolved(room) {
+        // The bottom panel has its own id: the two sizes must not overwrite each other.
+        InspectorLayout::Vertical => egui::Panel::bottom("preview_bottom").resizable(true).default_size(room.y * 0.4).size_range(120.0..=(room.y * 0.75)),
+        _ => egui::Panel::right("preview").resizable(true).default_size(room.x * 0.4).size_range(200.0..=(room.x * 0.75)),
+    };
+    panel.show(ui, content).response.rect
+}
+
 impl LumenApp {
     pub fn new(ctx: &egui::Context, start: PathBuf, log: bool) -> Self {
         apply_style(ctx);
@@ -1828,6 +1842,11 @@ impl LumenApp {
         // After the scheme: it sets the corners and the cursor blink again.
         app.appearance = config.appearance;
         app.appearance.apply(ctx);
+        // The chosen fonts are read off the UI thread: the first frames show
+        // egui's own. Not under test: a test must not crawl the machine.
+        if !cfg!(test) {
+            crate::fonts::install_in_background(ctx, app.appearance.fonts.clone());
+        }
         app.behavior = config.behavior;
         // The places were named in English above: the first frame names them again.
         app.behavior.language.apply();
@@ -1900,7 +1919,7 @@ impl LumenApp {
             folder_views: self.folder_views.clone(),
             schemes: self.schemes,
             behavior: self.behavior.clone(),
-            appearance: self.appearance,
+            appearance: self.appearance.clone(),
         }
     }
 
@@ -4287,26 +4306,16 @@ impl eframe::App for LumenApp {
 
         self.sync_preview(&ctx);
         if self.preview_open {
-            let width = ui.available_width();
-            egui::Panel::right("preview")
-                .resizable(true)
-                .default_size(width * 0.4)
-                .size_range(200.0..=width * 0.75)
-                .show(ui, |ui| match (&mut self.preview, self.tab.view.selected_entry()) {
-                    (Some(pane), Some(entry)) => {
-                        ui::preview::show(
-                            ui,
-                            entry,
-                            self.tab.view.totals.get(&entry.path),
-                            pane,
-                            self.tab.view.filters(),
-                            self.tab.view.sort,
-                        );
-                    }
-                    _ => {
-                        ui.weak(tr!("Nothing selected"));
-                    }
-                });
+            let layout = self.appearance.inspector_layout;
+            let text_size = self.appearance.inspector_font_size;
+            show_preview_panel(ui, layout, |ui| match (&mut self.preview, self.tab.view.selected_entry()) {
+                (Some(pane), Some(entry)) => {
+                    ui::preview::show(ui, entry, self.tab.view.totals.get(&entry.path), pane, self.tab.view.filters(), self.tab.view.sort, text_size);
+                }
+                _ => {
+                    ui.weak(tr!("Nothing selected"));
+                }
+            });
         }
 
         let list = egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -4441,7 +4450,12 @@ impl eframe::App for LumenApp {
             self.handle_popup(&ctx, event);
         }
         // A scheme, an appearance option or a language chosen shows from now on; end_frame saves it with the other settings.
+        let fonts = self.appearance.fonts.clone();
         self.options.show(&ctx, &mut self.schemes, &mut self.appearance, &mut self.behavior, &current, cfg!(windows));
+        // A family chosen in Options is read off the UI thread too (not under test).
+        if !cfg!(test) && self.appearance.fonts != fonts {
+            crate::fonts::install_in_background(&ctx, self.appearance.fonts.clone());
+        }
         self.sync_show_system();
         self.rename_for_language();
         if let Some(i) = self.tab_search.show(&ctx, &self.tab_entries(Instant::now())) {
@@ -12024,5 +12038,30 @@ mod tests {
                 assert!(!opens_setup_at_start(first, origin, release), "{origin:?} first={first} release={release}");
             }
         }
+    }
+
+    #[test]
+    fn the_inspector_layout_puts_the_preview_on_the_side_it_picks() {
+        use crate::appearance::InspectorLayout;
+        let ctx = egui::Context::default();
+        let wide = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(900.0, 500.0));
+        let tall = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(500.0, 900.0));
+        let panel = |screen: egui::Rect, layout: InspectorLayout| {
+            let mut rect = egui::Rect::NOTHING;
+            crate::ui::testing::run_on(&ctx, screen, vec![], |ui| {
+                rect = show_preview_panel(ui, layout, |ui| {
+                    ui.label("preview");
+                });
+            });
+            rect
+        };
+        let right = panel(wide, InspectorLayout::Auto);
+        assert!(right.left() > wide.center().x, "Auto on a wide window: on the right: {right:?}");
+        assert!(right.height() > right.width(), "a right panel is tall: {right:?}");
+        let below = panel(tall, InspectorLayout::Auto);
+        assert!(below.top() > tall.center().y, "Auto on a tall one: below: {below:?}");
+        assert!(below.width() > below.height(), "a bottom panel is wide: {below:?}");
+        assert!(panel(tall, InspectorLayout::Horizontal).left() > tall.center().x, "a chosen side is not overruled");
+        assert!(panel(wide, InspectorLayout::Vertical).top() > wide.center().y);
     }
 }

@@ -3,10 +3,12 @@
 //! egui always starts with its own bundled fonts; this module lets a family the
 //! user picked in Options go first in the proportional (whole UI) or monospace
 //! (inspector preview) family, keeping egui's defaults behind it as fallback for
-//! missing glyphs and emoji.
+//! missing glyphs and emoji. Reading a whole system's fonts is slow, so it runs
+//! off the UI thread both for the list of families ([`Catalogue`]) and for
+//! applying the chosen ones ([`install_in_background`]).
 
-// The Options window wires this in next; until then nothing calls it.
-#![allow(dead_code)]
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use eframe::egui;
 
@@ -24,7 +26,8 @@ pub struct Fonts {
 ///
 /// Loading a whole system's fonts reads every font file on the disk, so it
 /// takes a while: callers run it off the UI thread and only come back with the
-/// list.
+/// list. A test never scans the machine, so this is left out of test builds.
+#[cfg(not(test))]
 pub fn installed() -> Vec<String> {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -100,14 +103,128 @@ pub fn definitions(
     (defs, missing)
 }
 
-/// Loads the system fonts and applies `chosen` to `ctx`. As slow as
-/// [`installed`], so callers run it off the UI thread too. Names it cannot load
-/// are ignored: those families keep egui's bundled font.
-pub fn install(ctx: &egui::Context, chosen: &Fonts) {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-    let (defs, _missing) = definitions(chosen, &db);
+/// `chosen` in `ctx`, from `db`: egui's fonts, with the chosen families first
+/// in theirs. The names it cannot load are left out, so those keep egui's
+/// bundled font.
+#[cfg(test)]
+fn install_with(ctx: &egui::Context, chosen: &Fonts, db: &fontdb::Database) {
+    let (defs, _missing) = definitions(chosen, db);
+    set(ctx, defs);
+}
+
+fn set(ctx: &egui::Context, defs: egui::FontDefinitions) {
     ctx.set_fonts(defs);
+    // egui takes the fonts at the start of a pass: make sure there is one.
+    ctx.request_repaint();
+}
+
+/// The latest font request: fonts built for an older one must not put that
+/// choice back. Held while a request's fonts are set, so a newer request can
+/// never land between the check and the setting.
+static LATEST: Mutex<u64> = Mutex::new(0);
+
+/// A new font request: it wins over every one before it.
+fn request() -> u64 {
+    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    *latest += 1;
+    *latest
+}
+
+/// Sets `defs` in `ctx` if `generation` is still the latest request; false
+/// (and nothing set) when a newer one came meanwhile.
+fn set_if_latest(ctx: &egui::Context, generation: u64, defs: egui::FontDefinitions) -> bool {
+    let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    if *latest != generation {
+        return false;
+    }
+    set(ctx, defs);
+    true
+}
+
+/// Applies `chosen` to `ctx` off the UI thread: the frames until it lands keep
+/// egui's own fonts (one or two is enough), and a family that is missing falls
+/// back to them silently.
+pub fn install_in_background(ctx: &egui::Context, chosen: Fonts) {
+    // Every request wins over the scans still running.
+    let generation = request();
+    if chosen == Fonts::default() {
+        // Back to egui's own fonts: no scan needs to run for that.
+        set_if_latest(ctx, generation, egui::FontDefinitions::default());
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        // Chosen again while this ran: that choice has its own scan.
+        let (defs, _missing) = definitions(&chosen, &db);
+        set_if_latest(&ctx, generation, defs);
+    });
+}
+
+/// The installed families, read once per session by a background thread.
+/// `Idle` until a font list opens, then `Loading` while the scan runs, then
+/// `Ready` with the families (injected instead under test, which must not
+/// crawl the machine).
+#[derive(Debug, Default)]
+pub enum Catalogue {
+    #[default]
+    Idle,
+    Loading(Receiver<Vec<String>>),
+    Ready(Vec<String>),
+}
+
+impl Catalogue {
+    /// The families, once the scan landed.
+    pub fn ready(families: Vec<String>) -> Self {
+        Self::Ready(families)
+    }
+
+    /// The families, or `None` while the scan runs.
+    pub fn families(&self) -> Option<&[String]> {
+        match self {
+            Self::Ready(families) => Some(families),
+            Self::Idle | Self::Loading(_) => None,
+        }
+    }
+
+    /// Whether the scan is still running.
+    pub fn loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+
+    /// Starts the scan on its own thread, unless it has started or landed.
+    pub fn start(&mut self) {
+        if !matches!(self, Self::Idle) {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        #[cfg(not(test))]
+        std::thread::spawn(move || {
+            let _ = sender.send(installed());
+        });
+        // A test must not crawl the machine: it sets the families itself.
+        #[cfg(test)]
+        drop(sender);
+        *self = Self::Loading(receiver);
+    }
+
+    /// Takes the families when the scan just landed; true when it did.
+    pub fn poll(&mut self) -> bool {
+        let Self::Loading(receiver) = self else { return false };
+        match receiver.try_recv() {
+            Ok(families) => {
+                *self = Self::ready(families);
+                true
+            }
+            // The thread is gone without a list: the fonts stay egui's own.
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::ready(Vec::new());
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+        }
+    }
 }
 
 /// The bytes and face index of `family`'s Regular face, or of its first face
@@ -256,5 +373,62 @@ mod tests {
         assert!(missing.is_empty());
         assert_eq!(defs.families, defaults.families);
         assert_eq!(defs.font_data.len(), defaults.font_data.len());
+    }
+
+    /// A context that has run once (egui builds its fonts then) with a frame.
+    fn a_context_with_fonts() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+        ctx
+    }
+
+    #[test]
+    fn installing_puts_the_chosen_families_first_in_the_context() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let mut names = families(&db).into_iter();
+        let (ui, inspector) = (names.next().expect("a family"), names.next().expect("another"));
+        let chosen = Fonts { ui: Some(ui.clone()), inspector: Some(inspector.clone()) };
+
+        install_with(&ctx, &chosen, &db);
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+
+        let defs = ctx.fonts(|fonts| fonts.definitions().clone());
+        assert_eq!(defs.families[&FontFamily::Proportional].first(), Some(&format!("{ui} (Lumen)")));
+        assert_eq!(defs.families[&FontFamily::Monospace].first(), Some(&format!("{inspector} (Lumen)")));
+        // Back to egui's own fonts.
+        install_with(&ctx, &Fonts::default(), &db);
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+        assert_eq!(ctx.fonts(|fonts| fonts.definitions().clone()).families, egui::FontDefinitions::default().families);
+    }
+
+    #[test]
+    fn fonts_built_for_an_older_choice_never_replace_a_newer_one() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let ui = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(ui), inspector: None }, &db);
+        let first = request();
+        // Back to Default meanwhile: that newer request lands first.
+        let second = request();
+        assert!(set_if_latest(&ctx, second, egui::FontDefinitions::default()));
+        assert!(!set_if_latest(&ctx, first, older), "the older fonts are dropped");
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+        assert_eq!(ctx.fonts(|fonts| fonts.definitions().clone()).families, egui::FontDefinitions::default().families);
+    }
+
+    #[test]
+    fn the_catalogue_runs_once_and_keeps_what_it_found() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut catalogue = Catalogue::Loading(rx);
+        catalogue.start(); // already running: nothing to start
+        assert!(catalogue.loading());
+        assert_eq!(catalogue.families(), None, "nothing until it lands");
+        tx.send(vec!["Hack".to_owned()]).unwrap();
+        assert!(catalogue.poll(), "it landed");
+        assert!(!catalogue.loading());
+        assert_eq!(catalogue.families(), Some(&["Hack".to_owned()][..]));
+        assert!(!catalogue.poll(), "a second look changes nothing");
+        assert_eq!(Catalogue::ready(vec!["Hack".to_owned()]).families(), catalogue.families());
     }
 }

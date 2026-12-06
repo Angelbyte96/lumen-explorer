@@ -1,7 +1,9 @@
 //! The Options window's appearance options: the scale of the whole interface
 //! (Font Size), the space between the items of a list (Spacing), rounded
-//! corners, animations and tooltips. They are applied to egui's style after
-//! the color scheme, whose visuals they adjust.
+//! corners, animations and tooltips, the fonts, and the inspector's size and
+//! side. They are applied to egui's style after the color scheme, whose
+//! visuals they adjust; the fonts are loaded off the UI thread (see
+//! [`crate::fonts`]).
 //!
 //! File Pilot's ranges are not known yet (they are in its code, not in its
 //! strings): Lumen's are its own, chosen so the defaults look as Lumen did
@@ -11,10 +13,18 @@ use std::ops::RangeInclusive;
 
 use eframe::egui;
 
+use crate::fonts::Fonts;
+use crate::i18n::tr;
+
 /// Font Size: the stepper's range. The default is Lumen's usual size; each
 /// step scales the whole interface by a tenth of it.
 pub const FONT_SIZES: RangeInclusive<u8> = 6..=16;
 pub const DEFAULT_FONT_SIZE: u8 = 10;
+/// Inspector Font Size: the stepper's range. The default is egui's own
+/// `TextStyle::Monospace` size (13 points), which is what the preview showed
+/// before the option existed.
+pub const INSPECTOR_FONT_SIZES: RangeInclusive<u8> = 6..=24;
+pub const DEFAULT_INSPECTOR_FONT_SIZE: u8 = 13;
 /// Spacing: the slider's range, in points between the items of a list.
 pub const SPACINGS: RangeInclusive<u8> = 0..=10;
 pub const DEFAULT_SPACING: u8 = 4;
@@ -32,18 +42,84 @@ fn subtle_scroll() -> egui::style::ScrollAnimation {
     egui::style::ScrollAnimation::new(2000.0, egui::Rangef::new(0.05, 0.09))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where the inspector (the preview panel) opens: to the right of the list,
+/// below it, or the side the room favors (File Pilot's Inspector Layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectorLayout {
+    /// Beside the list while the room is wider than tall, below it otherwise.
+    #[default]
+    Auto,
+    /// The inspector to the right.
+    Horizontal,
+    /// The inspector below.
+    Vertical,
+}
+
+impl InspectorLayout {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Horizontal, Self::Vertical];
+
+    /// Its line in the list of choices.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => tr!("Auto"),
+            Self::Horizontal => tr!("Horizontal"),
+            Self::Vertical => tr!("Vertical"),
+        }
+    }
+
+    /// The word the settings file keeps.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|layout| layout.key() == key)
+    }
+
+    /// The side this layout picks for `room`, the space the list and the
+    /// inspector share: Auto's choice, or the one chosen.
+    pub fn resolved(self, room: egui::Vec2) -> Self {
+        match self {
+            Self::Auto if room.x > room.y => Self::Horizontal,
+            Self::Auto => Self::Vertical,
+            side => side,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
     pub font_size: u8,
     pub spacing: u8,
     pub round_corners: bool,
     pub animations: bool,
     pub tooltips: bool,
+    /// The families chosen for the whole UI and for the inspector's preview;
+    /// egui's bundled ones for `None`. [`Appearance::apply`] leaves them to
+    /// [`crate::fonts`], which loads them off the UI thread.
+    pub fonts: Fonts,
+    /// The size of the inspector's text contents, in points.
+    pub inspector_font_size: u8,
+    /// Where the inspector opens.
+    pub inspector_layout: InspectorLayout,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { font_size: DEFAULT_FONT_SIZE, spacing: DEFAULT_SPACING, round_corners: true, animations: true, tooltips: true }
+        Self {
+            font_size: DEFAULT_FONT_SIZE,
+            spacing: DEFAULT_SPACING,
+            round_corners: true,
+            animations: true,
+            tooltips: true,
+            fonts: Fonts::default(),
+            inspector_font_size: DEFAULT_INSPECTOR_FONT_SIZE,
+            inspector_layout: InspectorLayout::Auto,
+        }
     }
 }
 
@@ -202,5 +278,37 @@ mod tests {
     fn show_tooltips_off_hides_every_tooltip() {
         assert!(tooltip_shows(Appearance::default()), "the test shows one with them on");
         assert!(!tooltip_shows(Appearance { tooltips: false, ..Appearance::default() }));
+    }
+
+    #[test]
+    fn the_inspector_font_size_starts_at_egui_s_monospace_size() {
+        let monospace = egui::Style::default().text_styles[&egui::TextStyle::Monospace].size;
+        assert_eq!(f32::from(DEFAULT_INSPECTOR_FONT_SIZE), monospace.round(), "the size the preview shows today");
+        assert_eq!((*INSPECTOR_FONT_SIZES.start(), *INSPECTOR_FONT_SIZES.end()), (6, 24));
+        assert!(INSPECTOR_FONT_SIZES.contains(&DEFAULT_INSPECTOR_FONT_SIZE));
+    }
+
+    #[test]
+    fn the_default_appearance_uses_egui_s_fonts_and_picks_the_inspector_s_side() {
+        let default = Appearance::default();
+        assert_eq!(default.fonts, crate::fonts::Fonts::default(), "egui's own fonts");
+        assert_eq!(default.inspector_layout, InspectorLayout::Auto);
+        assert_eq!(default.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
+        let (wide, tall) = (egui::vec2(900.0, 400.0), egui::vec2(400.0, 900.0));
+        assert_eq!(InspectorLayout::Auto.resolved(wide), InspectorLayout::Horizontal, "a wide list area puts the inspector on the right");
+        assert_eq!(InspectorLayout::Auto.resolved(tall), InspectorLayout::Vertical, "a tall one puts it below");
+        assert_eq!(InspectorLayout::Auto.resolved(egui::vec2(500.0, 500.0)), InspectorLayout::Vertical, "as wide as tall is not wider");
+        assert_eq!(InspectorLayout::Horizontal.resolved(tall), InspectorLayout::Horizontal, "a chosen side holds");
+        assert_eq!(InspectorLayout::Vertical.resolved(wide), InspectorLayout::Vertical);
+    }
+
+    #[test]
+    fn each_inspector_layout_is_kept_as_a_word() {
+        for layout in InspectorLayout::ALL {
+            assert_eq!(InspectorLayout::from_key(layout.key()), Some(layout));
+        }
+        assert_eq!(InspectorLayout::from_key("below"), None);
+        let names: Vec<&str> = InspectorLayout::ALL.iter().map(|layout| layout.name()).collect();
+        assert_eq!(names, ["Auto", "Horizontal", "Vertical"]);
     }
 }
