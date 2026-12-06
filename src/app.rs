@@ -1651,6 +1651,9 @@ pub struct LumenApp {
     preview: Option<PreviewPane>,
     /// The color schemes in use (Options window).
     schemes: ui::theme::Schemes,
+    /// The appearance options (Options window): scale, spacing, corners,
+    /// animations and tooltips.
+    appearance: crate::appearance::Appearance,
     /// The behavior options (Options window).
     behavior: crate::behavior::Behavior,
     /// The Options window (Ctrl+,).
@@ -1672,16 +1675,14 @@ fn use_up_activation(ctx: &egui::Context) {
     });
 }
 
-/// Global look and feel. Scroll animations are kept subtle (50-90 ms) so the
-/// keyboard feels instant; list-wide changes skip them entirely (see [`Scroll`]).
+/// Global look and feel: Lumen's appearance options at their defaults, and
+/// scroll animations kept subtle (50-90 ms) so the keyboard feels instant;
+/// list-wide changes skip them entirely (see [`Scroll`]).
 fn apply_style(ctx: &egui::Context) {
     // Ctrl+Plus / Ctrl+Minus move the view slider (Action::ZoomIn), they do
     // not zoom the whole window as egui would.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.all_styles_mut(|style| {
-        style.scroll_animation =
-            egui::style::ScrollAnimation::new(2000.0, egui::Rangef::new(0.05, 0.09));
-    });
+    crate::appearance::Appearance::default().apply(ctx);
 }
 
 impl LumenApp {
@@ -1773,6 +1774,7 @@ impl LumenApp {
             previewer: Previewer::new(),
             preview: None,
             schemes: ui::theme::Schemes::default(),
+            appearance: crate::appearance::Appearance::default(),
             behavior: crate::behavior::Behavior::default(),
             options: ui::options::Options::default(),
             tab_search: ui::tab_search::TabSearch::default(),
@@ -1823,6 +1825,9 @@ impl LumenApp {
         app.maximized = config.maximized;
         app.schemes = config.schemes;
         app.schemes.apply(ctx);
+        // After the scheme: it sets the corners and the cursor blink again.
+        app.appearance = config.appearance;
+        app.appearance.apply(ctx);
         app.behavior = config.behavior;
         // The places were named in English above: the first frame names them again.
         app.behavior.language.apply();
@@ -1895,6 +1900,7 @@ impl LumenApp {
             folder_views: self.folder_views.clone(),
             schemes: self.schemes,
             behavior: self.behavior.clone(),
+            appearance: self.appearance,
         }
     }
 
@@ -4434,8 +4440,8 @@ impl eframe::App for LumenApp {
         if let Some(event) = self.path_popup.show(&ctx, list.response.rect, &current, home.as_deref(), filters, || self.visits.scores(unix_now())) {
             self.handle_popup(&ctx, event);
         }
-        // A scheme or a language chosen shows from now on; end_frame saves it with the other settings.
-        self.options.show(&ctx, &mut self.schemes, &mut self.behavior, &current, cfg!(windows));
+        // A scheme, an appearance option or a language chosen shows from now on; end_frame saves it with the other settings.
+        self.options.show(&ctx, &mut self.schemes, &mut self.appearance, &mut self.behavior, &current, cfg!(windows));
         self.sync_show_system();
         self.rename_for_language();
         if let Some(i) = self.tab_search.show(&ctx, &self.tab_entries(Instant::now())) {

@@ -3,8 +3,10 @@
 //! one `key = value` per line, readable and editable by hand.
 //! Unknown keys and broken lines are ignored, so a bad edit never stops Lumen.
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::appearance::{Appearance, FONT_SIZES, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::i18n::Language;
 use crate::app::{Sort, SortColumn};
@@ -45,6 +47,9 @@ pub struct Config {
     pub schemes: Schemes,
     /// The Options window's behavior options.
     pub behavior: Behavior,
+    /// The Options window's appearance options: scale, spacing, corners,
+    /// animations and tooltips.
+    pub appearance: Appearance,
 }
 
 impl Default for Config {
@@ -67,6 +72,7 @@ impl Default for Config {
             folder_views: FolderViews::default(),
             schemes: Schemes::default(),
             behavior: Behavior::default(),
+            appearance: Appearance::default(),
         }
     }
 }
@@ -112,6 +118,11 @@ impl Config {
                 "language" => config.behavior.language = Language::from_key(value).unwrap_or(config.behavior.language),
                 "show_file_extension" => config.behavior.show_extensions = parse_bool(value).unwrap_or(config.behavior.show_extensions),
                 "show_system_files" => config.behavior.show_system = parse_bool(value).unwrap_or(config.behavior.show_system),
+                "font_size" => config.appearance.font_size = parse_range(value, FONT_SIZES).unwrap_or(config.appearance.font_size),
+                "spacing" => config.appearance.spacing = parse_range(value, SPACINGS).unwrap_or(config.appearance.spacing),
+                "round_corners" => config.appearance.round_corners = parse_bool(value).unwrap_or(config.appearance.round_corners),
+                "animations" => config.appearance.animations = parse_bool(value).unwrap_or(config.appearance.animations),
+                "show_tooltips" => config.appearance.tooltips = parse_bool(value).unwrap_or(config.appearance.tooltips),
                 _ => {}
             }
         }
@@ -186,6 +197,22 @@ impl Config {
         }
         if behavior.show_system != default.show_system {
             text += &format!("show_system_files = {}\n", behavior.show_system);
+        }
+        let (appearance, default) = (self.appearance, Appearance::default());
+        if appearance.font_size != default.font_size {
+            text += &format!("font_size = {}\n", appearance.font_size);
+        }
+        if appearance.spacing != default.spacing {
+            text += &format!("spacing = {}\n", appearance.spacing);
+        }
+        if appearance.round_corners != default.round_corners {
+            text += &format!("round_corners = {}\n", appearance.round_corners);
+        }
+        if appearance.animations != default.animations {
+            text += &format!("animations = {}\n", appearance.animations);
+        }
+        if appearance.tooltips != default.tooltips {
+            text += &format!("show_tooltips = {}\n", appearance.tooltips);
         }
         for path in self.bookmarks.iter().filter_map(|p| one_line(p)) {
             text += &format!("bookmark = {path}\n");
@@ -297,6 +324,22 @@ impl Config {
         }
         if was.language != now.language {
             kept.language = now.language;
+        }
+        let (was, now, kept) = (before.appearance, after.appearance, &mut merged.appearance);
+        if was.font_size != now.font_size {
+            kept.font_size = now.font_size;
+        }
+        if was.spacing != now.spacing {
+            kept.spacing = now.spacing;
+        }
+        if was.round_corners != now.round_corners {
+            kept.round_corners = now.round_corners;
+        }
+        if was.animations != now.animations {
+            kept.animations = now.animations;
+        }
+        if was.tooltips != now.tooltips {
+            kept.tooltips = now.tooltips;
         }
         if (&before.tabs, before.active_tab) != (&after.tabs, after.active_tab) {
             (merged.tabs, merged.active_tab) = (after.tabs.clone(), after.active_tab);
@@ -465,6 +508,13 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
+/// A whole number, clamped to `range`: one past either end is taken as that
+/// end, so a hand-edited file still gives a usable value.
+fn parse_range(value: &str, range: RangeInclusive<u8>) -> Option<u8> {
+    let number: i64 = value.parse().ok()?;
+    Some(number.clamp(i64::from(*range.start()), i64::from(*range.end())) as u8)
+}
+
 /// "size desc", "name asc".
 /// Every column, in the list's order.
 const SORT_COLUMNS: [SortColumn; 6] = [
@@ -564,7 +614,43 @@ mod tests {
             folder_views: FolderViews::default(),
             schemes: Schemes::default(),
             behavior: Behavior::default(),
+            appearance: Appearance { font_size: 12, spacing: 7, round_corners: false, animations: false, tooltips: false },
         }
+    }
+
+    #[test]
+    fn the_appearance_options_are_kept_as_numbers_and_switches() {
+        let appearance = Appearance { font_size: 12, spacing: 7, round_corners: false, animations: false, tooltips: false };
+        let lines = "font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\n";
+        assert_eq!(Config::parse(lines).appearance, appearance);
+        let written = Config { appearance, ..Config::default() }.to_text();
+        assert!(written.contains(lines), "{written}");
+        assert_eq!(Config::parse(&written).appearance, appearance);
+        let defaults = Config::default().to_text();
+        for key in ["font_size", "spacing", "round_corners", "animations", "show_tooltips"] {
+            assert!(!defaults.contains(key), "the defaults: no {key} line");
+        }
+        // A number past either end of its range is taken as that end.
+        assert_eq!(Config::parse("font_size = 99\n").appearance.font_size, *FONT_SIZES.end());
+        assert_eq!(Config::parse("font_size = 1\n").appearance.font_size, *FONT_SIZES.start());
+        assert_eq!(Config::parse("spacing = -4\n").appearance.spacing, *SPACINGS.start());
+        assert_eq!(Config::parse("spacing = 40\n").appearance.spacing, *SPACINGS.end());
+        // What is not a number or a switch keeps the default.
+        let broken = Config::parse("font_size = big\nspacing =\nround_corners = maybe\nanimations = 2\nshow_tooltips = yes\n");
+        assert_eq!(broken.appearance, Appearance::default());
+        let one = Appearance { animations: false, ..Appearance::default() };
+        let written = Config { appearance: one, ..Config::default() }.to_text();
+        assert!(written.contains("animations = false\n") && !written.contains("tooltips") && !written.contains("font_size"), "only what differs: {written}");
+    }
+
+    #[test]
+    fn an_appearance_option_changed_here_does_not_undo_one_changed_in_another_window() {
+        let before = Config::default();
+        let here = Config { appearance: Appearance { font_size: 14, ..Appearance::default() }, ..before.clone() };
+        let disk = Config { appearance: Appearance { spacing: 9, tooltips: false, ..Appearance::default() }, ..before.clone() };
+        let merged = Config::merge(&disk, &before, &here).appearance;
+        assert_eq!(merged, Appearance { font_size: 14, spacing: 9, tooltips: false, ..Appearance::default() });
+        assert_eq!(Config::merge(&disk, &before, &before).appearance, disk.appearance, "nothing changed here: the other window's stays");
     }
 
     #[test]
@@ -652,6 +738,7 @@ mod tests {
         assert!(text.contains("bookmark = /srv/my files\n"), "{text}");
         assert!(text.contains("tab = /home/u\ntab = /srv/my files\nactive_tab = 1\n"), "{text}");
         assert!(text.contains("visited = 2.5 1760000000 /home/u/Descargas\nvisited = 0.1 1 /srv/my files\n"), "{text}");
+        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\n"), "{text}");
         assert_eq!(Config::parse(&text), sample());
         assert_eq!(Config::parse(&Config::default().to_text()), Config::default());
     }

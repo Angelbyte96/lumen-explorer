@@ -173,7 +173,7 @@ pub fn show(ctx: &egui::Context, prompt: &Prompt) -> Option<Confirm> {
 fn card(ui: &mut egui::Ui, subject: &Subject) {
     egui::Frame::new()
         .fill(theme::card(ui.visuals()))
-        .corner_radius(6.0)
+        .corner_radius(theme::corners(ui.visuals(), 6))
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());

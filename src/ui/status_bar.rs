@@ -64,7 +64,7 @@ fn island(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::new()
         .fill(style.visuals.window_fill)
         .stroke(style.visuals.widgets.noninteractive.bg_stroke)
-        .corner_radius(8.0)
+        .corner_radius(crate::ui::theme::corners(&style.visuals, 8))
         .inner_margin(egui::Margin::symmetric(8, ISLAND_MARGIN))
 }
 
@@ -162,7 +162,7 @@ fn filter_bar(ui: &mut egui::Ui, filter: &str, items: usize, caret: bool) {
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .stroke(ui.visuals().widgets.inactive.bg_stroke)
-        .corner_radius(4.0)
+        .corner_radius(crate::ui::theme::corners(ui.visuals(), 4))
         .inner_margin(egui::Margin::symmetric(6, 1))
         .show(ui, |ui| {
             ui.set_min_width(180.0);
