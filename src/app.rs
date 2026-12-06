@@ -3318,10 +3318,15 @@ impl LumenApp {
     /// Ends every frame: remembers whether the window is maximized and its
     /// size (the restored one while maximized), then saves the settings if they changed.
     fn end_frame(&mut self, ctx: &egui::Context) {
-        let (inner, maximized) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized));
+        // The size is kept unzoomed: the window opens before the Font Size's
+        // zoom applies, so a zoomed size would grow (or shrink) it on every start.
+        let (inner, maximized, zoom) = ctx.input(|i| {
+            let native = i.viewport().native_pixels_per_point.unwrap_or(i.pixels_per_point);
+            (i.viewport().inner_rect, i.viewport().maximized, i.pixels_per_point / native)
+        });
         self.maximized = maximized.unwrap_or(self.maximized);
         if let Some(rect) = inner.filter(|_| !self.maximized) {
-            self.window = Some([rect.width(), rect.height()]);
+            self.window = Some([rect.width() * zoom, rect.height() * zoom]);
         }
         self.save_settings(false);
     }
@@ -7987,6 +7992,26 @@ mod tests {
         let written = Config::load(&path).unwrap();
         assert_eq!((written.window, written.maximized), (Some([900.0, 600.0]), true));
         assert!(app.saved.window.is_some() && app.saved.maximized, "what was written is what is saved");
+    }
+
+    #[test]
+    fn the_window_size_is_remembered_unzoomed_so_a_smaller_font_does_not_grow_it_on_every_start() {
+        let (ctx, mut app, _) = app_in("app-window-zoomed");
+        // Font Size 8 zooms the interface to 0.8: a window 960x640 points wide
+        // before the zoom spans 1200x800 zoomed points. The window opens
+        // before the zoom applies, so the unzoomed size is the one to keep.
+        ctx.set_zoom_factor(0.8);
+        let mut input = egui::RawInput::default();
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.native_pixels_per_point = Some(1.25);
+        info.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        info.maximized = Some(false);
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| app.end_frame(ui.ctx()));
+            output.textures_delta.clear();
+        }
+        let [w, h] = app.window.unwrap();
+        assert!((w - 960.0).abs() < 0.01 && (h - 640.0).abs() < 0.01, "{w}x{h}");
     }
 
     #[test]
