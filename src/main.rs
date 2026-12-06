@@ -12,6 +12,7 @@ mod drag;
 #[cfg(not(windows))]
 mod file_manager1;
 mod folder_views;
+mod fonts;
 mod format;
 #[cfg(not(windows))]
 mod icon_names;
