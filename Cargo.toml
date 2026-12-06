@@ -20,6 +20,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # and what winit's main thread uses. The feature does nothing elsewhere.
 trash = { version = "5", default-features = false, features = ["coinit_apartmentthreaded"] }
 notify = "8"
+# Lists the installed system fonts (Options > Font / Inspector Font) and hands
+# the chosen family's bytes to egui (src/fonts.rs). Pure Rust, without the
+# fontconfig feature: it scans the usual font directories itself, so there is
+# no C fontconfig dependency.
+fontdb = { version = "0.24", default-features = false, features = [
+    "fs",
+    "memmap",
+] }
 # Pure-Rust decoders only, for the preview panel and thumbnails.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 # Draws SVG files (thumbnails, preview panel) and, on Linux, the icon theme's

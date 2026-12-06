@@ -260,7 +260,7 @@ fn aim(ctx: &egui::Context, drag: &Arc<Drag>, target: &Path, mode: Mode, preferr
 /// A folder that takes the drop: filled and ringed.
 pub fn lit_shape(ctx: &egui::Context, rect: Rect) -> egui::Shape {
     let visuals = ctx.global_style().visuals.clone();
-    egui::Shape::Rect(egui::epaint::RectShape::new(rect, 4.0, lit_fill(&visuals), visuals.selection.stroke, egui::StrokeKind::Inside))
+    egui::Shape::Rect(egui::epaint::RectShape::new(rect, crate::ui::theme::corners(&visuals, 4), lit_fill(&visuals), visuals.selection.stroke, egui::StrokeKind::Inside))
 }
 
 /// The fill of a folder that takes the drop.

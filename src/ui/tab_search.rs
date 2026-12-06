@@ -199,7 +199,7 @@ fn tab_row(ui: &mut egui::Ui, entry: &Entry, index: usize, picked: bool) -> egui
     ui.scope_builder(line, |ui| {
         ui.set_min_width(ui.available_width());
         let fill = if picked { crate::ui::theme::row_picked(ui.visuals()) } else { egui::Color32::TRANSPARENT };
-        egui::Frame::new().fill(fill).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 crate::ui::icons::folder(ui);

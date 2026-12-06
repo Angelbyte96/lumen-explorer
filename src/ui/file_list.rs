@@ -770,10 +770,13 @@ pub fn picked_cell_slot(ui: &egui::Ui) -> (egui::layers::ShapeIdx, egui::Rect) {
 /// no border.
 pub fn paint_picked_cells(response: &egui::Response, clip: egui::Rect, slots: Vec<(egui::layers::ShapeIdx, egui::Rect)>) {
     let Some(last) = slots.len().checked_sub(1) else { return };
-    let fill = crate::ui::theme::row_picked(&response.ctx.global_style().visuals);
+    let style = response.ctx.global_style();
+    let fill = crate::ui::theme::row_picked(&style.visuals);
+    // Square while Round Corners is off, like the rest of the window.
+    let end = if crate::ui::theme::rounded(&style.visuals) { 4 } else { 0 };
     let painter = egui::Painter::new(response.ctx.clone(), response.layer_id, clip);
     for (k, (slot, cell)) in slots.into_iter().enumerate() {
-        let (left, right) = (if k == 0 { 4 } else { 0 }, if k == last { 4 } else { 0 });
+        let (left, right) = (if k == 0 { end } else { 0 }, if k == last { end } else { 0 });
         let corners = egui::CornerRadius { nw: left, sw: left, ne: right, se: right };
         painter.set(slot, egui::Shape::rect_filled(cell, corners, fill));
     }
@@ -2096,6 +2099,41 @@ pub(crate) mod tests {
         let colour = |t: &egui::epaint::TextShape| t.galley.job.sections[0].format.color;
         assert_eq!(colour(&b), colour(&name(other)));
         assert_eq!(b.override_text_color, None);
+    }
+
+    #[test]
+    fn a_picked_rows_selection_is_square_while_round_corners_is_off() {
+        for (round_corners, square) in [(true, false), (false, true)] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(crate::ui::theme::Scheme::Gentleman.visuals(egui::Theme::Dark));
+            crate::appearance::Appearance { round_corners, ..crate::appearance::Appearance::default() }.apply(&ctx);
+            let mut view = listed(&["a.txt", "b.txt"]);
+            view.select_row(1);
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        show(ui, &view, &[], Sizes::default(), None, None, &FileIcons::default());
+                    });
+                });
+                output.textures_delta.clear();
+                shapes = flattened(output.shapes);
+            }
+            let fill = crate::ui::theme::row_picked(&ctx.global_style().visuals);
+            let ends: Vec<egui::CornerRadius> = shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == fill => Some(r.corner_radius),
+                    _ => None,
+                })
+                .collect();
+            assert!(!ends.is_empty(), "the picked row is lit");
+            if square {
+                assert!(ends.iter().all(|c| *c == egui::CornerRadius::ZERO), "round corners off: square, {ends:?}");
+            } else {
+                assert!(ends.iter().any(|c| *c != egui::CornerRadius::ZERO), "round corners on: the row's ends are rounded, {ends:?}");
+            }
+        }
     }
 
     #[test]

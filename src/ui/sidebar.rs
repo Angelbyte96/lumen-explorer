@@ -374,7 +374,7 @@ fn item(ui: &mut egui::Ui, icon: ItemIcon, theme: &'static str, label: &str, hin
         response.contains_pointer().then(|| crate::ui::theme::row_hover(ui.visuals()))
     };
     if let Some(fill) = fill {
-        ui.painter().set(backdrop, egui::Shape::rect_filled(response.rect, egui::CornerRadius::same(3), fill));
+        ui.painter().set(backdrop, egui::Shape::rect_filled(response.rect, crate::ui::theme::corners(ui.visuals(), 3), fill));
     }
     response.on_hover_text(hint)
 }

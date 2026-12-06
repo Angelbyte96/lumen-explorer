@@ -572,7 +572,7 @@ fn hints(ui: &mut egui::Ui) {
             for key in keys {
                 egui::Frame::new()
                     .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(3)
+                    .corner_radius(crate::ui::theme::corners(ui.visuals(), 3))
                     .inner_margin(egui::Margin::symmetric(4, 0))
                     .show(ui, |ui| ui.small(*key));
             }

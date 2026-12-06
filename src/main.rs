@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod appearance;
 #[cfg(not(windows))]
 mod apps;
 mod open_here;
@@ -12,6 +13,7 @@ mod drag;
 #[cfg(not(windows))]
 mod file_manager1;
 mod folder_views;
+mod fonts;
 mod format;
 #[cfg(not(windows))]
 mod icon_names;

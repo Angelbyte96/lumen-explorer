@@ -30,8 +30,9 @@ pub mod view_size;
 use eframe::egui;
 
 /// The panels whose border drags to resize them: egui makes that border a
-/// Tab stop although it does nothing with keys.
-pub const RESIZABLE_PANELS: [&str; 2] = ["sidebar", "preview"];
+/// Tab stop although it does nothing with keys. The inspector's panel is a
+/// right one or a bottom one (Inspector Layout), hence its two ids.
+pub const RESIZABLE_PANELS: [&str; 3] = ["sidebar", "preview", "preview_bottom"];
 
 /// Passes the keyboard focus over a panel's resize border, the way Tab or
 /// Shift+Tab was going. Call each frame before the panels are drawn.
@@ -110,9 +111,15 @@ pub mod testing {
     }
 
     /// Like `frame`, with the shapes it drew too.
-    pub fn run<R>(ctx: &egui::Context, events: Vec<Event>, mut draw: impl FnMut(&mut egui::Ui) -> R) -> (R, Vec<egui::epaint::ClippedShape>) {
+    pub fn run<R>(ctx: &egui::Context, events: Vec<Event>, draw: impl FnMut(&mut egui::Ui) -> R) -> (R, Vec<egui::epaint::ClippedShape>) {
+        run_on(ctx, SCREEN, events, draw)
+    }
+
+    /// Like `run`, on a screen of another size: a window with more rows than
+    /// the usual test screen shows scrolls them, and they are not painted.
+    pub fn run_on<R>(ctx: &egui::Context, screen: egui::Rect, events: Vec<Event>, mut draw: impl FnMut(&mut egui::Ui) -> R) -> (R, Vec<egui::epaint::ClippedShape>) {
         let mut out = None;
-        let input = RawInput { events, screen_rect: Some(SCREEN), ..RawInput::default() };
+        let input = RawInput { events, screen_rect: Some(screen), ..RawInput::default() };
         let mut output = ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| out = Some(draw(ui)));
         });

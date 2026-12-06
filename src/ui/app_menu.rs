@@ -108,7 +108,7 @@ pub fn command_hint(response: egui::Response, name: &str, shortcut: &str) -> egu
             ui.weak(name);
             egui::Frame::new()
                 .fill(ui.visuals().widgets.inactive.bg_fill)
-                .corner_radius(3)
+                .corner_radius(crate::ui::theme::corners(ui.visuals(), 3))
                 .inner_margin(egui::Margin::symmetric(4, 1))
                 .show(ui, |ui| ui.label(shortcut));
         });

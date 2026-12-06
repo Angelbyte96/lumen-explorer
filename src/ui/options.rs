@@ -2,14 +2,20 @@
 //! centred on the window. A search box on top narrows the rows by name and by
 //! the words that point to them; each row names its option, says what it
 //! does and holds its control, with a reset icon while it differs from the
-//! default. Up/Down pick a row, Enter uses it, Escape closes (or goes back
-//! from a list of choices).
+//! default. Up/Down pick a row, Enter uses it, Left/Right step a number row
+//! while the search box is empty (with text in it they move the caret), and
+//! Escape closes (or goes back from a list of choices). The font rows open a
+//! short list of the families Lumen offers, with a last line that shows every
+//! other installed family, read once per session.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use eframe::egui;
 
+use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
+use crate::fonts::Catalogue;
 use crate::i18n::{Language, tr};
 use crate::ui::theme::{Scheme, Schemes};
 
@@ -17,6 +23,7 @@ use crate::ui::theme::{Scheme, Schemes};
 #[derive(Clone, PartialEq, Default)]
 struct Prefs {
     schemes: Schemes,
+    appearance: Appearance,
     behavior: Behavior,
 }
 
@@ -32,6 +39,18 @@ enum Opt {
     /// The scheme for the light and the dark system theme, with the switch on.
     Light,
     Dark,
+    /// The appearance options: the fonts of the whole UI and of the
+    /// inspector, their sizes, the space between list items, the corners, the
+    /// animations and the tooltips, and where the inspector opens.
+    Font,
+    FontSize,
+    InspectorFont,
+    InspectorFontSize,
+    Spacing,
+    Animations,
+    RoundCorners,
+    Tooltips,
+    InspectorLayout,
     Overscroll,
     ReverseScroll,
     CharKey,
@@ -42,7 +61,29 @@ enum Opt {
     SystemFiles,
 }
 
-/// The behavior rows, after the color schemes.
+/// The appearance rows, between the color schemes and the behavior, in File
+/// Pilot's order.
+const APPEARANCE: [Opt; 9] = [Opt::Font, Opt::FontSize, Opt::InspectorFont, Opt::InspectorFontSize, Opt::Spacing, Opt::Animations, Opt::RoundCorners, Opt::Tooltips, Opt::InspectorLayout];
+
+/// A number a row edits and how: its value, the range it stays in (its own,
+/// never another row's) and the control that edits it. Every row steps by one.
+#[derive(Debug, Clone)]
+struct Number {
+    value: u8,
+    range: RangeInclusive<u8>,
+    control: Control,
+}
+
+/// How a number row is edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    /// The "− n +" stepper.
+    Stepper,
+    /// The slider, its track 0 to 10.
+    Slider,
+}
+
+/// The behavior rows, after the color schemes and the appearance options.
 const BEHAVIOR: [Opt; 7] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions, Opt::SystemFiles];
 
 impl Opt {
@@ -53,6 +94,15 @@ impl Opt {
             Opt::Scheme => tr!("Color Scheme"),
             Opt::Light => tr!("Light Color Scheme"),
             Opt::Dark => tr!("Dark Color Scheme"),
+            Opt::Font => tr!("Font"),
+            Opt::FontSize => tr!("Font Size"),
+            Opt::InspectorFont => tr!("Inspector Font"),
+            Opt::InspectorFontSize => tr!("Inspector Font Size"),
+            Opt::Spacing => tr!("Spacing"),
+            Opt::Animations => tr!("Animations"),
+            Opt::RoundCorners => tr!("Round Corners"),
+            Opt::Tooltips => tr!("Show Tooltips"),
+            Opt::InspectorLayout => tr!("Inspector Layout"),
             Opt::Overscroll => tr!("Scroll Beyond Last Item"),
             Opt::ReverseScroll => tr!("Reverse Scroll Direction"),
             Opt::CharKey => tr!("Character Key Action"),
@@ -70,6 +120,15 @@ impl Opt {
             Opt::Language => &["language", "english", "spanish", "translation", "idioma", "lenguaje", "español", "inglés", "traducción"],
             Opt::System => &["theme", "dark", "light", "system", "tema", "oscuro", "claro", "sistema"],
             Opt::Scheme | Opt::Light | Opt::Dark => &["theme", "color", "palette", "tema", "paleta"],
+            Opt::Font => &["font", "typeface", "family", "fuente", "tipografía", "letra"],
+            Opt::FontSize => &["size", "scale", "zoom", "text", "font", "tamaño", "escala", "letra", "fuente"],
+            Opt::InspectorFont => &["inspector", "preview", "font", "family", "fuente", "vista previa", "previsualización"],
+            Opt::InspectorFontSize => &["size", "inspector", "preview", "tamaño", "fuente", "vista previa"],
+            Opt::Spacing => &["spacing", "gap", "space", "espacio", "separación"],
+            Opt::Animations => &["animation", "motion", "blink", "animación"],
+            Opt::RoundCorners => &["corner", "round", "radius", "esquina", "redondeado"],
+            Opt::Tooltips => &["tooltip", "hint", "hover", "ayuda", "sugerencia"],
+            Opt::InspectorLayout => &["layout", "inspector", "preview", "side", "panel", "disposición", "posición", "lado"],
             Opt::Overscroll => &["scroll", "overscroll", "space", "end", "desplazar", "espacio", "final"],
             Opt::ReverseScroll => &["scroll", "wheel", "invert", "natural", "desplazar", "rueda", "invertir"],
             Opt::CharKey => &["key", "letter", "type", "filter", "hotkey", "jump", "tecla", "letra", "escribir", "filtro", "atajo", "saltar"],
@@ -87,6 +146,15 @@ impl Opt {
             Opt::Scheme => tr!("Applies a color palette to all UI elements."),
             Opt::Light => tr!("Color theme applied when the system uses bright colors."),
             Opt::Dark => tr!("Color theme applied when the system uses dark colors."),
+            Opt::Font => tr!("The system-installed font name that is applied to the entire UI."),
+            Opt::FontSize => tr!("Determines the scale of the whole UI."),
+            Opt::InspectorFont => tr!("The system-installed font used when previewing text contents in the inspector."),
+            Opt::InspectorFontSize => tr!("Specifies the font size used to display text contents in the inspector."),
+            Opt::Spacing => tr!("Defines the space between items in a list."),
+            Opt::Animations => tr!("Applies animations to new popups, view scrolling, text cursor, etc."),
+            Opt::RoundCorners => tr!("Applies rounding to the corners of UI elements such as popups, buttons, and selections."),
+            Opt::Tooltips => tr!("Show tooltips when hovering over files, folders and interface elements."),
+            Opt::InspectorLayout => tr!("Default layout for opening the new inspector."),
             Opt::Overscroll => tr!("Allows scrolling past the last item for extra space."),
             Opt::ReverseScroll => tr!("Reverses the scroll direction in scrollable views."),
             Opt::CharKey => tr!("Determines the action when you press raw character keys without modifiers."),
@@ -101,6 +169,9 @@ impl Opt {
     fn switched(self, prefs: &Prefs) -> Option<bool> {
         match self {
             Opt::System => Some(prefs.schemes.follow_system),
+            Opt::Animations => Some(prefs.appearance.animations),
+            Opt::RoundCorners => Some(prefs.appearance.round_corners),
+            Opt::Tooltips => Some(prefs.appearance.tooltips),
             Opt::Overscroll => Some(prefs.behavior.overscroll),
             Opt::ReverseScroll => Some(prefs.behavior.reverse_scroll),
             Opt::Extensions => Some(prefs.behavior.show_extensions),
@@ -112,6 +183,9 @@ impl Opt {
     fn flip(self, prefs: &mut Prefs) {
         match self {
             Opt::System => prefs.schemes.follow_system = !prefs.schemes.follow_system,
+            Opt::Animations => prefs.appearance.animations = !prefs.appearance.animations,
+            Opt::RoundCorners => prefs.appearance.round_corners = !prefs.appearance.round_corners,
+            Opt::Tooltips => prefs.appearance.tooltips = !prefs.appearance.tooltips,
             Opt::Overscroll => prefs.behavior.overscroll = !prefs.behavior.overscroll,
             Opt::ReverseScroll => prefs.behavior.reverse_scroll = !prefs.behavior.reverse_scroll,
             Opt::Extensions => prefs.behavior.show_extensions = !prefs.behavior.show_extensions,
@@ -128,6 +202,7 @@ impl Opt {
             Opt::Scheme | Opt::Light | Opt::Dark => Scheme::ALL.map(Choice::Scheme).to_vec(),
             Opt::CharKey => CharKey::ALL.map(Choice::CharKey).to_vec(),
             Opt::NewTab => NewTab::ALL.map(Choice::NewTab).to_vec(),
+            Opt::InspectorLayout => InspectorLayout::ALL.map(Choice::Layout).to_vec(),
             Opt::Startup => {
                 let mut all = vec![Startup::LastSession, Startup::Home, Startup::Folder(here.to_path_buf())];
                 if let Startup::Folder(chosen) = &prefs.behavior.startup
@@ -138,6 +213,80 @@ impl Opt {
                 all.into_iter().map(Choice::Startup).collect()
             }
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
+            Opt::Font | Opt::InspectorFont => Vec::new(),
+            Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
+        }
+    }
+
+    /// The number a row holds and edits, if it holds one: the Font Size and
+    /// Inspector Font Size steppers and the Spacing slider. Each row names its
+    /// own range and control, so none can inherit another's.
+    fn number(self, prefs: &Prefs) -> Option<Number> {
+        let number = match self {
+            Opt::FontSize => Number { value: prefs.appearance.font_size, range: FONT_SIZES, control: Control::Stepper },
+            Opt::InspectorFontSize => Number { value: prefs.appearance.inspector_font_size, range: INSPECTOR_FONT_SIZES, control: Control::Stepper },
+            Opt::Spacing => Number { value: prefs.appearance.spacing, range: SPACINGS, control: Control::Slider },
+            _ => return None,
+        };
+        Some(number)
+    }
+
+    /// Puts the number at `value`, kept in its own range: a button at either
+    /// end asks for one past it and the number stays where it is.
+    fn set_number(self, prefs: &mut Prefs, value: u8) {
+        let Some(number) = self.number(prefs) else { return };
+        let value = value.clamp(*number.range.start(), *number.range.end());
+        match self {
+            Opt::FontSize => prefs.appearance.font_size = value,
+            Opt::InspectorFontSize => prefs.appearance.inspector_font_size = value,
+            Opt::Spacing => prefs.appearance.spacing = value,
+            _ => {}
+        }
+    }
+
+    /// One step up or down, the ends holding.
+    fn step(self, prefs: &mut Prefs, up: bool) {
+        let Some(number) = self.number(prefs) else { return };
+        self.set_number(prefs, if up { number.value.saturating_add(1) } else { number.value.saturating_sub(1) });
+    }
+
+    /// The family a font row chooses, if it is one: `None` is egui's own.
+    fn family(self, prefs: &Prefs) -> Option<&str> {
+        match self {
+            Opt::Font => prefs.appearance.fonts.ui.as_deref(),
+            Opt::InspectorFont => prefs.appearance.fonts.inspector.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether the row opens the installed families instead of `choices`.
+    fn is_font(self) -> bool {
+        matches!(self, Opt::Font | Opt::InspectorFont)
+    }
+
+    /// The families added to this row's list, in the order they were added.
+    fn custom(self, prefs: &Prefs) -> &[String] {
+        match self {
+            Opt::Font => &prefs.appearance.custom_fonts,
+            Opt::InspectorFont => &prefs.appearance.custom_inspector_fonts,
+            _ => &[],
+        }
+    }
+
+    /// The same, to add one or take one off; None for a row without a list.
+    fn custom_mut(self, prefs: &mut Prefs) -> Option<&mut Vec<String>> {
+        match self {
+            Opt::Font => Some(&mut prefs.appearance.custom_fonts),
+            Opt::InspectorFont => Some(&mut prefs.appearance.custom_inspector_fonts),
+            _ => None,
+        }
+    }
+
+    /// What a row that opens a list shows on its right: the choice in use.
+    fn shown(self, prefs: &Prefs) -> Option<String> {
+        match self {
+            Opt::Font | Opt::InspectorFont => Some(self.family(prefs).unwrap_or_else(|| tr!("Default")).to_owned()),
+            _ => self.chosen(prefs).map(|choice| choice.short()),
         }
     }
 
@@ -151,7 +300,10 @@ impl Opt {
             Opt::Startup => Some(Choice::Startup(prefs.behavior.startup.clone())),
             Opt::NewTab => Some(Choice::NewTab(prefs.behavior.new_tab)),
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
+            Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
+            Opt::Font | Opt::InspectorFont => None,
+            Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
         }
     }
 
@@ -164,6 +316,7 @@ impl Opt {
             (Opt::Startup, Choice::Startup(s)) => prefs.behavior.startup = s,
             (Opt::NewTab, Choice::NewTab(n)) => prefs.behavior.new_tab = n,
             (Opt::Language, Choice::Language(l)) => prefs.behavior.language = l,
+            (Opt::InspectorLayout, Choice::Layout(layout)) => prefs.appearance.inspector_layout = layout,
             _ => {}
         }
     }
@@ -177,12 +330,21 @@ impl Opt {
     /// Puts this option's default back, leaving the others.
     fn restore(self, prefs: &mut Prefs) {
         let default = Prefs::default();
-        let (schemes, behavior) = (&mut prefs.schemes, &mut prefs.behavior);
+        let (schemes, appearance, behavior) = (&mut prefs.schemes, &mut prefs.appearance, &mut prefs.behavior);
         match self {
             Opt::System => schemes.follow_system = default.schemes.follow_system,
             Opt::Scheme => schemes.scheme = default.schemes.scheme,
             Opt::Light => schemes.light = default.schemes.light,
             Opt::Dark => schemes.dark = default.schemes.dark,
+            Opt::Font => appearance.fonts.ui = default.appearance.fonts.ui.clone(),
+            Opt::FontSize => appearance.font_size = default.appearance.font_size,
+            Opt::InspectorFont => appearance.fonts.inspector = default.appearance.fonts.inspector.clone(),
+            Opt::InspectorFontSize => appearance.inspector_font_size = default.appearance.inspector_font_size,
+            Opt::Spacing => appearance.spacing = default.appearance.spacing,
+            Opt::Animations => appearance.animations = default.appearance.animations,
+            Opt::RoundCorners => appearance.round_corners = default.appearance.round_corners,
+            Opt::Tooltips => appearance.tooltips = default.appearance.tooltips,
+            Opt::InspectorLayout => appearance.inspector_layout = default.appearance.inspector_layout,
             Opt::Overscroll => behavior.overscroll = default.behavior.overscroll,
             Opt::ReverseScroll => behavior.reverse_scroll = default.behavior.reverse_scroll,
             Opt::CharKey => behavior.char_key = default.behavior.char_key,
@@ -203,6 +365,7 @@ enum Choice {
     Startup(Startup),
     NewTab(NewTab),
     Language(Language),
+    Layout(InspectorLayout),
 }
 
 impl Choice {
@@ -213,6 +376,7 @@ impl Choice {
             Choice::CharKey(c) => c.name().to_owned(),
             Choice::NewTab(n) => n.name().to_owned(),
             Choice::Language(l) => l.name().to_owned(),
+            Choice::Layout(layout) => layout.name().to_owned(),
             Choice::Startup(Startup::LastSession) => tr!("Last Session").to_owned(),
             Choice::Startup(Startup::Home) => tr!("Home").to_owned(),
             Choice::Startup(Startup::Folder(path)) => tr!("Folder: {0}", path.display()),
@@ -241,6 +405,7 @@ fn listed(prefs: &Prefs, search: &str, windows: bool) -> Vec<Opt> {
     [Opt::Language]
         .iter()
         .chain(schemes)
+        .chain(APPEARANCE.iter())
         .chain(BEHAVIOR.iter())
         .copied()
         .filter(|opt| *opt != Opt::SystemFiles || windows)
@@ -277,6 +442,11 @@ enum Ask {
     Use(usize),
     /// The reset icon of a row.
     Reset(Opt),
+    /// A number row's new value: a step from its button, or where its slider
+    /// was let go.
+    Number(Opt, u8),
+    /// The "×" of an added family: takes it off the row's list.
+    RemoveFamily(String),
     /// The back button of the list.
     Back,
 }
@@ -286,6 +456,11 @@ const WIDTH: f32 = 520.0;
 const CONTROL: f32 = 170.0;
 const RESET: &str = "↺";
 const BACK: &str = "‹";
+/// The "×" of an added family in a font list.
+const REMOVE: &str = "×";
+/// The Font Size stepper's buttons, either side of the number.
+const LESS: &str = "−";
+const MORE: &str = "+";
 /// Marks the scheme in use in the list (the fonts have no check mark).
 const CURRENT: &str = "•";
 /// The window's height besides its rows: search box, separators, footer and margins.
@@ -324,11 +499,20 @@ pub struct Options {
     picked: usize,
     /// Whether the platform is Windows, where the Show System Files row shows.
     windows: bool,
+    /// What a font list filters its families by; it starts empty each time.
+    list_search: String,
+    /// Whether the font list shows every family the short list does not, to add
+    /// one, instead of the short list.
+    all_fonts: bool,
+    /// The installed families, scanned once and kept for the session.
+    catalogue: Catalogue,
 }
 
 impl Options {
     pub fn open(&mut self) {
-        *self = Self { open: true, ..Self::default() };
+        // The families are scanned once a session: opening again keeps them.
+        let catalogue = std::mem::take(&mut self.catalogue);
+        *self = Self { open: true, catalogue, ..Self::default() };
     }
 
     pub fn is_open(&self) -> bool {
@@ -336,13 +520,17 @@ impl Options {
     }
 
     fn close(&mut self) {
-        *self = Self::default();
+        // Closing only hides the window: the families stay for the session.
+        let catalogue = std::mem::take(&mut self.catalogue);
+        *self = Self { catalogue, ..Self::default() };
     }
 
     /// Enter or a click on the row (or choice) `index`.
     fn use_row(&mut self, prefs: &mut Prefs, here: &Path, index: usize) {
         if let Some(opt) = self.list {
-            if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
+            if opt.is_font() {
+                self.choose_font(prefs, opt, index);
+            } else if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
                 opt.choose(prefs, choice);
             }
             return;
@@ -350,16 +538,121 @@ impl Options {
         let Some(&opt) = listed(prefs, &self.search, self.windows).get(index) else { return };
         if opt.switched(prefs).is_some() {
             opt.flip(prefs);
-        } else {
+        } else if opt.is_font() {
+            // The list shows the families as soon as the scan lands: start it.
+            self.list = Some(opt);
+            self.all_fonts = false;
+            self.list_search.clear();
+            self.catalogue.start();
+            self.picked = self.family_index(prefs, opt);
+        } else if !opt.choices(prefs, here).is_empty() {
+            // A number row has nothing to open: Enter leaves it alone.
             self.list = Some(opt);
             let chosen = opt.chosen(prefs);
             self.picked = opt.choices(prefs, here).iter().position(|c| Some(c) == chosen.as_ref()).unwrap_or(0);
         }
     }
 
+    /// The short list of a font row: "Default", the families Lumen offers for
+    /// it, the added ones, the family in use and the line that shows every
+    /// other family.
+    fn short_rows<'a>(&'a self, prefs: &'a Prefs, opt: Opt) -> Vec<FontRow<'a>> {
+        font_rows(opt, prefs, self.catalogue.families().unwrap_or(&[]), false, "")
+    }
+
+    /// The lines the open font list shows, in order: the short list, or every
+    /// installed family it does not name, narrowed by the all-fonts view's own
+    /// search.
+    fn open_rows<'a>(&'a self, prefs: &'a Prefs, opt: Opt) -> Vec<FontRow<'a>> {
+        let search = if self.all_fonts { self.list_search.as_str() } else { "" };
+        font_rows(opt, prefs, self.catalogue.families().unwrap_or(&[]), self.all_fonts, search)
+    }
+
+    /// What the `index`th line of the open font list is.
+    fn font_pick(&self, prefs: &Prefs, opt: Opt, index: usize) -> Option<FontPick> {
+        self.open_rows(prefs, opt).get(index).map(|row| match row {
+            FontRow::Default => FontPick::Default,
+            FontRow::Family { name, .. } => FontPick::Family((*name).to_owned()),
+            FontRow::All => FontPick::All,
+        })
+    }
+
+    /// Where the family a font row uses sits in its short list: "Default" is 0.
+    fn family_index(&self, prefs: &Prefs, opt: Opt) -> usize {
+        let Some(family) = opt.family(prefs) else { return 0 };
+        self.short_rows(prefs, opt).iter().position(|row| row.is_family(family)).unwrap_or(0)
+    }
+
+    /// Uses the `index`th line of the open font list: sets that family, opens
+    /// the all-fonts view, or adds a family from it and applies it.
+    fn choose_font(&mut self, prefs: &mut Prefs, opt: Opt, index: usize) {
+        let adding = self.all_fonts;
+        match self.font_pick(prefs, opt, index) {
+            Some(FontPick::All) => self.show_all_fonts(),
+            Some(FontPick::Default) => self.set_family(prefs, opt, None),
+            Some(FontPick::Family(family)) if adding => self.add_family(prefs, opt, &family),
+            Some(FontPick::Family(family)) => self.set_family(prefs, opt, Some(family)),
+            None => {}
+        }
+    }
+
+    /// Sets the family of a font row (`None` is egui's own font).
+    fn set_family(&mut self, prefs: &mut Prefs, opt: Opt, family: Option<String>) {
+        match opt {
+            Opt::Font => prefs.appearance.fonts.ui = family,
+            Opt::InspectorFont => prefs.appearance.fonts.inspector = family,
+            _ => {}
+        }
+    }
+
+    /// Shows every installed family the short list does not, to add one.
+    fn show_all_fonts(&mut self) {
+        self.all_fonts = true;
+        self.list_search.clear();
+        self.picked = 0;
+    }
+
+    /// Leaves the all-fonts view for the short list, picked on the family in
+    /// use.
+    fn short_list(&mut self, prefs: &Prefs) {
+        self.all_fonts = false;
+        self.list_search.clear();
+        if let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+            self.picked = self.family_index(prefs, opt);
+        }
+    }
+
+    /// Adds `family` to the row's own list, applies it at once and goes back
+    /// to the short list picked on it.
+    fn add_family(&mut self, prefs: &mut Prefs, opt: Opt, family: &str) {
+        if let Some(added) = opt.custom_mut(prefs)
+            && !added.iter().any(|name| name.eq_ignore_ascii_case(family))
+        {
+            added.push(family.to_owned());
+        }
+        self.set_family(prefs, opt, Some(family.to_owned()));
+        self.all_fonts = false;
+        self.list_search.clear();
+        self.picked = self.family_index(prefs, opt);
+    }
+
+    /// Takes `family` off the row's own list; the row goes back to Default when
+    /// that was the family in use.
+    fn remove_family(&mut self, prefs: &mut Prefs, opt: Opt, family: &str) {
+        let in_use = opt.family(prefs).is_some_and(|current| current.eq_ignore_ascii_case(family));
+        if let Some(added) = opt.custom_mut(prefs) {
+            added.retain(|name| !name.eq_ignore_ascii_case(family));
+        }
+        if in_use {
+            self.set_family(prefs, opt, None);
+        }
+    }
+
     /// How many rows (or choices of the list) Up/Down go through.
     fn count(&self, prefs: &Prefs, here: &Path) -> usize {
         match self.list {
+            // The lines of the font list, the short one or every other family.
+            Some(opt) if opt.is_font() => self.open_rows(prefs, opt).len(),
             Some(opt) => opt.choices(prefs, here).len(),
             None => listed(prefs, &self.search, self.windows).len(),
         }
@@ -372,25 +665,31 @@ impl Options {
 
     /// Leaves the list for the rows, with the row it came from picked.
     fn back(&mut self, prefs: &Prefs) {
+        self.all_fonts = false;
+        self.list_search.clear();
         if let Some(opt) = self.list.take() {
             self.picked = listed(prefs, &self.search, self.windows).iter().position(|&o| o == opt).unwrap_or(0);
         }
     }
 
-    /// Draws the window while open; a change to `schemes` or to the language
-    /// is applied at once, one to the rest of `behavior` acts from the next
-    /// frame. `here` is the current tab's folder, which Load On Startup offers;
-    /// `windows` is the platform, where the Show System Files row shows.
-    pub fn show(&mut self, ctx: &egui::Context, schemes: &mut Schemes, behavior: &mut Behavior, here: &Path, windows: bool) {
+    /// Draws the window while open; a change to `schemes`, to `appearance` or
+    /// to the language is applied at once, one to the rest of `behavior` acts
+    /// from the next frame. `here` is the current tab's folder, which Load On
+    /// Startup offers; `windows` is the platform, where the Show System Files
+    /// row shows.
+    pub fn show(&mut self, ctx: &egui::Context, schemes: &mut Schemes, appearance: &mut Appearance, behavior: &mut Behavior, here: &Path, windows: bool) {
         if !self.open {
             return;
         }
         self.windows = windows;
-        let mut prefs = Prefs { schemes: *schemes, behavior: behavior.clone() };
+        let mut prefs = Prefs { schemes: *schemes, appearance: appearance.clone(), behavior: behavior.clone() };
         self.frame(ctx, &mut prefs, here);
-        if prefs.schemes != *schemes {
+        // The scheme sets the corners and the cursor blink again: it goes first.
+        if prefs.schemes != *schemes || prefs.appearance != *appearance {
             *schemes = prefs.schemes;
+            *appearance = prefs.appearance;
             schemes.apply(ctx);
+            appearance.apply(ctx);
         }
         if prefs.behavior.language != behavior.language {
             prefs.behavior.language.apply();
@@ -400,8 +699,20 @@ impl Options {
 
     fn frame(&mut self, ctx: &egui::Context, prefs: &mut Prefs, here: &Path) {
         let keys = Keys::read(ctx);
+        // The families land on their own thread: take them as soon as they do.
+        let landed = self.catalogue.poll();
+        if self.catalogue.loading() {
+            ctx.request_repaint();
+        }
+        if landed && let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+            // The list opened before the scan did: pick the family in use.
+            self.picked = if self.all_fonts { 0 } else { self.family_index(prefs, opt) };
+        }
         if keys.escape {
-            if self.list.is_some() {
+            if self.all_fonts {
+                // The all-fonts view goes back to the short list, not to the rows.
+                self.short_list(prefs);
+            } else if self.list.is_some() {
                 self.back(prefs);
             } else {
                 self.close();
@@ -433,14 +744,35 @@ impl Options {
         }
         // Enter may have opened or left the list: pick within what shows now.
         self.clamp_picked(prefs, here);
+        // A number row takes the left and right arrows from the search field,
+        // whose caret keeps them while any other row is picked or the search
+        // holds text: only with an empty search do they step it.
+        if self.list.is_none() && self.search.is_empty() {
+            let opt = listed(prefs, &self.search, self.windows).get(self.picked).copied();
+            if let Some(opt) = opt.filter(|opt| opt.number(prefs).is_some()) {
+                let (left, right) = ctx
+                    .input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)));
+                if left || right {
+                    // As above: the arrows must not move the focus at the end of the frame.
+                    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    opt.step(prefs, right);
+                }
+            }
+        }
         let rows = listed(prefs, &self.search, self.windows);
 
         let frame = egui::Frame::popup(&ctx.global_style());
         let width = WIDTH.min(ctx.content_rect().width() - frame.total_margin().sum().x).max(0.0);
         let (picked, list) = (self.picked, self.list);
+        // The families the scan found and whether it still runs: the font list
+        // builds its lines from them, borrowed, both to draw and to choose.
+        let families = self.catalogue.families().unwrap_or(&[]);
+        let loading = self.catalogue.loading();
+        let all = self.all_fonts;
         // The arrows bring the row they pick into view; the wheel is left alone.
         let follow = keys.up || keys.down;
         let search = &mut self.search;
+        let list_search = &mut self.list_search;
         let mut ask = None;
         let mut typed = false;
         let shown: &Prefs = prefs;
@@ -448,6 +780,13 @@ impl Options {
             ui.set_width(width);
             ui.style_mut().interaction.selectable_labels = false;
             match list {
+                Some(opt) if opt.is_font() => {
+                    // The search of the rows gives way to the list's own.
+                    ctx.memory_mut(|m| m.surrender_focus(field_id()));
+                    let (asked, filter_typed) = font_list(ui, opt, shown, FontList { families, loading, search: list_search, picked, follow, all });
+                    ask = asked;
+                    typed |= filter_typed;
+                }
                 Some(opt) => {
                     ctx.memory_mut(|m| m.surrender_focus(field_id()));
                     ask = list_of(ui, opt, shown, here, picked);
@@ -495,7 +834,20 @@ impl Options {
                 self.use_row(prefs, here, index);
             }
             Some(Ask::Reset(opt)) => opt.restore(prefs),
-            Some(Ask::Back) => self.back(prefs),
+            Some(Ask::Number(opt, value)) => opt.set_number(prefs, value),
+            Some(Ask::RemoveFamily(family)) => {
+                if let Some(opt) = self.list.filter(|opt| opt.is_font()) {
+                    self.remove_family(prefs, opt, &family);
+                }
+            }
+            Some(Ask::Back) => {
+                // The back button of the all-fonts view leaves that view only.
+                if self.all_fonts {
+                    self.short_list(prefs);
+                } else {
+                    self.back(prefs);
+                }
+            }
             None => {}
         }
         if modal.should_close() {
@@ -545,7 +897,7 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
     let row = ui.scope_builder(line, |ui| {
         ui.set_min_width(ui.available_width());
         let fill = light_if_picked(ui, picked);
-        egui::Frame::new().fill(fill).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let width = ui.available_width();
             let text = (width - CONTROL).max(0.0);
@@ -568,10 +920,12 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
                 }
                 match opt.switched(prefs) {
                     Some(on) => switch(ui, on),
-                    None => {
-                        let shown = opt.chosen(prefs).map_or_else(String::new, |c| c.short());
-                        ui.label(format!("{shown} ›"));
-                    }
+                    None => match opt.number(prefs) {
+                        Some(number) => number_control(ui, opt, number, &mut ask),
+                        None => {
+                            ui.label(format!("{} ›", opt.shown(prefs).unwrap_or_default()));
+                        }
+                    },
                 }
             });
         });
@@ -580,6 +934,28 @@ fn option_row(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, index: usize, picked: 
         ask = Some(Ask::Use(index));
     }
     (ask, row.response)
+}
+
+/// The control of a number row: the "− n +" stepper or the slider, as the
+/// row's own [`Number`] says. Both report the value asked for, kept in the
+/// row's range.
+fn number_control(ui: &mut egui::Ui, opt: Opt, number: Number, ask: &mut Option<Ask>) {
+    if number.control == Control::Slider {
+        let mut value = number.value;
+        if ui.add(egui::Slider::new(&mut value, number.range.clone())).changed() {
+            *ask = Some(Ask::Number(opt, value));
+        }
+        return;
+    }
+    // Right to left, so they read "− n +": the plus first, then the number,
+    // then the minus.
+    if symbol_button(ui, egui::Id::new(("lumen_options_more", opt.label())), MORE, tr!("Larger")).clicked() {
+        *ask = Some(Ask::Number(opt, number.value.saturating_add(1)));
+    }
+    ui.label(number.value.to_string());
+    if symbol_button(ui, egui::Id::new(("lumen_options_less", opt.label())), LESS, tr!("Smaller")).clicked() {
+        *ask = Some(Ask::Number(opt, number.value.saturating_sub(1)));
+    }
 }
 
 /// Lights a picked row like a picked file, with the see-through accent, and
@@ -595,50 +971,254 @@ fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
     crate::ui::theme::row_picked(visuals)
 }
 
-/// The choices for `opt`, under a back button and its name.
-fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
-    let mut ask = None;
+/// The top of a list: the back button and the option's name.
+fn list_header(ui: &mut egui::Ui, opt: Opt) -> Option<Ask> {
+    let mut back = false;
     ui.horizontal(|ui| {
-        if symbol_button(ui, egui::Id::new("lumen_options_back"), BACK, tr!("Back (Escape)")).clicked() {
-            ask = Some(Ask::Back);
-        }
+        back = symbol_button(ui, egui::Id::new("lumen_options_back"), BACK, tr!("Back (Escape)")).clicked();
         ui.label(egui::RichText::new(opt.label()).strong());
     });
     ui.separator();
-    let current = opt.chosen(prefs);
-    for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
-        let name = choice.name();
-        let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_choice", index))).sense(egui::Sense::click());
-        let row = ui.scope_builder(line, |ui| {
+    back.then_some(Ask::Back)
+}
+
+/// One line of a list: its name, lit while picked and marked (•) while it is
+/// the one in use. Returns what a click asked for and the line itself.
+fn choice_row(ui: &mut egui::Ui, name: &str, marked: bool, picked: bool, index: usize) -> (Option<Ask>, egui::Response) {
+    let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_choice", index))).sense(egui::Sense::click());
+    let row = ui.scope_builder(line, |ui| {
+        ui.set_min_width(ui.available_width());
+        let fill = light_if_picked(ui, picked);
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let fill = light_if_picked(ui, picked == index);
-            egui::Frame::new().fill(fill).corner_radius(4).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if current.as_ref() == Some(&choice) {
-                            ui.label(CURRENT);
-                        }
-                    });
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if marked {
+                        ui.label(CURRENT);
+                    }
                 });
             });
         });
-        if row.response.clicked() {
-            ask = Some(Ask::Use(index));
+    });
+    (row.response.clicked().then_some(Ask::Use(index)), row.response)
+}
+
+/// The choices for `opt`, under a back button and its name.
+fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
+    let mut ask = list_header(ui, opt);
+    let current = opt.chosen(prefs);
+    for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
+        let name = choice.name();
+        let (clicked, _) = choice_row(ui, &name, current.as_ref() == Some(&choice), picked == index, index);
+        if clicked.is_some() {
+            ask = clicked;
         }
     }
     ask
 }
 
+/// One line of a font list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FontRow<'a> {
+    /// egui's own font: the line that puts the row back to Default.
+    Default,
+    /// A family, `custom` when the user added it (it can be taken off the
+    /// list).
+    Family { name: &'a str, custom: bool },
+    /// The last line of the short list: shows every other installed family.
+    All,
+}
+
+impl FontRow<'_> {
+    /// Whether this line is `family`'s, in any case.
+    fn is_family(&self, family: &str) -> bool {
+        matches!(self, Self::Family { name, .. } if name.eq_ignore_ascii_case(family))
+    }
+}
+
+/// What using a line of a font list does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FontPick {
+    /// egui's own font.
+    Default,
+    /// A family: set in the short list, added to it from the all-fonts view.
+    Family(String),
+    /// The line that shows every other installed family.
+    All,
+}
+
+/// The installed family named `wanted`, matched in any case: the name that is
+/// kept is the installed one.
+fn installed_named<'a>(families: &'a [String], wanted: &str) -> Option<&'a str> {
+    families.iter().find(|name| name.eq_ignore_ascii_case(wanted)).map(String::as_str)
+}
+
+/// Adds `name` after the ones there unless it already is, in any case.
+fn push_unique<'a>(names: &mut Vec<&'a str>, name: &'a str) -> bool {
+    if names.iter().any(|kept| kept.eq_ignore_ascii_case(name)) {
+        return false;
+    }
+    names.push(name);
+    true
+}
+
+/// The lines a font list shows, in order. The short list is "Default", then
+/// the curated families of `opt` that are installed (in their priority order,
+/// at most [`crate::fonts::CURATED_LIMIT`]), then the families the user added,
+/// then the family in use, whatever it is, and last the line that shows all the
+/// others. The all-fonts view is every installed family the short list does not
+/// name, narrowed by `search` (a substring, in any case). Drawing and choosing
+/// both read the lines from here, so an index means the same line in both.
+fn font_rows<'a>(opt: Opt, prefs: &'a Prefs, families: &'a [String], all: bool, search: &str) -> Vec<FontRow<'a>> {
+    let custom = opt.custom(prefs);
+    let mut short: Vec<&'a str> = Vec::new();
+    let mut curated = 0;
+    for wanted in crate::fonts::curated(opt == Opt::Font) {
+        if curated == crate::fonts::CURATED_LIMIT {
+            break;
+        }
+        if let Some(name) = installed_named(families, wanted)
+            && push_unique(&mut short, name)
+        {
+            curated += 1;
+        }
+    }
+    for added in custom {
+        // As installed when it is; the added name otherwise, so a family taken
+        // off the system keeps its line while it is on the list.
+        let name = installed_named(families, added).unwrap_or(added.as_str());
+        push_unique(&mut short, name);
+    }
+    if let Some(in_use) = opt.family(prefs) {
+        push_unique(&mut short, in_use);
+    }
+    if !all {
+        let mut rows: Vec<FontRow<'a>> = Vec::with_capacity(short.len() + 2);
+        rows.push(FontRow::Default);
+        rows.extend(short.into_iter().map(|name| FontRow::Family { name, custom: custom.iter().any(|added| added.eq_ignore_ascii_case(name)) }));
+        rows.push(FontRow::All);
+        return rows;
+    }
+    let filter = search.to_lowercase();
+    families
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&filter))
+        .filter(|name| !short.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+        .map(|name| FontRow::Family { name, custom: false })
+        .collect()
+}
+
+/// One line of a font list: its name, lit while picked, marked (•) while it is
+/// the family in use and, for an added family, ended by the "×" that takes it
+/// off the list. Returns what a click asked for and the line itself.
+fn family_row(ui: &mut egui::Ui, name: &str, marked: bool, removable: bool, picked: bool, index: usize) -> (Option<Ask>, egui::Response) {
+    let line = egui::UiBuilder::new().id(egui::Id::new(("lumen_options_family", index))).sense(egui::Sense::click());
+    let mut removed = None;
+    let row = ui.scope_builder(line, |ui| {
+        ui.set_min_width(ui.available_width());
+        let fill = light_if_picked(ui, picked);
+        egui::Frame::new().fill(fill).corner_radius(crate::ui::theme::corners(ui.visuals(), 4)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if removable && symbol_button(ui, egui::Id::new(("lumen_options_remove", name)), REMOVE, tr!("Remove from the list")).clicked() {
+                        removed = Some(Ask::RemoveFamily(name.to_owned()));
+                    }
+                    if marked {
+                        ui.label(CURRENT);
+                    }
+                });
+            });
+        });
+    });
+    let ask = removed.or_else(|| row.response.clicked().then_some(Ask::Use(index)));
+    (ask, row.response)
+}
+
+/// What a font list draws: the families the scan found, whether the scan is
+/// still running, the filter of the all-fonts view, the row picked, whether the
+/// arrows picked it (to bring it into view), and whether it shows the short
+/// list or every other family.
+struct FontList<'a> {
+    families: &'a [String],
+    loading: bool,
+    search: &'a mut String,
+    picked: usize,
+    follow: bool,
+    all: bool,
+}
+
+fn font_field_id() -> egui::Id {
+    egui::Id::new("lumen_options_font_field")
+}
+
+/// The font list: its name under a back button, the search of the all-fonts
+/// view (the short list has none) and its lines, from [`font_rows`]. Returns
+/// what a click asked for and whether the search changed.
+fn font_list(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, list: FontList<'_>) -> (Option<Ask>, bool) {
+    let mut ask = list_header(ui, opt);
+    let mut typed = false;
+    if list.all {
+        ui.horizontal(|ui| {
+            crate::ui::icons::magnifier(ui);
+            let field = egui::TextEdit::singleline(&mut *list.search)
+                .id(font_field_id())
+                .hint_text(tr!("Search fonts…"))
+                .desired_width(f32::INFINITY)
+                .frame(egui::Frame::NONE)
+                .show(ui);
+            // The list's search keeps the keyboard while the list shows.
+            if !field.response.has_focus() {
+                field.response.request_focus();
+            }
+            typed = field.response.changed();
+        });
+        ui.separator();
+    }
+    let current = opt.family(prefs);
+    let filter = if list.all { list.search.as_str() } else { "" };
+    let rows = font_rows(opt, prefs, list.families, list.all, filter);
+    // Hundreds of families: the list scrolls like the rows, and the arrows
+    // bring the one they pick into view.
+    let room = (ui.ctx().content_rect().height() - CHROME).max(0.0);
+    egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+        for (index, row) in rows.iter().enumerate() {
+            let (name, marked, removable) = match row {
+                FontRow::Default => (tr!("Default"), current.is_none(), false),
+                FontRow::Family { name, custom } => (*name, current.is_some_and(|chosen| chosen.eq_ignore_ascii_case(name)), *custom),
+                FontRow::All => (tr!("Add custom font…"), false, false),
+            };
+            let (clicked, line) = family_row(ui, name, marked, removable, list.picked == index, index);
+            if list.follow && list.picked == index {
+                line.scroll_to_me(None);
+            }
+            if clicked.is_some() {
+                ask = clicked;
+            }
+        }
+        if list.loading {
+            ui.weak(tr!("Loading fonts…"));
+        }
+    });
+    (ask, typed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::testing::run;
+    use crate::appearance::{DEFAULT_FONT_SIZE, DEFAULT_INSPECTOR_FONT_SIZE, DEFAULT_SPACING, INSPECTOR_FONT_SIZES, InspectorLayout};
+    use crate::fonts::{CURATED_LIMIT, Catalogue, Fonts, curated};
+    use crate::ui::testing::run_on;
     use crate::ui::theme::Scheme;
     use eframe::egui::{Event, Key, Modifiers};
 
     const SYSTEM: &str = "System Light / Dark Scheme";
+
+    /// The window has more rows than the usual test screen shows: on a screen
+    /// this tall they all paint, so the rows can be read where they are.
+    const SCREEN: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 1300.0));
 
     type Texts = Vec<(String, egui::Rect)>;
 
@@ -656,7 +1236,8 @@ mod tests {
     }
 
     fn step(ctx: &egui::Context, options: &mut Options, schemes: &mut Schemes, events: Vec<Event>) -> Texts {
-        texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, &mut Behavior::default(), Path::new("/"), false)).1)
+        // The scheme and language tests: `Window` is what carries an appearance too.
+        texts_of(&run_on(ctx, SCREEN, events, |ui| options.show(ui.ctx(), schemes, &mut Appearance::default(), &mut Behavior::default(), Path::new("/"), false)).1)
     }
 
     /// The window opened and drawn, so its rows are laid out and the search has the focus.
@@ -812,7 +1393,9 @@ mod tests {
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
             // Every switch off, so a solid accent could only be the picked row's.
             let mut off = Behavior { show_extensions: false, ..Behavior::default() };
-            let mut draw = |events| run(&ctx, events, |ui| options.show(ui.ctx(), &mut schemes, &mut off, Path::new("/"), false)).1;
+            // Every appearance switch off too: their pills are the accent when on.
+            let mut look = Appearance { animations: false, round_corners: false, tooltips: false, ..Appearance::default() };
+            let mut draw = |events| run_on(&ctx, SCREEN, events, |ui| options.show(ui.ctx(), &mut schemes, &mut look, &mut off, Path::new("/"), false)).1;
             draw(vec![]);
             for (view, shapes) in [("rows", draw(vec![])), ("choices", {
                 draw(key(Key::Enter));
@@ -987,6 +1570,7 @@ mod tests {
         ctx: egui::Context,
         options: Options,
         schemes: Schemes,
+        appearance: Appearance,
         behavior: Behavior,
         here: std::path::PathBuf,
         /// Whether the platform is Windows: Show System Files shows only there.
@@ -998,10 +1582,26 @@ mod tests {
             Self::on(behavior, false)
         }
 
+        /// The window as the appearance options left it.
+        fn appearing(appearance: Appearance) -> Self {
+            Self::with(Behavior::default(), false, appearance)
+        }
+
         /// The window for a Windows (`windows`) or another platform: the
         /// Show System Files row shows only on Windows.
         fn on(behavior: Behavior, windows: bool) -> Self {
-            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), behavior, here: "/srv/work".into(), windows };
+            Self::with(behavior, windows, Appearance::default())
+        }
+
+        /// The window with the font families a font list offers: tests never
+        /// depend on the fonts installed on the machine that runs them.
+        fn fonts(mut self, families: &[&str]) -> Self {
+            self.options.catalogue = Catalogue::ready(families.iter().map(|family| (*family).to_owned()).collect());
+            self
+        }
+
+        fn with(behavior: Behavior, windows: bool, appearance: Appearance) -> Self {
+            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), appearance, behavior, here: "/srv/work".into(), windows };
             window.options.open();
             window.step(vec![]);
             window.step(vec![]);
@@ -1009,8 +1609,8 @@ mod tests {
         }
 
         fn step(&mut self, events: Vec<Event>) -> Texts {
-            let Window { ctx, options, schemes, behavior, here, windows } = self;
-            texts_of(&run(ctx, events, |ui| options.show(ui.ctx(), schemes, behavior, here, *windows)).1)
+            let Window { ctx, options, schemes, appearance, behavior, here, windows } = self;
+            texts_of(&run_on(ctx, SCREEN, events, |ui| options.show(ui.ctx(), schemes, appearance, behavior, here, *windows)).1)
         }
 
         fn click_on(&mut self, text: &str) -> Texts {
@@ -1032,6 +1632,510 @@ mod tests {
     const CHAR_KEY: &str = "Character Key Action";
     const STARTUP: &str = "Load On Startup";
     const NEW_TAB: &str = "New Tab Show";
+    const FONT: &str = "Font";
+    const FONT_SIZE: &str = "Font Size";
+    const INSPECTOR_FONT: &str = "Inspector Font";
+    const INSPECTOR_FONT_SIZE: &str = "Inspector Font Size";
+    const SPACING: &str = "Spacing";
+    const ANIMATIONS: &str = "Animations";
+    const ROUND_CORNERS: &str = "Round Corners";
+    const TOOLTIPS: &str = "Show Tooltips";
+    const INSPECTOR_LAYOUT: &str = "Inspector Layout";
+    const APPEARANCE_ROWS: [&str; 9] = [FONT, FONT_SIZE, INSPECTOR_FONT, INSPECTOR_FONT_SIZE, SPACING, ANIMATIONS, ROUND_CORNERS, TOOLTIPS, INSPECTOR_LAYOUT];
+
+    #[test]
+    fn the_appearance_rows_come_after_the_color_schemes_and_before_the_behavior_with_their_values() {
+        let mut window = Window::appearing(Appearance::default());
+        let texts = window.step(vec![]);
+        for text in [
+            FONT,
+            "The system-installed font name that is applied to the entire UI.",
+            FONT_SIZE,
+            "Determines the scale of the whole UI.",
+            INSPECTOR_FONT,
+            "The system-installed font used when previewing text contents in the inspector.",
+            INSPECTOR_FONT_SIZE,
+            "Specifies the font size used to display text contents in the inspector.",
+            SPACING,
+            "Defines the space between items in a list.",
+            ANIMATIONS,
+            "Applies animations to new popups, view scrolling, text cursor, etc.",
+            ROUND_CORNERS,
+            "Applies rounding to the corners of UI elements such as popups, buttons, and selections.",
+            TOOLTIPS,
+            "Show tooltips when hovering over files, folders and interface elements.",
+            INSPECTOR_LAYOUT,
+            "Default layout for opening the new inspector.",
+        ] {
+            at(&texts, text);
+        }
+        let tops: Vec<f32> = ["Color Scheme"].into_iter().chain(APPEARANCE_ROWS).chain([OVERSCROLL]).map(|t| at(&texts, t).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "in this order, between the schemes and the behavior: {tops:?}");
+        at(&texts, "10");
+        at(&texts, "13");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "4").count(), 1, "the slider shows the Spacing");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "Default ›").count(), 2, "both font rows start on egui's own font");
+        at(&texts, "Auto ›");
+        assert!(!painted(&texts, RESET), "all at their defaults");
+    }
+
+    /// Clicks the `nth` symbol of a row's control, top to bottom: the second
+    /// "+" is the Inspector Font Size's, the first the Font Size's.
+    fn stepper(window: &mut Window, nth: usize, symbol: &str) -> Texts {
+        let texts = window.step(vec![]);
+        let mut controls: Vec<egui::Pos2> = texts.iter().filter(|(text, _)| text == symbol).map(|(_, rect)| rect.center()).collect();
+        controls.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let pos = *controls.get(nth).unwrap_or_else(|| panic!("no {symbol:?} number {nth}: {texts:?}"));
+        window.step(click_at(pos));
+        window.step(vec![])
+    }
+
+    #[test]
+    fn the_font_list_shows_default_the_curated_installed_families_up_to_ten_and_add_custom() {
+        let curated = curated(true);
+        let installed: Vec<&str> = curated.iter().copied().chain(["Zeta Sans"]).collect();
+        let mut window = Window::appearing(Appearance::default()).fonts(&installed);
+        let list = window.click_on(FONT);
+        let shown = &curated[..CURATED_LIMIT];
+        let tops: Vec<f32> = shown.iter().map(|name| at(&list, name).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "the curated families in their order: {tops:?}");
+        assert!(at(&list, "Default").top() < tops[0], "Default first");
+        assert!(at(&list, shown[CURATED_LIMIT - 1]).bottom() < at(&list, "Add custom font…").top(), "Add custom font… last");
+        assert!(!painted(&list, curated[CURATED_LIMIT]), "past the tenth curated family, nothing shows");
+        assert!(!painted(&list, "Zeta Sans"), "nor a family that is neither curated, added nor in use");
+        assert!(!painted(&list, "Search fonts…"), "the short list has no search of its own");
+    }
+
+    #[test]
+    fn the_curated_families_that_are_not_installed_are_left_out() {
+        let curated = curated(true);
+        let (first, missing, third) = (curated[0], curated[1], curated[2]);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[first, third]);
+        let list = window.click_on(FONT);
+        at(&list, first);
+        at(&list, third);
+        assert!(!painted(&list, missing), "{missing:?} is not installed");
+        assert!(at(&list, first).top() < at(&list, third).top(), "in the curated order");
+    }
+
+    #[test]
+    fn a_curated_family_is_matched_and_named_as_it_is_installed() {
+        let curated = curated(true);
+        let installed = curated[0].to_lowercase();
+        let mut window = Window::appearing(Appearance::default()).fonts(&[installed.as_str()]);
+        let list = window.click_on(FONT);
+        at(&list, &installed);
+        assert!(!painted(&list, curated[0]), "the installed name is the one listed");
+        window.click_on(&installed);
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(installed.as_str()), "and the one kept");
+    }
+
+    #[test]
+    fn the_family_in_use_is_listed_even_when_it_is_neither_curated_nor_added() {
+        let curated = curated(true);
+        let in_use = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(in_use).fonts(&[curated[0], "Zeta Sans"]);
+        let list = window.click_on(FONT);
+        at(&list, "Zeta Sans");
+        let (after, before_add) = (at(&list, curated[0]).top(), at(&list, "Add custom font…").top());
+        assert!(after < at(&list, "Zeta Sans").top() && at(&list, "Zeta Sans").top() < before_add, "after the curated ones, before the last line");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Zeta Sans").center().y).abs() < 1.0, "marked as the one in use");
+        // A hand-edited settings file: not installed either, and it still shows.
+        let hand_edited = Appearance { fonts: Fonts { ui: Some("Unheard Of".to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(hand_edited).fonts(&[]);
+        at(&window.click_on(FONT), "Unheard Of");
+    }
+
+    #[test]
+    fn choosing_a_family_of_the_short_list_applies_it_at_once_and_the_reset_puts_default_back() {
+        let curated = curated(true);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[curated[0], curated[1]]);
+        let list = window.click_on(FONT);
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "egui's own font is marked");
+        assert!(!painted(&list, INSPECTOR_FONT), "the rows give way to the list");
+        let list = window.click_on(curated[1]);
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(curated[1]));
+        assert!((at(&list, CURRENT).center().y - at(&list, curated[1]).center().y).abs() < 1.0, "the mark follows the choice");
+        assert!(window.appearance.custom_fonts.is_empty(), "choosing a curated family does not add it");
+        let rows = window.back();
+        at(&rows, &format!("{} ›", curated[1]));
+        window.click_on(RESET);
+        assert_eq!(window.appearance.fonts.ui, None, "the reset icon puts egui's own font back");
+        at(&window.step(vec![]), "Default ›");
+    }
+
+    #[test]
+    fn down_and_enter_pick_a_family_and_the_pick_starts_on_the_one_in_use() {
+        let curated = curated(true);
+        let chosen = Appearance { fonts: Fonts { ui: Some(curated[1].to_owned()), inspector: None }, ..Appearance::default() };
+        let mut window = Window::appearing(chosen).fonts(&[curated[0], curated[1]]);
+        let list = window.click_on(FONT);
+        assert!((at(&list, CURRENT).center().y - at(&list, curated[1]).center().y).abs() < 1.0, "the family in use is marked");
+        // The list opens on the family in use (Default, curated[0], curated[1]): Up goes to curated[0].
+        window.step(key(Key::ArrowUp));
+        window.step(key(Key::Enter));
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some(curated[0]));
+        at(&window.back(), &format!("{} ›", curated[0]));
+    }
+
+    #[test]
+    fn the_arrows_bring_a_family_past_the_fold_into_view() {
+        let names: Vec<String> = (0..80).map(|index| format!("Family {index:02}")).collect();
+        let list: Vec<&str> = names.iter().map(String::as_str).collect();
+        let added = Appearance { custom_fonts: names.clone(), ..Appearance::default() };
+        let mut window = Window::appearing(added).fonts(&list);
+        let painted_list = window.click_on(FONT);
+        assert!(!painted(&painted_list, "Family 79"), "past the fold: the list scrolls");
+        for _ in 0..80 {
+            window.step(key(Key::ArrowDown));
+        }
+        // The scroll eases to the picked row over a frame or two.
+        for _ in 0..5 {
+            window.step(vec![]);
+        }
+        at(&window.step(vec![]), "Family 79");
+    }
+
+    #[test]
+    fn the_inspector_font_list_offers_the_monospace_families_first() {
+        let mono = curated(false);
+        let ui_family = curated(true).iter().copied().find(|name| !mono.iter().copied().any(|mono| mono.eq_ignore_ascii_case(name))).expect("a UI family that is not monospace");
+        let mut window = Window::appearing(Appearance::default()).fonts(&[mono[0], mono[1], ui_family]);
+        let list = window.click_on(INSPECTOR_FONT);
+        at(&list, "Default");
+        assert!(at(&list, mono[0]).top() < at(&list, mono[1]).top(), "in the monospace order");
+        assert!(!painted(&list, ui_family), "the interface's families are not offered here");
+        window.click_on(mono[1]);
+        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some(mono[1]));
+        assert_eq!(window.appearance.fonts.ui, None, "the UI's own family is left alone");
+        assert!(window.appearance.custom_inspector_fonts.is_empty(), "choosing a curated family does not add it");
+        at(&window.back(), &format!("{} ›", mono[1]));
+    }
+
+    #[test]
+    fn adding_a_family_from_the_all_fonts_view_lists_applies_and_marks_it() {
+        let curated = curated(true);
+        let mut window = Window::appearing(Appearance::default()).fonts(&[curated[0], "Zeta Sans", "Omega Sans"]);
+        window.click_on(FONT);
+        let all = window.click_on("Add custom font…");
+        at(&all, "Search fonts…");
+        at(&all, "Zeta Sans");
+        at(&all, "Omega Sans");
+        assert!(!painted(&all, curated[0]), "only the families the short list does not name");
+        assert!(!painted(&all, "Default"), "nothing to set here but the other families");
+        assert!(!painted(&all, "Add custom font…"), "nor the short list's own last line");
+        // Its own search narrows them, in any case.
+        window.step(vec![Event::Text("OMEGA".into())]);
+        let filtered = window.step(vec![]);
+        assert!(painted(&filtered, "Omega Sans") && !painted(&filtered, "Zeta Sans"), "{filtered:?}");
+        let list = window.click_on("Omega Sans");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Omega Sans"), "applied at once");
+        assert_eq!(window.appearance.custom_fonts, ["Omega Sans"], "kept in the row's own list");
+        assert!(painted(&list, "Add custom font…"), "back on the short list");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Omega Sans").center().y).abs() < 1.0, "marked as the one in use");
+    }
+
+    #[test]
+    fn adding_an_inspector_family_keeps_its_own_list() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Zeta Mono"]);
+        window.click_on(INSPECTOR_FONT);
+        window.click_on("Add custom font…");
+        window.click_on("Zeta Mono");
+        assert_eq!(window.appearance.fonts.inspector.as_deref(), Some("Zeta Mono"));
+        assert_eq!(window.appearance.custom_inspector_fonts, ["Zeta Mono"]);
+        assert!(window.appearance.custom_fonts.is_empty(), "the Font row's list is left alone");
+    }
+
+    #[test]
+    fn escape_and_the_back_button_leave_the_all_fonts_view_for_the_short_list() {
+        let mut window = Window::appearing(Appearance::default()).fonts(&["Zeta Sans"]);
+        window.click_on(FONT);
+        window.click_on("Add custom font…");
+        let short = window.back();
+        at(&short, "Default");
+        at(&short, "Add custom font…");
+        at(&short, FONT);
+        assert!(!painted(&short, "Search fonts…"), "the search belongs to the all-fonts view");
+        assert!(window.options.is_open(), "the list stays open");
+        // The back button does the same, and the list then leaves for the rows.
+        window.click_on("Add custom font…");
+        let short = window.click_on("‹");
+        at(&short, "Default");
+        let rows = window.back();
+        at(&rows, SYSTEM);
+        assert!(window.options.is_open(), "only the list closed");
+    }
+
+    #[test]
+    fn the_removal_button_takes_an_added_family_off_the_list_and_back_to_default() {
+        // The added family is stored in another case: the installed one is shown
+        // and both the mark and the "×" match it in any case.
+        let spin = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, custom_fonts: vec!["ZETA SANS".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans"]);
+        let list = window.click_on(FONT);
+        at(&list, "×");
+        window.click_on("×");
+        assert!(window.appearance.custom_fonts.is_empty(), "off the row's list");
+        assert_eq!(window.appearance.fonts.ui, None, "it was the family in use: the row goes back to Default");
+        let list = window.step(vec![]);
+        assert!(!painted(&list, "Zeta Sans"), "{list:?}");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "Default is the one in use");
+        // Still installed and no longer listed: offered again by Add custom font…
+        at(&window.click_on("Add custom font…"), "Zeta Sans");
+    }
+
+    #[test]
+    fn the_removal_button_keeps_the_other_families_and_the_one_in_use() {
+        let spin = Appearance { fonts: Fonts { ui: Some("Omega Sans".to_owned()), inspector: None }, custom_fonts: vec!["Zeta Sans".to_owned(), "Omega Sans".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans", "Omega Sans"]);
+        let list = window.click_on(FONT);
+        let (zeta, omega) = (at(&list, "Zeta Sans").center().y, at(&list, "×").center().y);
+        assert!((zeta - omega).abs() < 20.0, "the first × belongs to Zeta Sans: {list:?}");
+        window.click_on("×");
+        assert_eq!(window.appearance.custom_fonts, ["Omega Sans"], "only Zeta Sans went");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Omega Sans"), "the family in use stays");
+    }
+
+    #[test]
+    fn the_reset_of_a_font_row_keeps_the_added_families() {
+        let spin = Appearance { fonts: Fonts { ui: Some("Zeta Sans".to_owned()), inspector: None }, custom_fonts: vec!["Zeta Sans".to_owned()], ..Appearance::default() };
+        let mut window = Window::appearing(spin).fonts(&["Zeta Sans"]);
+        window.click_on(FONT);
+        let list = window.step(ctrl(Key::R));
+        assert_eq!(window.appearance.fonts.ui, None, "the row is back to Default");
+        assert_eq!(window.appearance.custom_fonts, ["Zeta Sans"], "the added families stay");
+        let list = if painted(&list, CURRENT) { list } else { window.step(vec![]) };
+        assert!((at(&list, CURRENT).center().y - at(&list, "Default").center().y).abs() < 1.0, "the mark moved to Default");
+        at(&list, "Zeta Sans");
+        // The row's reset icon keeps them too.
+        window.click_on("Zeta Sans");
+        assert_eq!(window.appearance.fonts.ui.as_deref(), Some("Zeta Sans"));
+        window.back();
+        window.click_on(RESET);
+        assert_eq!(window.appearance.fonts.ui, None, "the reset icon puts Default back");
+        assert_eq!(window.appearance.custom_fonts, ["Zeta Sans"], "and keeps the added families");
+    }
+
+    #[test]
+    fn a_font_list_says_so_while_the_scan_runs_and_keeps_the_families_for_the_session() {
+        let curated = curated(true);
+        let mut window = Window::appearing(Appearance::default());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        window.options.catalogue = Catalogue::Loading(receiver);
+        let list = window.click_on(FONT);
+        at(&list, "Loading fonts…");
+        assert!(!painted(&list, curated[0]), "nothing is listed yet");
+        assert!(painted(&list, "Default"), "egui's own font is always there");
+        at(&list, "Add custom font…");
+        sender.send(vec![curated[0].to_owned()]).unwrap();
+        let list = window.step(vec![]);
+        at(&list, curated[0]);
+        assert!(!painted(&list, "Loading fonts…"), "the scan landed");
+        // Closing the window keeps the families: no second scan.
+        window.back();
+        window.step(key(Key::Escape));
+        assert!(!window.options.is_open());
+        window.options.open();
+        window.step(vec![]);
+        window.step(vec![]);
+        let list = window.click_on(FONT);
+        at(&list, curated[0]);
+        assert!(!painted(&list, "Loading fonts…"), "the families were cached for the session");
+    }
+
+    #[test]
+    fn the_inspector_font_size_stepper_steps_within_its_own_range() {
+        let mut window = Window::appearing(Appearance::default());
+        let texts = window.step(vec![]);
+        at(&texts, "13");
+        stepper(&mut window, 1, "+");
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE + 1);
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the UI's own size is left alone");
+        let texts = window.step(vec![]);
+        assert_eq!(texts.iter().filter(|(text, _)| text == "14").count(), 1, "the stepper shows the size it set");
+        assert!(painted(&texts, RESET), "off its default, the row can be reset");
+        for _ in 0..20 {
+            stepper(&mut window, 1, "+");
+        }
+        assert_eq!(window.appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.end(), "the top end holds");
+        for _ in 0..30 {
+            stepper(&mut window, 1, LESS);
+        }
+        assert_eq!(window.appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.start(), "the bottom end holds");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
+    }
+
+    #[test]
+    fn the_inspector_layout_row_offers_auto_horizontal_and_vertical() {
+        let mut window = Window::appearing(Appearance::default());
+        at(&window.step(vec![]), "Auto ›");
+        let list = window.click_on(INSPECTOR_LAYOUT);
+        let tops: Vec<f32> = ["Auto", "Horizontal", "Vertical"].iter().map(|name| at(&list, name).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+        assert!((at(&list, CURRENT).center().y - at(&list, "Auto").center().y).abs() < 1.0, "Auto is the default");
+        window.click_on("Vertical");
+        assert_eq!(window.appearance.inspector_layout, InspectorLayout::Vertical);
+        at(&window.back(), "Vertical ›");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.inspector_layout, InspectorLayout::Auto);
+    }
+
+    #[test]
+    fn the_arrows_go_to_the_search_not_a_number_row_while_it_has_text() {
+        let mut window = Window::appearing(Appearance::default());
+        window.step(vec![Event::Text("font".into())]);
+        // The second row the search leaves is Font Size, which holds a number.
+        window.step(key(Key::ArrowDown));
+        assert_eq!(window.options.picked, 1, "Font Size is picked");
+        let caret = |window: &Window| {
+            egui::text_edit::TextEditState::load(&window.ctx, field_id()).and_then(|state| state.cursor.char_range()).map(|range| range.primary.index.0)
+        };
+        assert_eq!(caret(&window), Some(4), "the caret is after what was typed");
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(caret(&window), Some(3), "left moves the caret, not the number");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the Font Size is left alone");
+        window.step(key(Key::ArrowRight));
+        assert_eq!(caret(&window), Some(4), "right moves it back");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(window.appearance.inspector_font_size, DEFAULT_INSPECTOR_FONT_SIZE);
+    }
+
+    #[test]
+    fn the_font_size_stepper_steps_within_its_range_and_stops_at_the_ends() {
+        let mut window = Window::appearing(Appearance::default());
+        let texts = window.click_on("+");
+        assert_eq!(window.appearance.font_size, 11);
+        assert_eq!(window.ctx.zoom_factor(), 1.1, "the whole interface grew at once");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "11").count(), 1, "the stepper shows the size it set");
+        assert!(painted(&texts, RESET), "off its default, the row can be reset");
+        window.click_on(RESET);
+        assert_eq!(window.appearance.font_size, 10, "the reset icon puts the default back");
+        window.click_on(LESS);
+        assert_eq!(window.appearance.font_size, 9, "one step down from the default");
+        let texts = window.click_on("+");
+        assert_eq!(window.appearance.font_size, 10);
+        assert_eq!(window.ctx.zoom_factor(), 1.0);
+        assert!(!painted(&texts, RESET), "back at its default");
+        for _ in 0..10 {
+            window.click_on("+");
+        }
+        assert_eq!(window.appearance.font_size, *FONT_SIZES.end());
+        window.click_on("+");
+        assert_eq!(window.appearance.font_size, *FONT_SIZES.end(), "the top end holds");
+        for _ in 0..20 {
+            window.click_on(LESS);
+        }
+        assert_eq!(window.appearance.font_size, *FONT_SIZES.start(), "the bottom end holds");
+    }
+
+    #[test]
+    fn the_arrows_step_the_picked_number_row_and_leave_the_search_alone_otherwise() {
+        let mut window = Window::appearing(Appearance::default());
+        // Language is picked: the search field keeps the arrows.
+        window.step(key(Key::ArrowRight));
+        assert_eq!(window.appearance.font_size, 10, "no number row picked: the arrows are not ours");
+        // Picking the Font Size row hands the arrows to its number.
+        window.click_on(FONT_SIZE);
+        window.step(key(Key::ArrowRight));
+        assert_eq!(window.appearance.font_size, 11);
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(window.appearance.font_size, 10);
+        window.click_on(FONT_SIZE);
+        for _ in 0..10 {
+            window.step(key(Key::ArrowRight));
+        }
+        assert_eq!(window.appearance.font_size, *FONT_SIZES.end(), "the top end holds");
+        // Spacing is a slider, stepped the same way.
+        window.click_on(SPACING);
+        let texts = window.step(key(Key::ArrowRight));
+        assert_eq!(window.appearance.spacing, DEFAULT_SPACING + 1);
+        assert_eq!(window.ctx.style_of(egui::Theme::Dark).spacing.item_spacing.y, f32::from(DEFAULT_SPACING + 1) * 0.75, "applied at once");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "5").count(), 1, "the slider shows the new spacing");
+        // With another row picked, the search field keeps the arrows: its
+        // caret moves, so a letter typed after one lands inside the word.
+        let mut window = Window::appearing(Appearance::default());
+        window.step(vec![Event::Text("colo".into())]);
+        let texts = window.step(vec![]);
+        assert!(painted(&texts, "Color Scheme"), "'colo' already finds it");
+        window.step(key(Key::ArrowLeft));
+        window.step(vec![Event::Text("r".into())]);
+        let texts = window.step(vec![]);
+        assert!(!painted(&texts, "Color Scheme"), "the arrow moved the caret: 'colo' with an r inside is not 'color'");
+    }
+
+    #[test]
+    fn enter_on_a_number_row_does_nothing() {
+        let mut window = Window::appearing(Appearance::default());
+        window.click_on(FONT_SIZE);
+        window.step(key(Key::Enter));
+        let texts = window.step(vec![]);
+        assert!(painted(&texts, FONT_SIZE) && painted(&texts, OVERSCROLL), "the rows stay: no list to open");
+        assert_eq!(window.appearance.font_size, 10);
+    }
+
+    #[test]
+    fn the_appearance_switches_flip_the_style_at_once_and_reset() {
+        let mut window = Window::appearing(Appearance::default());
+        let texts = window.click_on(ANIMATIONS);
+        assert!(!window.appearance.animations);
+        assert_eq!(window.ctx.style_of(egui::Theme::Dark).animation_time, 0.0, "applied at once");
+        assert_eq!(texts.iter().filter(|(t, _)| t == RESET).count(), 1, "the changed row shows the reset");
+        window.click_on(RESET);
+        assert!(window.appearance.animations);
+        assert_eq!(window.ctx.style_of(egui::Theme::Dark).animation_time, egui::Style::default().animation_time);
+        window.click_on(ROUND_CORNERS);
+        assert!(!window.appearance.round_corners);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            assert!(!crate::ui::theme::rounded(&window.ctx.style_of(theme).visuals), "{theme:?}: diagonal corners");
+        }
+        window.click_on(TOOLTIPS);
+        assert!(!window.appearance.tooltips);
+        assert!(window.ctx.style_of(egui::Theme::Dark).interaction.tooltip_delay > 1000.0, "no tooltip shows");
+    }
+
+    #[test]
+    fn a_scheme_change_keeps_the_corners_square_while_round_corners_is_off() {
+        let mut window = Window::appearing(Appearance::default());
+        window.click_on(ROUND_CORNERS);
+        window.click_on("Color Scheme");
+        window.click_on("Dracula");
+        assert_eq!(window.schemes.scheme, Scheme::Dracula);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            let style = window.ctx.style_of(theme);
+            assert!(!crate::ui::theme::rounded(&style.visuals), "{theme:?}: the scheme's corners stay square");
+            assert_eq!(style.visuals.menu_corner_radius, egui::CornerRadius::ZERO);
+        }
+        // Turning them back on gives the scheme's own corners back.
+        window.back();
+        window.click_on(ROUND_CORNERS);
+        assert!(crate::ui::theme::rounded(&window.ctx.style_of(egui::Theme::Dark).visuals));
+    }
+
+    #[test]
+    fn the_search_finds_the_appearance_rows_by_their_names_and_aliases() {
+        let rows = |search: &str| {
+            let texts = typed(Schemes::default(), search);
+            APPEARANCE_ROWS.map(|row| painted(&texts, row))
+        };
+        let only = |index: usize| {
+            let mut shown = [false; 9];
+            shown[index] = true;
+            shown
+        };
+        assert_eq!(rows("scale"), only(1), "Font Size: the scale of the whole UI");
+        assert_eq!(rows("escala"), only(1));
+        assert_eq!(rows("espacio"), only(4), "Spacing, in Spanish");
+        assert_eq!(rows("motion"), only(5));
+        assert_eq!(rows("animación"), only(5), "Spanish, any case");
+        assert_eq!(rows("ESQUINA"), only(6));
+        assert_eq!(rows("hover"), only(7));
+        assert_eq!(rows("corner"), only(6));
+        assert_eq!(rows("sugerencia"), only(7));
+        assert_eq!(rows("typeface"), only(0), "Font");
+        assert_eq!(rows("disposición"), only(8), "Inspector Layout, in Spanish");
+        assert_eq!(rows("tamaño"), [false, true, false, true, false, false, false, false, false], "both sizes, in Spanish");
+    }
 
     #[test]
     fn the_behavior_rows_follow_the_color_schemes_with_their_values() {
@@ -1214,7 +2318,8 @@ mod tests {
 
     /// Up or Down until `row` is picked: the rows in order, from the first.
     fn pick(window: &mut Window, row: Opt) {
-        let index = listed(&Prefs { schemes: window.schemes, behavior: window.behavior.clone() }, "", window.windows).iter().position(|&o| o == row).unwrap();
+        let prefs = Prefs { schemes: window.schemes, appearance: window.appearance.clone(), behavior: window.behavior.clone() };
+        let index = listed(&prefs, "", window.windows).iter().position(|&o| o == row).unwrap();
         for _ in 0..index {
             window.step(key(Key::ArrowDown));
         }
@@ -1322,17 +2427,61 @@ mod tests {
         let (ctx, mut options, mut schemes) = opened(Schemes::default());
         let mut left = Vec::new();
         let events = [Key::Escape, Key::ArrowDown, Key::ArrowUp, Key::Enter].into_iter().flat_map(key).collect();
-        run(&ctx, events, |ui| {
-            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"), false);
+        run_on(&ctx, SCREEN, events, |ui| {
+            options.show(ui.ctx(), &mut schemes, &mut Appearance::default(), &mut Behavior::default(), Path::new("/"), false);
             left = [Key::Escape, Key::ArrowDown, Key::ArrowUp, Key::Enter].map(|k| ui.ctx().input(|i| i.key_pressed(k))).to_vec();
         });
         assert_eq!(left, [false; 4], "left for no one else");
         assert!(!options.is_open());
         let events = [Key::Escape, Key::ArrowDown].into_iter().flat_map(key).collect();
-        run(&ctx, events, |ui| {
-            options.show(ui.ctx(), &mut schemes, &mut Behavior::default(), Path::new("/"), false);
+        run_on(&ctx, SCREEN, events, |ui| {
+            options.show(ui.ctx(), &mut schemes, &mut Appearance::default(), &mut Behavior::default(), Path::new("/"), false);
             left = [Key::Escape, Key::ArrowDown].map(|k| ui.ctx().input(|i| i.key_pressed(k))).to_vec();
         });
         assert_eq!(left, [true; 2], "closed, it takes nothing");
+    }
+
+
+    #[test]
+    fn each_number_row_keeps_its_own_range_control_and_ends() {
+        use crate::appearance::{DEFAULT_FONT_SIZE, INSPECTOR_FONT_SIZES};
+        let prefs = Prefs::default();
+        let (size, inspector, spacing) = (Opt::FontSize.number(&prefs).unwrap(), Opt::InspectorFontSize.number(&prefs).unwrap(), Opt::Spacing.number(&prefs).unwrap());
+        assert_eq!((size.range, size.control), (FONT_SIZES, Control::Stepper));
+        assert_eq!((inspector.range, inspector.control), (INSPECTOR_FONT_SIZES, Control::Stepper));
+        assert_eq!((spacing.range, spacing.control), (SPACINGS, Control::Slider));
+        for row in [Opt::Font, Opt::InspectorFont, Opt::Animations, Opt::Tooltips, Opt::InspectorLayout] {
+            assert!(row.number(&prefs).is_none(), "{row:?} holds no number");
+        }
+        let mut prefs = Prefs::default();
+        Opt::InspectorFontSize.set_number(&mut prefs, 200);
+        assert_eq!((prefs.appearance.inspector_font_size, prefs.appearance.font_size), (*INSPECTOR_FONT_SIZES.end(), DEFAULT_FONT_SIZE), "only the row's own range holds it");
+        Opt::FontSize.set_number(&mut prefs, 200);
+        assert_eq!(prefs.appearance.font_size, *FONT_SIZES.end());
+        Opt::Spacing.set_number(&mut prefs, 200);
+        assert_eq!(prefs.appearance.spacing, *SPACINGS.end());
+        let before = prefs.clone();
+        Opt::Animations.set_number(&mut prefs, 5);
+        Opt::Animations.step(&mut prefs, true);
+        assert!(prefs == before);
+    }
+
+    #[test]
+    fn the_arrows_step_a_number_row_only_while_the_search_is_empty() {
+        use crate::appearance::DEFAULT_FONT_SIZE;
+        let mut window = Window::appearing(Appearance::default());
+        pick(&mut window, Opt::FontSize);
+        window.step(key(Key::ArrowRight));
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE + 1);
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE);
+        let mut window = Window::appearing(Appearance::default());
+        window.step(vec![Event::Text("font".into())]);
+        pick(&mut window, Opt::FontSize);
+        let caret = |w: &Window| egui::text_edit::TextEditState::load(&w.ctx, field_id()).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0);
+        let end = caret(&window);
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(caret(&window), end.map(|i| i - 1), "the caret keeps left");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the number is left alone");
     }
 }

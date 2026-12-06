@@ -493,6 +493,18 @@ impl Palette {
     }
 }
 
+/// Whether corners are drawn round: Round Corners squares the menus' ones
+/// along with the rest (see `crate::appearance`).
+pub fn rounded(visuals: &Visuals) -> bool {
+    visuals.menu_corner_radius != egui::CornerRadius::ZERO
+}
+
+/// A corner of `radius` for what Lumen paints itself (rows, tabs, boxes),
+/// square while Round Corners is off.
+pub fn corners(visuals: &Visuals, radius: u8) -> egui::CornerRadius {
+    if rounded(visuals) { egui::CornerRadius::same(radius) } else { egui::CornerRadius::ZERO }
+}
+
 /// The schemes in use: one for both, or one per system theme when
 /// `follow_system` is on (the "System Light / Dark Scheme" option).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

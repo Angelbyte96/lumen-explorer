@@ -1651,6 +1651,9 @@ pub struct LumenApp {
     preview: Option<PreviewPane>,
     /// The color schemes in use (Options window).
     schemes: ui::theme::Schemes,
+    /// The appearance options (Options window): scale, spacing, corners,
+    /// animations and tooltips.
+    appearance: crate::appearance::Appearance,
     /// The behavior options (Options window).
     behavior: crate::behavior::Behavior,
     /// The Options window (Ctrl+,).
@@ -1672,16 +1675,28 @@ fn use_up_activation(ctx: &egui::Context) {
     });
 }
 
-/// Global look and feel. Scroll animations are kept subtle (50-90 ms) so the
-/// keyboard feels instant; list-wide changes skip them entirely (see [`Scroll`]).
+/// Global look and feel: Lumen's appearance options at their defaults, and
+/// scroll animations kept subtle (50-90 ms) so the keyboard feels instant;
+/// list-wide changes skip them entirely (see [`Scroll`]).
 fn apply_style(ctx: &egui::Context) {
     // Ctrl+Plus / Ctrl+Minus move the view slider (Action::ZoomIn), they do
     // not zoom the whole window as egui would.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    ctx.all_styles_mut(|style| {
-        style.scroll_animation =
-            egui::style::ScrollAnimation::new(2000.0, egui::Rangef::new(0.05, 0.09));
-    });
+    crate::appearance::Appearance::default().apply(ctx);
+}
+
+/// The preview panel: the inspector to the right (Horizontal) or along the
+/// bottom (Vertical), and Auto picks from the room the list and the inspector
+/// share. Returns the rect the panel took.
+fn show_preview_panel(ui: &mut egui::Ui, layout: crate::appearance::InspectorLayout, content: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    use crate::appearance::InspectorLayout;
+    let room = ui.available_rect_before_wrap().size();
+    let panel = match layout.resolved(room) {
+        // The bottom panel has its own id: the two sizes must not overwrite each other.
+        InspectorLayout::Vertical => egui::Panel::bottom("preview_bottom").resizable(true).default_size(room.y * 0.4).size_range(120.0..=(room.y * 0.75)),
+        _ => egui::Panel::right("preview").resizable(true).default_size(room.x * 0.4).size_range(200.0..=(room.x * 0.75)),
+    };
+    panel.show(ui, content).response.rect
 }
 
 impl LumenApp {
@@ -1773,6 +1788,7 @@ impl LumenApp {
             previewer: Previewer::new(),
             preview: None,
             schemes: ui::theme::Schemes::default(),
+            appearance: crate::appearance::Appearance::default(),
             behavior: crate::behavior::Behavior::default(),
             options: ui::options::Options::default(),
             tab_search: ui::tab_search::TabSearch::default(),
@@ -1823,6 +1839,14 @@ impl LumenApp {
         app.maximized = config.maximized;
         app.schemes = config.schemes;
         app.schemes.apply(ctx);
+        // After the scheme: it sets the corners and the cursor blink again.
+        app.appearance = config.appearance;
+        app.appearance.apply(ctx);
+        // The chosen fonts are read off the UI thread: the first frames show
+        // egui's own. Not under test: a test must not crawl the machine.
+        if !cfg!(test) {
+            crate::fonts::install_in_background(ctx, app.appearance.fonts.clone());
+        }
         app.behavior = config.behavior;
         // The places were named in English above: the first frame names them again.
         app.behavior.language.apply();
@@ -1895,6 +1919,7 @@ impl LumenApp {
             folder_views: self.folder_views.clone(),
             schemes: self.schemes,
             behavior: self.behavior.clone(),
+            appearance: self.appearance.clone(),
         }
     }
 
@@ -4148,6 +4173,8 @@ impl LumenApp {
 
 impl eframe::App for LumenApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Fonts built off the UI thread are set here, once a frame (see fonts::land).
+        crate::fonts::land(ui.ctx());
         #[cfg(windows)]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -4281,26 +4308,16 @@ impl eframe::App for LumenApp {
 
         self.sync_preview(&ctx);
         if self.preview_open {
-            let width = ui.available_width();
-            egui::Panel::right("preview")
-                .resizable(true)
-                .default_size(width * 0.4)
-                .size_range(200.0..=width * 0.75)
-                .show(ui, |ui| match (&mut self.preview, self.tab.view.selected_entry()) {
-                    (Some(pane), Some(entry)) => {
-                        ui::preview::show(
-                            ui,
-                            entry,
-                            self.tab.view.totals.get(&entry.path),
-                            pane,
-                            self.tab.view.filters(),
-                            self.tab.view.sort,
-                        );
-                    }
-                    _ => {
-                        ui.weak(tr!("Nothing selected"));
-                    }
-                });
+            let layout = self.appearance.inspector_layout;
+            let text_size = self.appearance.inspector_font_size;
+            show_preview_panel(ui, layout, |ui| match (&mut self.preview, self.tab.view.selected_entry()) {
+                (Some(pane), Some(entry)) => {
+                    ui::preview::show(ui, entry, self.tab.view.totals.get(&entry.path), pane, self.tab.view.filters(), self.tab.view.sort, text_size);
+                }
+                _ => {
+                    ui.weak(tr!("Nothing selected"));
+                }
+            });
         }
 
         let list = egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -4434,8 +4451,13 @@ impl eframe::App for LumenApp {
         if let Some(event) = self.path_popup.show(&ctx, list.response.rect, &current, home.as_deref(), filters, || self.visits.scores(unix_now())) {
             self.handle_popup(&ctx, event);
         }
-        // A scheme or a language chosen shows from now on; end_frame saves it with the other settings.
-        self.options.show(&ctx, &mut self.schemes, &mut self.behavior, &current, cfg!(windows));
+        // A scheme, an appearance option or a language chosen shows from now on; end_frame saves it with the other settings.
+        let fonts = self.appearance.fonts.clone();
+        self.options.show(&ctx, &mut self.schemes, &mut self.appearance, &mut self.behavior, &current, cfg!(windows));
+        // A family chosen in Options is read off the UI thread too (not under test).
+        if !cfg!(test) && self.appearance.fonts != fonts {
+            crate::fonts::install_in_background(&ctx, self.appearance.fonts.clone());
+        }
         self.sync_show_system();
         self.rename_for_language();
         if let Some(i) = self.tab_search.show(&ctx, &self.tab_entries(Instant::now())) {
@@ -12018,5 +12040,61 @@ mod tests {
                 assert!(!opens_setup_at_start(first, origin, release), "{origin:?} first={first} release={release}");
             }
         }
+    }
+
+    #[test]
+    fn the_inspector_layout_puts_the_preview_on_the_side_it_picks() {
+        use crate::appearance::InspectorLayout;
+        let ctx = egui::Context::default();
+        let wide = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(900.0, 500.0));
+        let tall = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(500.0, 900.0));
+        let panel = |screen: egui::Rect, layout: InspectorLayout| {
+            let mut rect = egui::Rect::NOTHING;
+            crate::ui::testing::run_on(&ctx, screen, vec![], |ui| {
+                rect = show_preview_panel(ui, layout, |ui| {
+                    ui.label("preview");
+                });
+            });
+            rect
+        };
+        let right = panel(wide, InspectorLayout::Auto);
+        assert!(right.left() > wide.center().x, "Auto on a wide window: on the right: {right:?}");
+        assert!(right.height() > right.width(), "a right panel is tall: {right:?}");
+        let below = panel(tall, InspectorLayout::Auto);
+        assert!(below.top() > tall.center().y, "Auto on a tall one: below: {below:?}");
+        assert!(below.width() > below.height(), "a bottom panel is wide: {below:?}");
+        assert!(panel(tall, InspectorLayout::Horizontal).left() > tall.center().x, "a chosen side is not overruled");
+        assert!(panel(wide, InspectorLayout::Vertical).top() > wide.center().y);
+    }
+
+
+    #[test]
+    fn each_inspector_layout_puts_the_preview_where_it_names() {
+        use crate::appearance::InspectorLayout;
+        let (wide, tall) = (egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 400.0)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 1000.0)));
+        let panel = |screen: egui::Rect, layout: InspectorLayout| {
+            // A fresh window per room; the second frame is laid out in it.
+            let ctx = egui::Context::default();
+            let mut rect = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                crate::ui::testing::run_on(&ctx, screen, vec![], |ui| {
+                    rect = show_preview_panel(ui, layout, |ui| {
+                        ui.label("preview");
+                    });
+                });
+            }
+            rect
+        };
+        for (screen, name) in [(wide, "wide"), (tall, "tall")] {
+            let right = panel(screen, InspectorLayout::Horizontal);
+            // Against the right edge, as tall as the room (its minimum width may pass the middle of a narrow one).
+            assert!(right.right() > screen.right() - 20.0 && right.left() > screen.left() + 20.0 && right.height() > screen.height() * 0.9, "{name}: {right:?}");
+            let below = panel(screen, InspectorLayout::Vertical);
+            assert!(below.bottom() > screen.bottom() - 20.0 && below.top() > screen.top() + 20.0 && below.width() > screen.width() * 0.9, "{name}: {below:?}");
+        }
+        let auto = panel(wide, InspectorLayout::Auto);
+        assert!(auto.height() > wide.height() * 0.9 && auto.width() < wide.width() * 0.9, "Auto on a wider room: right, {auto:?}");
+        let auto = panel(tall, InspectorLayout::Auto);
+        assert!(auto.width() > tall.width() * 0.9 && auto.height() < tall.height() * 0.9, "Auto on a taller room: below, {auto:?}");
     }
 }

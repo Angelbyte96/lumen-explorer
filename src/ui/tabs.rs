@@ -101,7 +101,8 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                     let selected = i == active;
                     let frame = egui::Frame::new()
                         .fill(if selected { crate::ui::theme::lit_fill(ui.visuals()) } else { ui.visuals().faint_bg_color })
-                        .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
+                        // Square on top while Round Corners is off.
+                        .corner_radius(if crate::ui::theme::rounded(ui.visuals()) { egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 } } else { egui::CornerRadius::ZERO })
                         .inner_margin(TAB_MARGIN);
                     let mut close_clicked = false;
                     // The whole tab senses clicks, below its × so the × keeps its own.
