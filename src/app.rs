@@ -4173,6 +4173,8 @@ impl LumenApp {
 
 impl eframe::App for LumenApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Fonts built off the UI thread are set here, once a frame (see fonts::land).
+        crate::fonts::land(ui.ctx());
         #[cfg(windows)]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -12063,5 +12065,36 @@ mod tests {
         assert!(below.width() > below.height(), "a bottom panel is wide: {below:?}");
         assert!(panel(tall, InspectorLayout::Horizontal).left() > tall.center().x, "a chosen side is not overruled");
         assert!(panel(wide, InspectorLayout::Vertical).top() > wide.center().y);
+    }
+
+
+    #[test]
+    fn each_inspector_layout_puts_the_preview_where_it_names() {
+        use crate::appearance::InspectorLayout;
+        let (wide, tall) = (egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 400.0)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 1000.0)));
+        let panel = |screen: egui::Rect, layout: InspectorLayout| {
+            // A fresh window per room; the second frame is laid out in it.
+            let ctx = egui::Context::default();
+            let mut rect = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                crate::ui::testing::run_on(&ctx, screen, vec![], |ui| {
+                    rect = show_preview_panel(ui, layout, |ui| {
+                        ui.label("preview");
+                    });
+                });
+            }
+            rect
+        };
+        for (screen, name) in [(wide, "wide"), (tall, "tall")] {
+            let right = panel(screen, InspectorLayout::Horizontal);
+            // Against the right edge, as tall as the room (its minimum width may pass the middle of a narrow one).
+            assert!(right.right() > screen.right() - 20.0 && right.left() > screen.left() + 20.0 && right.height() > screen.height() * 0.9, "{name}: {right:?}");
+            let below = panel(screen, InspectorLayout::Vertical);
+            assert!(below.bottom() > screen.bottom() - 20.0 && below.top() > screen.top() + 20.0 && below.width() > screen.width() * 0.9, "{name}: {below:?}");
+        }
+        let auto = panel(wide, InspectorLayout::Auto);
+        assert!(auto.height() > wide.height() * 0.9 && auto.width() < wide.width() * 0.9, "Auto on a wider room: right, {auto:?}");
+        let auto = panel(tall, InspectorLayout::Auto);
+        assert!(auto.width() > tall.width() * 0.9 && auto.height() < tall.height() * 0.9, "Auto on a taller room: below, {auto:?}");
     }
 }

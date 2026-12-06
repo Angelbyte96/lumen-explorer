@@ -2043,4 +2043,48 @@ mod tests {
         });
         assert_eq!(left, [true; 2], "closed, it takes nothing");
     }
+
+
+    #[test]
+    fn each_number_row_keeps_its_own_range_control_and_ends() {
+        use crate::appearance::{DEFAULT_FONT_SIZE, INSPECTOR_FONT_SIZES};
+        let prefs = Prefs::default();
+        let (size, inspector, spacing) = (Opt::FontSize.number(&prefs).unwrap(), Opt::InspectorFontSize.number(&prefs).unwrap(), Opt::Spacing.number(&prefs).unwrap());
+        assert_eq!((size.range, size.control), (FONT_SIZES, Control::Stepper));
+        assert_eq!((inspector.range, inspector.control), (INSPECTOR_FONT_SIZES, Control::Stepper));
+        assert_eq!((spacing.range, spacing.control), (SPACINGS, Control::Slider));
+        for row in [Opt::Font, Opt::InspectorFont, Opt::Animations, Opt::Tooltips, Opt::InspectorLayout] {
+            assert!(row.number(&prefs).is_none(), "{row:?} holds no number");
+        }
+        let mut prefs = Prefs::default();
+        Opt::InspectorFontSize.set_number(&mut prefs, 200);
+        assert_eq!((prefs.appearance.inspector_font_size, prefs.appearance.font_size), (*INSPECTOR_FONT_SIZES.end(), DEFAULT_FONT_SIZE), "only the row's own range holds it");
+        Opt::FontSize.set_number(&mut prefs, 200);
+        assert_eq!(prefs.appearance.font_size, *FONT_SIZES.end());
+        Opt::Spacing.set_number(&mut prefs, 200);
+        assert_eq!(prefs.appearance.spacing, *SPACINGS.end());
+        let before = prefs.clone();
+        Opt::Animations.set_number(&mut prefs, 5);
+        Opt::Animations.step(&mut prefs, true);
+        assert!(prefs == before);
+    }
+
+    #[test]
+    fn the_arrows_step_a_number_row_only_while_the_search_is_empty() {
+        use crate::appearance::DEFAULT_FONT_SIZE;
+        let mut window = Window::appearing(Appearance::default());
+        pick(&mut window, Opt::FontSize);
+        window.step(key(Key::ArrowRight));
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE + 1);
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE);
+        let mut window = Window::appearing(Appearance::default());
+        window.step(vec![Event::Text("font".into())]);
+        pick(&mut window, Opt::FontSize);
+        let caret = |w: &Window| egui::text_edit::TextEditState::load(&w.ctx, field_id()).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0);
+        let end = caret(&window);
+        window.step(key(Key::ArrowLeft));
+        assert_eq!(caret(&window), end.map(|i| i - 1), "the caret keeps left");
+        assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the number is left alone");
+    }
 }

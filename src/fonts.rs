@@ -109,47 +109,74 @@ pub fn definitions(
 #[cfg(test)]
 fn install_with(ctx: &egui::Context, chosen: &Fonts, db: &fontdb::Database) {
     let (defs, _missing) = definitions(chosen, db);
-    set(ctx, defs);
-}
-
-fn set(ctx: &egui::Context, defs: egui::FontDefinitions) {
     ctx.set_fonts(defs);
-    // egui takes the fonts at the start of a pass: make sure there is one.
-    ctx.request_repaint();
 }
 
-/// The latest font request: fonts built for an older one must not put that
-/// choice back. Held while a request's fonts are set, so a newer request can
-/// never land between the check and the setting.
-static LATEST: Mutex<u64> = Mutex::new(0);
-
-/// A new font request: it wins over every one before it.
-fn request() -> u64 {
-    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
-    *latest += 1;
-    *latest
+/// The font requests and the fonts built for the latest one, waiting for the
+/// UI thread. Only the UI thread sets fonts, once a frame ([`land`]): egui's
+/// `set_fonts` does nothing when the fonts equal the active ones, so two sets
+/// in one frame could let the first win (an older choice queued, then the
+/// newer Default dropped as "no change").
+struct Requests {
+    latest: u64,
+    ready: Option<egui::FontDefinitions>,
 }
 
-/// Sets `defs` in `ctx` if `generation` is still the latest request; false
-/// (and nothing set) when a newer one came meanwhile.
-fn set_if_latest(ctx: &egui::Context, generation: u64, defs: egui::FontDefinitions) -> bool {
-    let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
-    if *latest != generation {
-        return false;
+impl Requests {
+    const fn new() -> Self {
+        Self { latest: 0, ready: None }
     }
-    set(ctx, defs);
-    true
+
+    /// A new request: it wins over every one before it, and what an older
+    /// one left waiting is dropped.
+    fn request(&mut self) -> u64 {
+        self.latest += 1;
+        self.ready = None;
+        self.latest
+    }
+
+    /// Leaves `defs` for the UI thread if `generation` is still the latest
+    /// request; false (nothing left) when a newer one came meanwhile.
+    fn offer(&mut self, generation: u64, defs: egui::FontDefinitions) -> bool {
+        if generation != self.latest {
+            return false;
+        }
+        self.ready = Some(defs);
+        true
+    }
+
+    /// Sets what waits, if anything: called once a frame on the UI thread.
+    fn land(&mut self, ctx: &egui::Context) {
+        if let Some(defs) = self.ready.take() {
+            ctx.set_fonts(defs);
+            // egui takes the fonts at the start of a pass: make sure there is one.
+            ctx.request_repaint();
+        }
+    }
 }
 
-/// Applies `chosen` to `ctx` off the UI thread: the frames until it lands keep
-/// egui's own fonts (one or two is enough), and a family that is missing falls
-/// back to them silently.
+static REQUESTS: Mutex<Requests> = Mutex::new(Requests::new());
+
+fn requests() -> std::sync::MutexGuard<'static, Requests> {
+    REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sets the fonts the latest request built, if they are ready. Call it once a
+/// frame, from the UI thread only.
+pub fn land(ctx: &egui::Context) {
+    requests().land(ctx);
+}
+
+/// Applies `chosen` to `ctx`: the fonts are built off the UI thread and [`land`]
+/// sets them (the frames until then keep the fonts in use; one or two is
+/// enough). A family that is missing falls back to egui's fonts silently.
 pub fn install_in_background(ctx: &egui::Context, chosen: Fonts) {
     // Every request wins over the scans still running.
-    let generation = request();
+    let generation = requests().request();
     if chosen == Fonts::default() {
         // Back to egui's own fonts: no scan needs to run for that.
-        set_if_latest(ctx, generation, egui::FontDefinitions::default());
+        requests().offer(generation, egui::FontDefinitions::default());
+        ctx.request_repaint();
         return;
     }
     let ctx = ctx.clone();
@@ -158,7 +185,9 @@ pub fn install_in_background(ctx: &egui::Context, chosen: Fonts) {
         db.load_system_fonts();
         // Chosen again while this ran: that choice has its own scan.
         let (defs, _missing) = definitions(&chosen, &db);
-        set_if_latest(&ctx, generation, defs);
+        if requests().offer(generation, defs) {
+            ctx.request_repaint();
+        }
     });
 }
 
@@ -408,13 +437,50 @@ mod tests {
         let db = test_db();
         let ui = families(&db).into_iter().next().expect("a family");
         let (older, _) = definitions(&Fonts { ui: Some(ui), inspector: None }, &db);
-        let first = request();
-        // Back to Default meanwhile: that newer request lands first.
-        let second = request();
-        assert!(set_if_latest(&ctx, second, egui::FontDefinitions::default()));
-        assert!(!set_if_latest(&ctx, first, older), "the older fonts are dropped");
+        let mut requests = Requests::new();
+        let first = requests.request();
+        // Back to Default meanwhile: that newer request is offered first.
+        let second = requests.request();
+        assert!(requests.offer(second, egui::FontDefinitions::default()));
+        assert!(!requests.offer(first, older), "the older fonts are dropped");
+        requests.land(&ctx);
         crate::ui::testing::frame(&ctx, vec![], |_| {});
         assert_eq!(ctx.fonts(|fonts| fonts.definitions().clone()).families, egui::FontDefinitions::default().families);
+    }
+
+    /// The verifier's B1: the older pick is set in a frame, the newer Default
+    /// comes in that same frame; the Default must win from the next frame on.
+    #[test]
+    fn older_fonts_set_in_a_frame_never_win_over_a_newer_default() {
+        let ctx = a_context_with_fonts();
+        let db = test_db();
+        let ui = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(ui.clone()), inspector: None }, &db);
+        let mut requests = Requests::new();
+        let first = requests.request();
+        assert!(requests.offer(first, older), "the older pick lands while it is the latest");
+        crate::ui::testing::frame(&ctx, vec![], |ui| requests.land(ui.ctx()));
+        let second = requests.request();
+        assert!(requests.offer(second, egui::FontDefinitions::default()));
+        for _ in 0..3 {
+            crate::ui::testing::frame(&ctx, vec![], |ui| requests.land(ui.ctx()));
+        }
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, egui::FontDefinitions::default().families, "the older {ui:?} stayed after the newer Default");
+    }
+
+    #[test]
+    fn a_new_request_drops_what_an_older_one_left_waiting() {
+        let db = test_db();
+        let ui = families(&db).into_iter().next().expect("a family");
+        let (older, _) = definitions(&Fonts { ui: Some(ui), inspector: None }, &db);
+        let ctx = a_context_with_fonts();
+        let mut requests = Requests::new();
+        let first = requests.request();
+        assert!(requests.offer(first, older));
+        requests.request();
+        requests.land(&ctx);
+        crate::ui::testing::frame(&ctx, vec![], |_| {});
+        assert_eq!(ctx.fonts(|f| f.definitions().clone()).families, egui::FontDefinitions::default().families, "nothing set: the newer request has no fonts yet");
     }
 
     #[test]

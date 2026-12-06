@@ -1202,4 +1202,33 @@ bookmark =
         assert_eq!((merged.inspector_font_size, merged.inspector_layout), (20, InspectorLayout::Horizontal));
         assert_eq!(Config::merge(&disk, &before, &before).appearance, disk.appearance, "nothing changed here: the other window's stays");
     }
+
+
+    #[test]
+    fn a_hand_edited_font_line_round_trips_through_a_file() {
+        use crate::appearance::{INSPECTOR_FONT_SIZES, InspectorLayout};
+        let dir = std::env::temp_dir().join(format!("lumen-test-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        std::fs::write(&path, "font = No Such Font\ninspector_font = Also Missing\ninspector_font_size = 99\ninspector_layout = vertical\n").unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.appearance.fonts, Fonts { ui: Some("No Such Font".into()), inspector: Some("Also Missing".into()) });
+        assert_eq!(loaded.appearance.inspector_font_size, *INSPECTOR_FONT_SIZES.end());
+        assert_eq!(loaded.appearance.inspector_layout, InspectorLayout::Vertical);
+        loaded.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for line in ["font = No Such Font\n", "inspector_font = Also Missing\n", "inspector_font_size = 24\n", "inspector_layout = vertical\n"] {
+            assert!(text.contains(line), "missing {line:?} in {text}");
+        }
+        assert_eq!(Config::load(&path).unwrap(), loaded);
+        std::fs::write(&path, "inspector_layout = below\nfont =\n").unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!((loaded.appearance.inspector_layout, loaded.appearance.fonts.clone()), (InspectorLayout::Auto, Fonts::default()));
+        loaded.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for key in ["font =", "inspector_layout"] {
+            assert!(!text.contains(key), "the default is not written: {key}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
