@@ -149,7 +149,7 @@ mod tests {
     use crate::drag::Drag;
     use crate::fs::ops::tests::fresh_fixture;
     use crate::ui::dnd::{carried_inside, end_hand_off, start};
-    use crate::ui::testing::run;
+    use crate::ui::testing::{label, run};
     use eframe::egui::{Rect, pos2};
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
     use windows::Win32::System::Ole::{CF_HDROP, OleInitialize, OleUninitialize, ReleaseStgMedium};
@@ -262,6 +262,41 @@ mod tests {
         dragged_to(&ctx, &files[..1], pos2(850.0, 300.0));
         assert!(carry_out_with(&ctx, || true, |_| Err("refused".into())));
         assert!(carried_inside(&ctx).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows' drag is modal: no frame of Lumen's is shown until it ends. The
+    /// frame that hands the drag over is drawn and shown first, without
+    /// Lumen's label, and the system's drag starts the frame after it, so the
+    /// "1 item" label does not stay frozen in the window (T26).
+    #[test]
+    fn the_system_drag_starts_the_frame_after_one_shown_without_lumens_label() {
+        let dir = fresh_fixture("windows-drag-label-gone");
+        let files = [dir.join("a.png")];
+        std::fs::write(&files[0], "x").unwrap();
+        let ctx = egui::Context::default();
+        dragged_to(&ctx, &files, pos2(850.0, 300.0));
+        let mut given = None;
+        assert!(carry_out_with(&ctx, || true, |paths| {
+            given = Some(paths.to_vec());
+            Ok(())
+        }));
+        assert!(given.is_none(), "not while the frame on screen still has the label");
+        assert!(carried_inside(&ctx).is_none(), "Lumen's own drag is over");
+        // The next frame, as Lumen runs it: the release egui missed, then the label.
+        let mut raw = egui::RawInput::default();
+        end_hand_off(&ctx, &mut raw);
+        let (_, shapes) = run(&ctx, raw.events, |ui| {
+            crate::ui::dnd::finish(ui.ctx());
+        });
+        assert!(label(&shapes).is_none(), "the frame shown during the system's drag has no label");
+        assert!(carry_out_with(&ctx, || true, |paths| {
+            given = Some(paths.to_vec());
+            Ok(())
+        }));
+        assert_eq!(given.as_deref(), Some(&files[..]), "then the system's drag starts");
+        // Once: the frame after that starts nothing.
+        assert!(!carry_out_with(&ctx, || true, |_| panic!("started twice")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
