@@ -157,14 +157,16 @@ pub fn fit_width(ctx: &egui::Context, rows: &[DriveRow], column: usize) -> f32 {
             _ => measure(row.percent.clone()) + PERCENT_AIR,
         })
         .fold(file_list::header_width(ctx, COLUMNS[column].0), f32::max);
-    file_list::fitted(widest + file_list::leading_edge(column))
+    file_list::fitted(widest + file_list::edge_air(column, COLUMNS.len()))
 }
 
 /// The Percent Full bar: `bar_used` fills what is used over `solid_bar_track`.
 /// `text` is never split between the two parts, whose colours may need
 /// opposite text (the accent wants its own on-accent colour, the neutral mark
 /// the panel's): it sits inside the used part in `on_bar_used` when it fits
-/// there, else on the empty track just past it in `on_picked`.
+/// there, else on the empty track just past it in `on_picked`. A bar too
+/// narrow for either cuts the text at its own end, so it never spills over
+/// the row's edge.
 fn percent_bar(ui: &mut egui::Ui, used: f32, width: f32, text: &str) {
     let height = 14.0;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
@@ -185,7 +187,9 @@ fn percent_bar(ui: &mut egui::Ui, used: f32, width: f32, text: &str) {
         (filled.max.x + pad / 2.0, crate::ui::theme::on_picked(visuals))
     };
     let pos = egui::pos2(x, rect.center().y - galley.size().y / 2.0);
-    painter.galley(pos, galley, colour);
+    // Cut at the bar's ends only: the glyphs may stand a little taller than it.
+    let clip = egui::Rect::from_x_y_ranges(rect.x_range(), ui.clip_rect().y_range()).intersect(ui.clip_rect());
+    ui.painter().with_clip_rect(clip).galley(pos, galley, colour);
 }
 
 /// What the view asks of the app.
@@ -850,5 +854,49 @@ mod tests {
         let (ty, fs) = (text_rect(&shapes, "Type"), text_rect(&shapes, "File System"));
         assert!((text_rect(&shapes, "Local Disk").min.x - ty.min.x).abs() < 6.0, "Type starts at its header");
         assert!((text_rect(&shapes, "NTFS").min.x - fs.min.x).abs() < 6.0, "File System starts at its header");
+    }
+
+    /// A bar too narrow for the percent beside its used part keeps the
+    /// percent inside the bar: it is cut at the bar's end, never painted past
+    /// it over the row's edge and the next cell (review of PR #26).
+    #[test]
+    fn a_percent_too_wide_for_a_narrow_bar_is_cut_at_the_bars_end() {
+        let ctx = egui::Context::default();
+        let mut bar = egui::Rect::NOTHING;
+        let draw = |bar: &mut egui::Rect| {
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() }, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    *bar = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(40.0, 14.0));
+                    percent_bar(ui, 0.5, 40.0, "54.3%");
+                });
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        draw(&mut bar);
+        let shapes = flat(draw(&mut bar));
+        let percent = shapes
+            .iter()
+            .find(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "54.3%"))
+            .expect("the percent painted");
+        let egui::Shape::Text(text) = &percent.shape else { unreachable!() };
+        assert!(text.visual_bounding_rect().max.x > bar.max.x, "the case: the percent runs past the bar: {:?} in {bar:?}", text.visual_bounding_rect());
+        assert!(percent.clip_rect.max.x <= bar.max.x + 0.5, "cut at the bar's end: {:?} past {bar:?}", percent.clip_rect);
+        assert!(percent.clip_rect.min.x >= bar.min.x - 0.5, "and at its start: {:?}", percent.clip_rect);
+    }
+
+    /// Percent Full is the last column: sized to fit, it keeps the row's edge
+    /// after the bar as well, like Name keeps it before the icon.
+    #[test]
+    fn the_last_column_sized_to_fit_keeps_the_rows_edge_after_its_content() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
+        let rows = two_drives();
+        let measure = file_list::body_measure(&ctx);
+        let widest = rows.iter().map(|row| measure(row.percent.clone()) + PERCENT_AIR).fold(file_list::header_width(&ctx, COLUMNS[5].0), f32::max);
+        assert_eq!(fit_width(&ctx, &rows, 5), file_list::fitted(widest + file_list::ROW_EDGE));
+        // A middle column keeps no edge.
+        let kinds = rows.iter().map(|row| measure(row.kind.to_string())).fold(file_list::header_width(&ctx, COLUMNS[1].0), f32::max);
+        assert_eq!(fit_width(&ctx, &rows, 1), file_list::fitted(kinds));
     }
 }

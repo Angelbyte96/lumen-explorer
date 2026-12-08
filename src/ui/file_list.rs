@@ -474,7 +474,7 @@ fn band(ui: &egui::Ui, pressed: bool, may_start: bool, unit: impl Fn(f32) -> f32
 
 /// The width that shows every cell of `column` and its header whole, for
 /// `view`'s rows.
-pub fn fit_width(ctx: &egui::Context, view: &View, column: usize) -> f32 {
+pub fn fit_width(ctx: &egui::Context, view: &View, column: usize, shown: &Shown) -> f32 {
     let style = ctx.global_style();
     let font = egui::TextStyle::Body.resolve(&style);
     let measure = body_measure(ctx);
@@ -497,7 +497,10 @@ pub fn fit_width(ctx: &egui::Context, view: &View, column: usize) -> f32 {
             }
         })
         .fold(header, f32::max);
-    fitted(widest + leading_edge(column))
+    // Where the column sits among those shown; a hidden one as if shown in its place.
+    let position = shown[..column].iter().filter(|&&on| on).count();
+    let count = position + 1 + shown[column + 1..].iter().filter(|&&on| on).count();
+    fitted(widest + edge_air(position, count))
 }
 
 /// How wide `text` is in the body font.
@@ -537,9 +540,12 @@ pub fn edge_cell<R>(ui: &mut egui::Ui, position: usize, count: usize, add: impl 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()), add).inner
 }
 
-/// The air [`edge_cell`] keeps before the content of `column`: Name comes first.
-pub fn leading_edge(column: usize) -> f32 {
-    if column == 0 { ROW_EDGE } else { 0.0 }
+/// The air [`edge_cell`] keeps around the content of the cell at `position`
+/// of `count` columns: before the first one's, after the last one's.
+pub fn edge_air(position: usize, count: usize) -> f32 {
+    let first = if position == 0 { ROW_EDGE } else { 0.0 };
+    let last = if position + 1 == count { ROW_EDGE } else { 0.0 };
+    first + last
 }
 
 /// Air left after the widest cell of a column sized to fit.
@@ -2583,14 +2589,33 @@ pub(crate) mod tests {
         let view = listed(&["a.txt", long]);
         let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
-        let name = fit_width(&ctx, &view, 0);
+        let name = fit_width(&ctx, &view, 0, &ALL_SHOWN);
         assert_eq!(painted_name(&view, name, long), long, "whole at its fit width ({name})");
         assert_ne!(painted_name(&view, name - 20.0, long), long, "a little narrower cuts it");
         // Folders holds only "--": the header sets its width.
         let font = egui::TextStyle::Body.resolve(&ctx.global_style());
         let header = ctx.fonts_mut(|f| f.layout_no_wrap("Folders".into(), font, egui::Color32::WHITE).size().x);
-        let folders = fit_width(&ctx, &view, 3);
+        let folders = fit_width(&ctx, &view, 3, &ALL_SHOWN);
         assert!(folders >= header && folders < header + 40.0, "{folders} for a {header} header");
+    }
+
+    /// The last column shown keeps the row's edge after its content, as
+    /// `edge_cell` draws it: sized to fit, it has room for that edge too
+    /// (review of PR #26). The same column in the middle keeps none.
+    #[test]
+    fn the_last_column_shown_sized_to_fit_keeps_the_rows_edge() {
+        let view = listed(&["a.txt", "b.txt"]);
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
+        let mut up_to_folders = ALL_SHOWN;
+        up_to_folders[4] = false;
+        up_to_folders[5] = false;
+        let middle = fit_width(&ctx, &view, 3, &ALL_SHOWN);
+        let last = fit_width(&ctx, &view, 3, &up_to_folders);
+        assert!(middle > MIN_WIDTH, "the case: Folders is wider than the floor: {middle}");
+        assert!((last - middle - ROW_EDGE).abs() <= 1.0, "Folders last: {last}, in the middle: {middle}");
+        assert_eq!(fit_width(&ctx, &view, 5, &ALL_SHOWN), fit_width(&ctx, &view, 5, &up_to_folders), "a hidden column fits as it would shown in its place");
+        assert_eq!(fit_width(&ctx, &view, 1, &ALL_SHOWN), fit_width(&ctx, &view, 1, &up_to_folders), "a middle column keeps no edge");
     }
 
     #[test]
@@ -3233,7 +3258,7 @@ pub(crate) mod tests {
         assert!(room > 600.0 && room < crate::ui::testing::SCREEN.width(), "{room}");
         let mut content = [0.0; COLUMNS.len()];
         for (c, width) in content.iter_mut().enumerate() {
-            *width = fit_width(&ctx, &view, c);
+            *width = fit_width(&ctx, &view, c, &ALL_SHOWN);
         }
         assert!(content.iter().sum::<f32>() > room, "the columns together overflow: {content:?}");
         let fitted = fit_all(&content, &ALL_SHOWN, &LIST_ROLES, room);

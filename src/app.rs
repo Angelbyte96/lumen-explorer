@@ -2686,12 +2686,12 @@ impl LumenApp {
                 self.recycle_fit.auto();
             }
             Command::FitColumn(column) => {
-                self.columns[column] = ui::file_list::fit_width(ctx, &self.tab.view, column);
+                self.columns[column] = ui::file_list::fit_width(ctx, &self.tab.view, column, &self.shown_columns);
             }
             Command::FitAllColumns => {
                 let mut content = self.columns;
                 for (column, width) in content.iter_mut().enumerate() {
-                    *width = ui::file_list::fit_width(ctx, &self.tab.view, column);
+                    *width = ui::file_list::fit_width(ctx, &self.tab.view, column, &self.shown_columns);
                 }
                 // Inside the list's width when it is known: no sideways scroll.
                 self.columns = match ui::file_list::visible_width(ctx, &self.shown_columns) {
@@ -7451,7 +7451,7 @@ mod tests {
         app.tab.view.apply_listing(listing, None);
         // Fonts are loaded by a first frame.
         ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
-        let fit = |app: &LumenApp, column| ui::file_list::fit_width(&ctx, &app.tab.view, column);
+        let fit = |app: &LumenApp, column| ui::file_list::fit_width(&ctx, &app.tab.view, column, &app.shown_columns);
         app.columns = [100.0; 6];
         app.run_command(&ctx, Command::FitColumn(0));
         assert_eq!(app.columns[0], fit(&app, 0));
@@ -7478,7 +7478,7 @@ mod tests {
         let entries = fs::lister::read_entries(&dir).unwrap();
         app.tab.view.apply_listing(Listing { id: 0, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO }, None);
         ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
-        let fit = |app: &LumenApp, column| ui::file_list::fit_width(&ctx, &app.tab.view, column);
+        let fit = |app: &LumenApp, column| ui::file_list::fit_width(&ctx, &app.tab.view, column, &app.shown_columns);
         assert!(fit(&app, 0) > 1000.0, "the long name needs {}", fit(&app, 0));
         ui::file_list::remember_width(&ctx, 1000.0);
         let room = ui::file_list::visible_width(&ctx, &app.shown_columns).unwrap();
@@ -9378,7 +9378,7 @@ mod tests {
         app.drive_columns = [100.0; 6];
         app.columns = [100.0; 6];
         app.run_command(&ctx, Command::FitColumn(0));
-        assert_eq!(app.columns[0], ui::file_list::fit_width(&ctx, &app.tab.view, 0));
+        assert_eq!(app.columns[0], ui::file_list::fit_width(&ctx, &app.tab.view, 0, &app.shown_columns));
         assert_eq!(app.drive_columns, [100.0; 6]);
         app.handle_action(&ctx, Action::FitColumns);
         assert_eq!(app.drive_columns, [100.0; 6], "Ctrl+Shift+F neither");

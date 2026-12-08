@@ -362,7 +362,11 @@ fn item(ui: &mut egui::Ui, icon: ItemIcon, theme: &'static str, label: &str, hin
                     ui.add(egui::Label::new(glyph).selectable(false));
                 }
             }
-            ui.add(egui::Button::new(label).frame(false).sense(egui::Sense::CLICK))
+            let name = ui.add(egui::Button::new(label).frame(false).sense(egui::Sense::CLICK));
+            // Screen readers hear the folder on screen as selected, as
+            // `Button::selectable` told them before the row lit itself.
+            name.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
+            name
         })
         .inner
     });
@@ -659,6 +663,41 @@ mod tests {
         let usage = Usage { total: 465 * gb, free: 120 * gb };
         assert_eq!(disk_hint(Path::new("/"), Some(&usage)), "/\n120.0 GB free of 465.0 GB");
         assert_eq!(disk_hint(Path::new("/mnt/data"), None), "/mnt/data", "usage not read yet");
+    }
+
+    /// The folder on screen is lit as a picked row and screen readers hear it
+    /// as selected; the other rows as not selected (review of PR #26: the
+    /// rows stopped using `Button::selectable`, which told them so).
+    #[test]
+    fn screen_readers_hear_the_folder_on_screen_as_selected_and_the_others_not() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let panel = panel();
+        window(&ctx, &panel, vec![]);
+        let sidebar = Sidebar {
+            current: Path::new("/home/u/Downloads"),
+            bookmarks: &panel.bookmarks,
+            places: &panel.places,
+            disks: &panel.disks,
+            recents: &panel.recents,
+            icons: &panel.icons,
+        };
+        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        let output = ctx.run_ui(input, |root| {
+            egui::Panel::left("sidebar").show(root, |ui| show(ui, &sidebar));
+        });
+        let update = output.platform_output.accesskit_update.expect("accesskit on");
+        let selected = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(_, node)| node.toggled())
+                .unwrap_or_else(|| panic!("{label} has a node"))
+        };
+        // egui tells a selected widget as toggled, as `Button::selectable` did.
+        assert_eq!(selected("Downloads"), Some(egui::accesskit::Toggled::True), "the folder on screen");
+        assert_eq!(selected("Home"), Some(egui::accesskit::Toggled::False), "another place");
     }
 
     /// The side panel's data for the focus tests: Recents starts closed.
