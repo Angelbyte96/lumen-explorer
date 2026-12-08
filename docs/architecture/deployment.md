@@ -1,0 +1,85 @@
+---
+title: Despliegue
+owner: Angelbyte96
+sources:
+  - .github/workflows/**
+  - scripts/**
+  - Cargo.toml
+  - build.rs
+  - assets/**
+verified: db68506
+status: current
+---
+
+# Despliegue
+
+Lumen no se despliega en servidores: se compila en GitHub Actions y se publica como binarios descargables que la persona usuaria ejecuta en su equipo. No hay entornos de desarrollo, staging ni producción en el sentido de un servicio; los entornos son los dos flujos de CI y la máquina de quien usa o compila el programa.
+
+```mermaid
+flowchart TB
+    dev["Mantenedor<br/>Angelbyte96"]
+    subgraph ci_win["windows.yml - Windows build"]
+        w1["cargo test --locked"] --> w2["cargo build --release --locked"] --> w3["Comprueba el icono del .exe"] --> w4["Artefacto lumen-windows"]
+    end
+    subgraph rel["release.yml - Release"]
+        direction TB
+        t0["Comprueba tag = Cargo.toml<br/>y tag anotado"]
+        subgraph jw["Job windows"]
+            rw["test + build release"] --> rw2["lumen-TAG-windows-x86_64.exe"]
+        end
+        subgraph jl["Job linux ubuntu-24.04"]
+            rl["test + build release"] --> rl2["test-deb.sh, build-deb.sh"] --> rl3[".deb y .tar.gz"]
+        end
+        pub["Job publish<br/>gh release create"]
+        t0 --> jw
+        t0 --> jl
+        jw --> pub
+        jl --> pub
+    end
+    gh[("GitHub Releases<br/>descarga pública")]
+    dev -->|"push a main, feat/**, pull request"| ci_win
+    dev -->|"git push de un tag v*"| rel
+    pub --> gh
+```
+
+## Entornos
+
+| Entorno | Dónde corre | Quién lo dispara | Qué produce | Datos |
+|---|---|---|---|---|
+| Windows build | `windows-latest` (`.github/workflows/windows.yml`) | push a `main` o `feat/**`, `pull_request`, ejecución manual | Artefacto `lumen-windows` (`target/release/lumen.exe`) | ninguno |
+| Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
+| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los tres archivos | ninguno |
+| Equipo de quien compila | máquina local | `cargo run`, `scripts/install-desktop.sh` | binario local; ver [local-setup.md](../operations/local-setup.md) | — |
+
+## Artefactos de distribución
+
+| Archivo | Plataforma | Cómo se construye |
+|---|---|---|
+| `lumen-<tag>-windows-x86_64.exe` | Windows 10/11, portátil | `cargo build --release --locked` y copia en `dist/` (job `windows`); `build.rs` incrusta `assets/lumen.ico` solo con la cadena MSVC |
+| `lumen_<versión>_amd64.deb` | Ubuntu 24.04 o posterior, Debian 13 | `scripts/build-deb.sh target/release/lumen dist`; sin scripts de mantenedor |
+| `lumen-<tag>-linux-x86_64.tar.gz` | Linux x86_64 | `tar -czf` del binario dentro de `lumen/` |
+
+El perfil de release optimiza tamaño: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` (`Cargo.toml:[profile.release]`). Para el motivo del backend gráfico ver [ADR 0001](../adr/0001-glow-opengl-backend-instead-of-wgpu.md).
+
+Los binarios de Linux no se firman; el `.exe` de Windows está sin firmar hasta que se apruebe SignPath (`README.md`: "Code signing policy"). Ver [ADR 0003](../adr/0003-windows-setup-emits-powershell-script.md).
+
+## Flujo de despliegue
+
+1. Se sube `version` en `Cargo.toml`, se hace commit y se empuja un tag anotado `vX.Y.Z` (`.github/workflows/release.yml`, comentario inicial; `README.md`: "Releases").
+2. Cada job `windows` y `linux` ejecuta `scripts/check-release-tag.sh` (el tag debe ser `v` + la versión de `Cargo.toml`) y `scripts/check-annotated-tag.sh` (el tag debe ser anotado). Un fallo detiene el job sin publicar.
+3. Cada job ejecuta `cargo test --locked` y `cargo build --release --locked`.
+4. El job `linux` ejecuta `scripts/test-deb.sh`, construye el `.deb` y empaqueta el `.tar.gz`.
+5. El job `publish` (`needs: [windows, linux]`, solo si el evento es `push` de un tag) descarga ambos artefactos y ejecuta `gh release create ... --generate-notes --verify-tag` con `permissions: contents: write`; es el único job con permiso de escritura.
+
+Ver el procedimiento operativo y la reversión en [deploy-and-rollback.md](../operations/deploy-and-rollback.md).
+
+## Observaciones sobre el pipeline
+
+- `windows.yml` solo corre en Windows; las pruebas de Linux solo corren en `release.yml` (tag o ejecución manual), no en cada pull request. Las dependencias del sistema que esas pruebas instalan están en `release.yml` (paso "Install the test and packaging tools").
+- Las acciones de terceros se referencian por etiqueta móvil (`actions/checkout@v5`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`), no por SHA; ver [threat-model.md](../security/threat-model.md).
+- La cadena de Rust en CI es `stable`, mientras `Cargo.toml` declara `rust-version = "1.95"`; no hay `rust-toolchain.toml`.
+
+## Open questions
+
+- ¿Qué reglas de protección tiene la rama `main` en GitHub (revisión obligatoria, prueba de Windows obligatoria)? `README.md` ("Code signing policy") afirma que todo cambio llega por pull request con las pruebas de Windows en verde, pero esa regla no está en el repositorio: TBD (owner: Angelbyte96).
+- ¿Hay un permiso por defecto del token de GitHub Actions configurado a nivel de repositorio? `windows.yml` no declara `permissions:`: TBD (owner: Angelbyte96).
