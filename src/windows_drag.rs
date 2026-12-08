@@ -15,14 +15,38 @@ pub fn carry_out(ctx: &egui::Context, window: Option<isize>) -> bool {
     carry_out_with(ctx, button_held, |paths| drag_out(paths, window))
 }
 
+fn pending_id() -> egui::Id {
+    egui::Id::new("lumen_windows_drag_pending")
+}
+
 /// `carry_out` with the system's drag as `start`, which returns once the
 /// button is let go or Escape is pressed, and `held` telling whether the
 /// button is really still down.
+///
+/// Windows' drag is modal: no frame of Lumen's is shown until it ends. So the
+/// frame that hands the drag over only ends Lumen's (its label goes) and asks
+/// for one more; the system's drag starts in that next frame, once the one
+/// without the label is on screen.
 fn carry_out_with(
     ctx: &egui::Context,
     held: impl FnOnce() -> bool,
     start: impl FnOnce(&[PathBuf]) -> Result<(), String>,
 ) -> bool {
+    let pending = ctx.data_mut(|d| {
+        let pending = d.get_temp::<crate::drag::Drag>(pending_id());
+        d.remove::<crate::drag::Drag>(pending_id());
+        pending
+    });
+    if let Some(drag) = pending {
+        // Let go where Lumen did not see it: a system drag now would drop at
+        // once on whatever app is under the pointer.
+        if held()
+            && let Err(err) = start(&drag.paths)
+        {
+            eprintln!("[lumen] dragging files out failed: {err}");
+        }
+        return true;
+    }
     let Some(drag) = crate::ui::dnd::carried_inside(ctx) else {
         return false;
     };
@@ -34,15 +58,9 @@ fn carry_out_with(
     }
     // The system's drag keeps the release from egui, and a failed one must
     // not be tried again every frame: Lumen's drag ends here either way.
+    // hand_off asks for the next frame, which starts the system's drag.
     crate::ui::dnd::hand_off(ctx);
-    // Let go where Lumen did not see it: a system drag now would drop at
-    // once on whatever app is under the pointer.
-    if !held() {
-        return true;
-    }
-    if let Err(err) = start(&drag.paths) {
-        eprintln!("[lumen] dragging files out failed: {err}");
-    }
+    ctx.data_mut(|d| d.insert_temp::<crate::drag::Drag>(pending_id(), drag));
     true
 }
 
@@ -149,7 +167,7 @@ mod tests {
     use crate::drag::Drag;
     use crate::fs::ops::tests::fresh_fixture;
     use crate::ui::dnd::{carried_inside, end_hand_off, start};
-    use crate::ui::testing::run;
+    use crate::ui::testing::{label, run};
     use eframe::egui::{Rect, pos2};
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
     use windows::Win32::System::Ole::{CF_HDROP, OleInitialize, OleUninitialize, ReleaseStgMedium};
@@ -236,7 +254,7 @@ mod tests {
         let ctx = egui::Context::default();
         dragged_to(&ctx, &files, pos2(850.0, 300.0));
         let mut given = None;
-        assert!(carry_out_with(&ctx, || true, |paths| {
+        assert!(carried_out(&ctx, true, |paths| {
             given = Some(paths.to_vec());
             Ok(())
         }));
@@ -260,9 +278,56 @@ mod tests {
         );
         // A failed system drag still ends Lumen's: it is not tried again every frame.
         dragged_to(&ctx, &files[..1], pos2(850.0, 300.0));
-        assert!(carry_out_with(&ctx, || true, |_| Err("refused".into())));
+        assert!(carried_out(&ctx, true, |_| Err("refused".into())));
         assert!(carried_inside(&ctx).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows' drag is modal: no frame of Lumen's is shown until it ends. The
+    /// frame that hands the drag over is drawn and shown first, without
+    /// Lumen's label, and the system's drag starts the frame after it, so the
+    /// "1 item" label does not stay frozen in the window (T26).
+    #[test]
+    fn the_system_drag_starts_the_frame_after_one_shown_without_lumens_label() {
+        let dir = fresh_fixture("windows-drag-label-gone");
+        let files = [dir.join("a.png")];
+        std::fs::write(&files[0], "x").unwrap();
+        let ctx = egui::Context::default();
+        dragged_to(&ctx, &files, pos2(850.0, 300.0));
+        let mut given = None;
+        assert!(carry_out_with(&ctx, || true, |paths| {
+            given = Some(paths.to_vec());
+            Ok(())
+        }));
+        assert!(given.is_none(), "not while the frame on screen still has the label");
+        assert!(carried_inside(&ctx).is_none(), "Lumen's own drag is over");
+        // The next frame, as Lumen runs it: the release egui missed, then the label.
+        let mut raw = egui::RawInput::default();
+        end_hand_off(&ctx, &mut raw);
+        let (_, shapes) = run(&ctx, raw.events, |ui| {
+            crate::ui::dnd::finish(ui.ctx());
+        });
+        assert!(label(&shapes).is_none(), "the frame shown during the system's drag has no label");
+        assert!(carry_out_with(&ctx, || true, |paths| {
+            given = Some(paths.to_vec());
+            Ok(())
+        }));
+        assert_eq!(given.as_deref(), Some(&files[..]), "then the system's drag starts");
+        // Once: the frame after that starts nothing.
+        assert!(!carry_out_with(&ctx, || true, |_| panic!("started twice")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `carry_out_with` over the two frames Lumen runs it in: the one that
+    /// ends Lumen's drag, then the one that starts the system's (or not, the
+    /// button let go). Whether the drag was handed over.
+    fn carried_out(
+        ctx: &egui::Context,
+        held: bool,
+        start: impl FnOnce(&[PathBuf]) -> Result<(), String>,
+    ) -> bool {
+        let handed = carry_out_with(ctx, || held, |_| panic!("not in the frame that hands it over"));
+        handed && carry_out_with(ctx, || held, start)
     }
 
     /// One frame with `events`, Lumen's window focused or not.
@@ -289,7 +354,7 @@ mod tests {
         frame_focused(&ctx, false, vec![egui::Event::WindowFocused(false)]);
         assert!(!crate::ui::dnd::left_window(&ctx), "egui still has the pointer inside");
         let mut given = None;
-        assert!(carry_out_with(&ctx, || true, |paths| {
+        assert!(carried_out(&ctx, true, |paths| {
             given = Some(paths.to_vec());
             Ok(())
         }));
@@ -312,7 +377,7 @@ mod tests {
         // Focus lost, then the button let go over another app.
         dragged_to(&ctx, &files, pos2(600.0, 300.0));
         frame_focused(&ctx, false, vec![egui::Event::WindowFocused(false)]);
-        assert!(carry_out_with(&ctx, || false, |_| {
+        assert!(carried_out(&ctx, false, |_| {
             started = true;
             Ok(())
         }));
@@ -320,7 +385,7 @@ mod tests {
         // Past the edge, let go before Lumen heard of it.
         let ctx = egui::Context::default();
         dragged_to(&ctx, &files, pos2(850.0, 300.0));
-        assert!(carry_out_with(&ctx, || false, |_| {
+        assert!(carried_out(&ctx, false, |_| {
             started = true;
             Ok(())
         }));
