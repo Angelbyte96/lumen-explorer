@@ -225,7 +225,7 @@ pub fn fit_width(ctx: &egui::Context, rows: &[Recycled], column: usize) -> f32 {
             if column == 0 { icon + gap + text } else { text }
         })
         .fold(file_list::header_width(ctx, COLUMNS[column].0), f32::max);
-    file_list::fitted(widest + file_list::leading_edge(column))
+    file_list::fitted(widest + file_list::edge_air(column, COLUMNS.len()))
 }
 
 /// What the view asks of the app.
