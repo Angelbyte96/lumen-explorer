@@ -162,7 +162,9 @@ sequenceDiagram
     participant S as Windows (OLE)
     participant X as App receptora
     P->>U: lleva el arrastre fuera de la ventana (o Alt+Tab)
-    U->>U: carry_out_with: hand_off y pregunta held()
+    U->>U: carry_out_with: hand_off y guarda el arrastre pendiente
+    U->>P: muestra el fotograma sin la etiqueta de Lumen
+    U->>U: fotograma siguiente: carry_out_with pregunta held()
     alt boton aun pulsado
         U->>S: SHDoDragDrop(data_object(rutas))
         S->>X: arrastre modal con la imagen y los datos de File Explorer
@@ -175,7 +177,7 @@ sequenceDiagram
 
 Detalles:
 
-- **Un solo fotograma.** `carry_out_with` termina el arrastre propio y arranca el del sistema en el mismo fotograma; ver la nota `Inferred` en [estados](states.md#arrastre-hacia-fuera-en-windows) sobre la etiqueta y la rama que lo cambia.
+- **Dos fotogramas.** `carry_out_with` termina el arrastre propio en un fotograma (se muestra sin la etiqueta) y arranca el del sistema en el siguiente, porque `SHDoDragDrop` es modal y no deja mostrar ningún fotograma mientras dura; ver [estados](states.md#arrastre-hacia-fuera-en-windows).
 - **Datos que se ofrecen.** El objeto de datos que ofrece File Explorer para esas rutas (`SHCreateShellItemArrayFromIDLists` + `BHID_DataObject`): suelta de archivos para cargas en navegadores y editores, elementos del shell para Explorer, y su imagen de arrastre. Las rutas pueden estar en carpetas distintas (como en la vista Árbol). Cada ruta se convierte con `SHParseDisplayName`.
 - **Quién decide copiar o mover** es la app receptora (Explorer mueve en el mismo disco, un navegador copia); Lumen ofrece los tres efectos.
 - **Fallos**: si una ruta no se puede convertir o el objeto no se crea, se imprime «dragging files out failed» y no se reintenta. OLE se inicializa por llamada y se deshace al final (`OleInitialize`/`OleUninitialize`).
