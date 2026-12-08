@@ -33,8 +33,8 @@ fn carry_out_with(
     start: impl FnOnce(&[PathBuf]) -> Result<(), String>,
 ) -> bool {
     let pending = ctx.data_mut(|d| {
-        let pending = d.get_temp::<std::sync::Arc<crate::drag::Drag>>(pending_id());
-        d.remove::<std::sync::Arc<crate::drag::Drag>>(pending_id());
+        let pending = d.get_temp::<crate::drag::Drag>(pending_id());
+        d.remove::<crate::drag::Drag>(pending_id());
         pending
     });
     if let Some(drag) = pending {
@@ -60,7 +60,7 @@ fn carry_out_with(
     // not be tried again every frame: Lumen's drag ends here either way.
     // hand_off asks for the next frame, which starts the system's drag.
     crate::ui::dnd::hand_off(ctx);
-    ctx.data_mut(|d| d.insert_temp(pending_id(), drag));
+    ctx.data_mut(|d| d.insert_temp::<crate::drag::Drag>(pending_id(), drag));
     true
 }
 
