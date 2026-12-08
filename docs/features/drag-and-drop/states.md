@@ -143,20 +143,22 @@ Lumen no borra nada en este ciclo: la otra app copia o mueve (comentario del mó
 ```mermaid
 stateDiagram-v2
     [*] --> Interno
-    Interno --> Sistema: puntero fuera o ventana sin foco, boton aun pulsado
-    Interno --> Terminado: puntero fuera o ventana sin foco, boton ya soltado
+    Interno --> Pendiente: puntero fuera o ventana sin foco
+    Pendiente --> Sistema: fotograma siguiente, boton aun pulsado
+    Pendiente --> Terminado: fotograma siguiente, boton ya soltado
     Sistema --> Terminado: la app receptora suelta, o Escape
     Terminado --> [*]
 ```
 
 | De | A | Disparador | Guarda | Código |
 |---|---|---|---|---|
-| Interno | Sistema | `carry_out_with` ve un arrastre interno con el puntero fuera (`left_window`) o sin foco (`!focused`, p. ej. Alt+Tab) | llama a `dnd::hand_off`; `held()` (el botón físico primario sigue pulsado según `GetAsyncKeyState`, que tiene en cuenta los botones intercambiados) → `drag_out` → `SHDoDragDrop` con `DROPEFFECT_COPY`, `DROPEFFECT_MOVE` y `DROPEFFECT_LINK`, modal hasta soltar o Escape, en el mismo fotograma | `carry_out_with`, `button_held`, `drag_out` |
-| Interno | Terminado | igual | `held()` es falso (se soltó donde Lumen no lo vio): no se arranca, porque soltaría de golpe sobre lo que esté bajo el puntero | `carry_out_with` |
+| Interno | Pendiente | `carry_out_with` ve un arrastre interno con el puntero fuera (`left_window`) o sin foco (`!focused`, p. ej. Alt+Tab) | llama a `dnd::hand_off` (la etiqueta de Lumen deja de dibujarse) y guarda el `Drag` en la memoria temporal de egui (`lumen_windows_drag_pending`); ese fotograma se muestra sin la etiqueta | `carry_out_with` |
+| Pendiente | Sistema | el fotograma siguiente (`hand_off` lo pide) | `held()` (el botón físico primario sigue pulsado según `GetAsyncKeyState`, que tiene en cuenta los botones intercambiados) → `drag_out` → `SHDoDragDrop` con `DROPEFFECT_COPY`, `DROPEFFECT_MOVE` y `DROPEFFECT_LINK`, modal hasta soltar o Escape | `carry_out_with`, `button_held`, `drag_out` |
+| Pendiente | Terminado | igual | `held()` es falso (se soltó donde Lumen no lo vio): no se arranca, porque soltaría de golpe sobre lo que esté bajo el puntero | `carry_out_with` |
 
 Un fallo de `drag_out` se imprime («dragging files out failed») y no se repite: el arrastre propio ya terminó.
 
-> Inferred: como `SHDoDragDrop` es modal y arranca en el mismo fotograma que termina el arrastre propio, la etiqueta del arrastre de Lumen puede quedar dibujada durante todo el arrastre del sistema. La rama `fix/t26-frozen-drag-label` (sin fusionar en `db68506`) lo cambia: guarda el arrastre en `lumen_windows_drag_pending` y arranca el del sistema en el fotograma siguiente. Actualizá este documento cuando se fusione.
+Por qué un fotograma de espera: `SHDoDragDrop` es modal y ningún fotograma de Lumen se muestra hasta que termina. Antes arrancaba en el mismo fotograma que terminaba el arrastre propio, así que ese fotograma sin etiqueta nunca se mostraba y la etiqueta «1 item» quedaba congelada en la ventana durante todo el arrastre del sistema (fase 15, T26; PR #69).
 
 ## Hallazgos
 
