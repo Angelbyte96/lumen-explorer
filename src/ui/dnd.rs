@@ -56,11 +56,18 @@ fn outside_id() -> egui::Id {
 /// Sets (or, with `None`, clears) the drag from another app for this frame.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub fn set_outside(ctx: &egui::Context, outside: Option<Outside>) {
-    ctx.data_mut(|d| match outside {
-        Some(outside) => {
-            d.insert_temp(outside_id(), outside);
+    // The folders of a frame are good for that frame only. The app calls this
+    // once per frame, before any view is drawn, so the list is emptied here
+    // and filled again as the views draw; a release that arrives between
+    // frames reads what the last painted one left (`aimed_at`).
+    ctx.data_mut(|d| {
+        d.remove::<Targets>(targets_id());
+        match outside {
+            Some(outside) => {
+                d.insert_temp(outside_id(), outside);
+            }
+            None => d.remove::<Outside>(outside_id()),
         }
-        None => d.remove::<Outside>(outside_id()),
     });
 }
 
@@ -217,16 +224,33 @@ pub struct Over {
     pub lit: bool,
 }
 
+/// A folder a frame drew that may take a drop, and where it drew it.
+type Targets = Vec<(Rect, PathBuf)>;
+
+fn targets_id() -> egui::Id {
+    egui::Id::new("lumen_drag_targets")
+}
+
 /// The row, card or cell at `rect` (visible inside `clip`) under a carried
 /// drag. When `folder` is given and takes the drag it is `lit`, and it takes
 /// the drop when the button is let go.
 pub fn over(ctx: &egui::Context, clip: Rect, rect: Rect, folder: Option<&Path>) -> Over {
     let Some(drag) = carried(ctx) else { return Over::default() };
+    let folder = folder.filter(|folder| !in_trash(ctx, folder));
+    // Every folder a frame draws, wherever the pointer is: a drag from another
+    // app lets go between frames, and `aimed_at` answers from them.
+    if outside(ctx).is_some()
+        && let Some(folder) = folder
+    {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Targets>(targets_id()).push((rect, folder.to_path_buf()));
+        });
+    }
     if !pointer(ctx).is_some_and(|at| rect.contains(at) && clip.contains(at)) {
         return Over::default();
     }
     let mut over = Over { inside: true, lit: false };
-    if let Some(folder) = folder.filter(|folder| !in_trash(ctx, folder)) {
+    if let Some(folder) = folder {
         let keys = keys(ctx);
         // Another app is told what to prefer with no key held (Ctrl and Shift
         // are its own to choose), so what it refuses there is refused for good.
@@ -246,6 +270,29 @@ pub fn over(ctx: &egui::Context, clip: Rect, rect: Rect, folder: Option<&Path>) 
 /// pointer is over `rect`.
 pub fn over_dir(ctx: &egui::Context, clip: Rect, rect: Rect, path: &Path) -> bool {
     over(ctx, clip, rect, None).inside && path.is_dir() && over(ctx, clip, rect, Some(path)).lit
+}
+
+/// What a drag from another app let go at `at` with `keys` does, from the
+/// targets the last painted frame drew: the folder and the mode, or `None`
+/// when nothing there takes it (no target, the trash, a refused folder).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn aimed_at(ctx: &egui::Context, at: egui::Pos2, keys: Keys) -> Option<(PathBuf, Mode)> {
+    let drag = outside(ctx)?.drag;
+    // The last one drawn wins: later draws paint over earlier ones.
+    let (_, folder) = ctx
+        .data(|d| d.get_temp::<Targets>(targets_id()))
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(at))?;
+    if in_trash(ctx, &folder) {
+        return None;
+    }
+    // The rules `over` applies: what the no-key action refuses is refused for
+    // good, as another app's keys are its own to choose.
+    drag.mode_for(&folder, Keys::default())?;
+    let mode = drag.mode_for(&folder, keys)?;
+    Some((folder, mode))
 }
 
 /// Remembers where the drag would drop for the label, and takes the drop when
@@ -488,6 +535,60 @@ mod tests {
         let ((is_lit, preferred), shapes) = held(&ctx, &dir.join("other"));
         assert!(!is_lit && preferred.is_none());
         assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Below the row: where the list draws the folder on screen.
+    const BELOW: Rect = Rect::from_min_max(pos2(0.0, 200.0), pos2(400.0, 300.0));
+
+    #[test]
+    fn aimed_at_resolves_a_release_from_the_targets_the_last_frame_drew() {
+        let dir = fixture("dnd-aimed-at");
+        let (sub, other) = (dir.join("sub"), dir.join("other"));
+        let file = dir.join("a.txt");
+        let ctx = egui::Context::default();
+        // A frame that draws a folder row, and below it the folder on screen,
+        // as the list does.
+        let frame = |ctx: &egui::Context| {
+            run(ctx, vec![], |ui| {
+                over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+                background(ui, BELOW, &other);
+            });
+        };
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE), Some((sub.clone(), Mode::Move)), "the folder row under it");
+        assert_eq!(aimed_at(&ctx, ROW.center(), CTRL), Some((sub.clone(), Mode::Copy)), "Ctrl in the other app copies");
+        assert_eq!(aimed_at(&ctx, BELOW.center(), NONE), Some((other.clone(), Mode::Move)), "the folder on screen");
+        assert_eq!(aimed_at(&ctx, pos2(700.0, 550.0), NONE), None, "nothing was drawn there");
+
+        // A dragged folder is no target, even with Ctrl held.
+        set_outside(&ctx, outside(std::slice::from_ref(&sub), ROW.center(), CTRL, false));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, ROW.center(), CTRL), None, "refused for good, as `over` has it");
+
+        // The trash takes nothing.
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        set_trash(&ctx, Some(&other));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, BELOW.center(), NONE), None, "the folder in the trash is no target");
+        set_trash(&ctx, None);
+
+        // Drawn after, painted over: it wins.
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |ui| {
+            over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+            background(ui, ROW, &other);
+        });
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE).map(|(folder, _)| folder), Some(other), "the body drawn last covers the row");
+
+        // Only what the last frame drew: a frame of its own counts alone.
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |_| ());
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none(), "cleared every frame");
+        // And no drag from another app is nothing to resolve.
+        set_outside(&ctx, None);
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

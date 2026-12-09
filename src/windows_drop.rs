@@ -5,9 +5,12 @@
 //! for a drag from another app on Wayland (`ui::dnd::Outside`), and the drop
 //! lands there.
 //!
-//! OLE calls the target on the window's thread between frames: it only
-//! records what it was told and asks for a frame, and answers with the
-//! verdict the last frame gave.
+//! OLE calls the target on the window's thread between frames: the hover only
+//! records what it was told, asks for a frame and answers with the verdict the
+//! last frame gave. A release answers from the point and the keys OLE passes
+//! it, against the targets the last painted frame drew (`ui::dnd::aimed_at`),
+//! so a drop that arrives before the next frame is still resolved; that frame
+//! then recomputes the same folder and writes the drop `run_drop` runs.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -45,8 +48,12 @@ struct Track {
 #[derive(Default)]
 struct Shared {
     track: Option<Track>,
-    /// The action the last frame gave for the target under the pointer.
+    /// The action the last frame gave for the target under the pointer (the
+    /// hover's cursor); a release resolves its own.
     verdict: Option<Mode>,
+    /// Where the window's client area starts, in screen pixels, as the last
+    /// frame measured it: a release between frames converts its point with it.
+    origin: (i32, i32),
 }
 
 /// Lumen's drop target, once registered on the window.
@@ -70,8 +77,12 @@ impl Receiver {
             }
         }
         let origin = self.window.map_or((0, 0), client_origin);
-        let shared = self.shared.lock().ok()?;
-        outside_of(shared.track.as_ref()?, origin, ctx.pixels_per_point())
+        let ppp = ctx.pixels_per_point();
+        let mut shared = self.shared.lock().ok()?;
+        // Where the client area is, for a release that arrives before the next
+        // frame has measured it (`Drop`).
+        shared.origin = origin;
+        outside_of(shared.track.as_ref()?, origin, ppp)
     }
 
     /// After every target: `verdict` is what the target under the pointer
@@ -125,8 +136,14 @@ fn outside_of(track: &Track, origin: (i32, i32), ppp: f32) -> Option<Outside> {
     if track.paths.is_empty() {
         return None;
     }
-    let at = egui::pos2((track.at.0 - origin.0) as f32 / ppp, (track.at.1 - origin.1) as f32 / ppp);
+    let at = point_at(track.at, origin, ppp);
     Some(Outside { drag: Drag { paths: track.paths.clone() }, at, keys: track.keys, released: track.released })
+}
+
+/// `at`, a screen pixel, in egui points: the window's client area starts at the
+/// screen pixel `origin`, `ppp` pixels to a point.
+fn point_at(at: (i32, i32), origin: (i32, i32), ppp: f32) -> egui::Pos2 {
+    egui::pos2((at.0 - origin.0) as f32 / ppp, (at.1 - origin.1) as f32 / ppp)
 }
 
 /// The keys that act on a drag: Ctrl and Shift as held, but a copy when the
@@ -238,6 +255,15 @@ struct Target {
 }
 
 impl Target {
+    /// Gives up the drag: nothing took the release.
+    fn end(&self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.track = None;
+            shared.verdict = None;
+        }
+        self.ctx.request_repaint();
+    }
+
     /// Records the pointer and keys, asks for a frame when they changed, and
     /// gives the effect to show.
     fn hover(&self, state: MODIFIERKEYS_FLAGS, pt: &POINTL) -> DROPEFFECT {
@@ -306,82 +332,54 @@ impl IDropTarget_Impl for Target_Impl {
         // SAFETY: OLE passes a live effect for every call of the target; a
         // refused answer must never be a move.
         unsafe { *effect = DROPEFFECT_NONE };
-        // The keys let go with are the ones the pointer had.
-        let _ = self.hover(state, pt);
-        let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
-        let Some(track) = shared.track.as_ref() else {
+        // The point and the keys of the release, not those of the last frame: a
+        // quick drop arrives before a frame painted what is under it.
+        let at = (pt.x, pt.y);
+        let (keys, allowed, origin, ppp) = {
+            let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
+            let Some(track) = shared.track.as_mut() else { return Ok(()) };
+            let keys = keys_of(state, track.allowed);
+            track.at = at;
+            track.keys = keys;
+            (keys, track.allowed, shared.origin, self.ctx.pixels_per_point())
+        };
+        // What the targets of the last painted frame make of the release: the
+        // folder it lands on and the mode, or nothing that takes it.
+        let Some((_, mode)) = crate::ui::dnd::aimed_at(&self.ctx, point_at(at, origin, ppp), keys) else {
+            // Nothing there takes it (over the toolbar, the trash, a folder that
+            // refuses it): nothing is dropped.
+            self.end();
             return Ok(());
         };
-        let (verdict, allowed) = (shared.verdict, track.allowed);
-        if verdict.is_none() {
-            // Let go before a frame said what the target under the pointer
-            // takes (a quick drop, or the first one after entering): the next
-            // frame resolves it from this position. A copy is answered, so a
-            // source never finishes a move Lumen may not have made; a source
-            // that allows no copy is refused.
-            let copy = (allowed.0 & DROPEFFECT_COPY.0) != 0;
-            if copy {
-                if let Some(track) = shared.track.as_mut() {
-                    track.released = true;
-                    track.keys = Keys { ctrl: true, shift: false };
-                }
-                // SAFETY: as above.
-                unsafe { *effect = DROPEFFECT_COPY };
-            } else {
-                shared.track = None;
-            }
-            drop(shared);
-            self.ctx.request_repaint();
-            return Ok(());
-        }
-        let shown = effect_of(verdict, allowed);
-        if shown == DROPEFFECT_NONE {
-            // Nothing took it: the drop goes nowhere.
-            shared.track = None;
-            shared.verdict = None;
-            // SAFETY: as above.
-            unsafe { *effect = DROPEFFECT_NONE };
-            return Ok(());
-        }
         // A move never answers DROPEFFECT_MOVE: Lumen moves the files itself,
         // and the source would delete the originals. Only a source told so
-        // (Performed DropEffect) gets a move; any other gets a copy, or nothing
-        // when it allows no copy.
+        // (Performed DropEffect) gets a move.
         // Not under the lock: a call into another app's object may pump
         // messages, and OLE could call this target again meanwhile.
-        drop(shared);
-        let marked = verdict == Some(Mode::Move) && object.as_ref().is_some_and(moved_here);
-        let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
-        if shared.track.is_none() {
-            // Ended meanwhile: nothing is dropped.
-            // SAFETY: as above.
-            unsafe { *effect = DROPEFFECT_NONE };
+        let marked = mode == Mode::Move && object.as_ref().is_some_and(moved_here);
+        if !marked && (allowed.0 & DROPEFFECT_COPY.0) == 0 {
+            // Lumen copies what it is not told it moved, and the source keeps
+            // its own: one that allows no copy would delete files Lumen never
+            // moved.
+            self.end();
             return Ok(());
         }
-        let answer = match verdict {
-            Some(Mode::Move) if marked => DROPEFFECT_NONE,
-            Some(Mode::Move) if (allowed.0 & DROPEFFECT_COPY.0) == 0 => {
-                shared.track = None;
-                shared.verdict = None;
-                // SAFETY: as above.
-                unsafe { *effect = DROPEFFECT_NONE };
-                return Ok(());
-            }
-            Some(Mode::Move) => {
-                if let Some(track) = shared.track.as_mut() {
-                    track.keys = Keys { ctrl: true, shift: false };
-                }
-                DROPEFFECT_COPY
-            }
-            _ => DROPEFFECT_COPY,
-        };
-        if let Some(track) = shared.track.as_mut() {
+        {
+            let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
+            let Some(track) = shared.track.as_mut() else { return Ok(()) };
+            // Kept at the drop point and let go, so the next frame's `over`
+            // recomputes this folder and writes the drop `run_drop` runs; its
+            // `Receiver::answer` then ends the drag without overwriting it.
+            track.at = at;
             track.released = true;
+            if mode == Mode::Move && !marked {
+                // Lumen copies: the source keeps its files.
+                track.keys = Keys { ctrl: true, shift: false };
+            }
         }
-        drop(shared);
         self.ctx.request_repaint();
         // SAFETY: as above.
-        unsafe { *effect = answer };
+        unsafe { *effect = if marked { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
         Ok(())
     }
 }
@@ -394,6 +392,27 @@ mod tests {
 
     const HELD: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(1); // MK_LBUTTON
     const ALL: DROPEFFECT = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0);
+    /// Where the frames of the tests draw a folder row: it holds every point
+    /// the drops of the tests use.
+    const ROW: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 300.0));
+
+    /// One frame of the window while the drag from `receiver` hangs there, with
+    /// `folder`'s row at `ROW` (nothing, when `None`): the targets a release is
+    /// resolved from are those that frame drew.
+    fn painted(receiver: &mut Receiver, ctx: &egui::Context, folder: Option<&std::path::Path>) {
+        crate::ui::dnd::set_outside(ctx, receiver.poll(ctx, None));
+        crate::ui::testing::run(ctx, vec![], |ui| {
+            if let Some(folder) = folder {
+                crate::ui::dnd::over_dir(ui.ctx(), ui.clip_rect(), ROW, folder);
+            }
+        });
+    }
+
+    /// The same frame with `folder` as the folder on screen (the list's body).
+    fn painted_body(receiver: &mut Receiver, ctx: &egui::Context, folder: &std::path::Path) {
+        crate::ui::dnd::set_outside(ctx, receiver.poll(ctx, None));
+        crate::ui::testing::run(ctx, vec![], |ui| crate::ui::dnd::background(ui, ROW, folder));
+    }
 
     fn track(paths: Vec<PathBuf>, at: (i32, i32)) -> Track {
         Track { paths, at, keys: Keys::default(), allowed: ALL, released: false }
@@ -479,6 +498,8 @@ mod tests {
         let dir = fresh_fixture("windows-drop-in");
         let file = dir.join("photo.png");
         std::fs::write(&file, "x").unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir(&dest).unwrap();
         let given = file.clone();
         with_ole(move || {
             let object = crate::windows_drag::data_object(std::slice::from_ref(&given)).expect("the shell builds a data object");
@@ -515,6 +536,7 @@ mod tests {
             receiver.answer(Some(Mode::Move));
 
             // Let go on a target that moves: Lumen moves the file itself.
+            painted(&mut receiver, &ctx, Some(&dest));
             let mut effect = ALL;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), POINTL { x: 50, y: 30 }, &mut effect).unwrap() };
             assert_ne!(effect, DROPEFFECT_MOVE, "a move answered to the source would delete the originals");
@@ -568,6 +590,8 @@ mod tests {
         let dir = fresh_fixture("windows-drop-deaf");
         let file = dir.join("a.txt");
         std::fs::write(&file, "x").unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir(&dest).unwrap();
         with_ole(move || {
             let shell = crate::windows_drag::data_object(std::slice::from_ref(&file)).unwrap();
             let object: IDataObject = Deaf(shell).into();
@@ -579,6 +603,7 @@ mod tests {
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
             assert!(receiver.poll(&ctx, None).is_some(), "its files are read");
             receiver.answer(Some(Mode::Move));
+            painted(&mut receiver, &ctx, Some(&dest));
             let mut effect = ALL;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
             assert_eq!(effect, DROPEFFECT_COPY, "never a move the source could finish by deleting");
@@ -589,47 +614,66 @@ mod tests {
             let mut effect = DROPEFFECT_MOVE;
             receiver.answer(None);
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
-            receiver.poll(&ctx, None);
             receiver.answer(Some(Mode::Move));
+            painted(&mut receiver, &ctx, Some(&dest));
             let mut effect = DROPEFFECT_MOVE;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
-            assert_eq!(effect, DROPEFFECT_NONE);
+            assert_eq!(effect, DROPEFFECT_NONE, "a move it cannot mark, with no copy allowed, is refused");
             assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_drop_before_the_next_frame_is_still_taken_as_a_copy() {
+    fn a_drop_with_no_verdict_yet_resolves_the_folder_under_the_point_from_the_keys_at_release() {
         let dir = fresh_fixture("windows-drop-quick");
         let file = dir.join("a.txt");
         std::fs::write(&file, "x").unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let given = file.clone();
         with_ole(move || {
-            let object = crate::windows_drag::data_object(std::slice::from_ref(&file)).unwrap();
+            let object = crate::windows_drag::data_object(std::slice::from_ref(&given)).unwrap();
             let ctx = egui::Context::default();
             let mut receiver = Receiver::default();
             let target: IDropTarget = Target { shared: receiver.shared.clone(), ctx: ctx.clone() }.into();
-            let pt = POINTL { x: 1, y: 1 };
-            // Let go before any frame said what is under the pointer.
+            let pt = POINTL { x: 50, y: 30 };
+            // A frame painted the folder under the pointer; none gave a verdict.
             let mut effect = ALL;
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
-            assert!(receiver.poll(&ctx, None).is_some());
+            assert_eq!(effect, DROPEFFECT_NONE, "no frame has said what is under it");
+            painted(&mut receiver, &ctx, Some(&dest));
+            // Let go with no key held: one disk, so Lumen moves it itself.
             let mut effect = ALL;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
-            assert_eq!(effect, DROPEFFECT_COPY, "a copy, so a source finishes nothing");
-            let outside = receiver.poll(&ctx, None).expect("the next frame resolves the drop");
-            assert!(outside.released);
-            assert_eq!(outside.keys, Keys { ctrl: true, shift: false }, "and copies");
-            receiver.answer(Some(Mode::Copy));
-            assert_eq!(receiver.poll(&ctx, None), None, "then the drag is over");
-            // A source that allows only a move and takes no word back: refused.
-            let mut effect = DROPEFFECT_MOVE;
+            assert_eq!(effect, DROPEFFECT_NONE, "a move answered to the source would delete the originals");
+            assert_eq!(performed(&object), Some(DROPEFFECT_NONE.0), "the source is told Lumen moved them");
+            // The frame that follows recomputes the same folder and runs that move.
+            painted(&mut receiver, &ctx, Some(&dest));
+            let dropped = crate::ui::dnd::take_drop(&ctx).expect("the drop reaches the next frame");
+            assert_eq!((dropped.drag.paths, dropped.target, dropped.keys), (vec![given.clone()], dest.clone(), Keys::default()));
+            receiver.answer(Some(Mode::Move));
+            assert_eq!(receiver.poll(&ctx, None), None, "the drag is over after the frame of its drop");
+            // Ctrl held at the release: a copy, as asked.
+            let mut effect = ALL;
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
-            receiver.poll(&ctx, None);
-            let mut effect = DROPEFFECT_MOVE;
+            painted(&mut receiver, &ctx, Some(&dest));
+            let mut effect = ALL;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(MK_CONTROL.0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_COPY);
+            let outside = receiver.poll(&ctx, None).expect("the drop reaches the next frame");
+            assert!(outside.released);
+            assert_eq!(outside.keys, Keys { ctrl: true, shift: false });
+            receiver.answer(Some(Mode::Copy));
+            // Over nothing that takes it: nothing is dropped.
+            let mut effect = ALL;
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            painted(&mut receiver, &ctx, None);
+            let mut effect = ALL;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
             assert_eq!(effect, DROPEFFECT_NONE);
             assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
+            assert!(crate::ui::dnd::take_drop(&ctx).is_none(), "and no frame gets a drop to run");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -639,31 +683,45 @@ mod tests {
         let dir = fresh_fixture("windows-drop-refused");
         let file = dir.join("a.txt");
         std::fs::write(&file, "x").unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let trash = dir.join("trash");
+        std::fs::create_dir(&trash).unwrap();
         with_ole(move || {
-            let object = crate::windows_drag::data_object(&[file]).unwrap();
+            let object = crate::windows_drag::data_object(std::slice::from_ref(&file)).unwrap();
             let ctx = egui::Context::default();
             let mut receiver = Receiver::default();
             let target: IDropTarget = Target { shared: receiver.shared.clone(), ctx: ctx.clone() }.into();
-            let pt = POINTL { x: 1, y: 1 };
-            // A copy.
+            let pt = POINTL { x: 50, y: 30 };
+            // A copy: Ctrl held at the release, over a folder that takes it.
             let mut effect = ALL;
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
-            receiver.poll(&ctx, None);
-            receiver.answer(Some(Mode::Copy));
+            painted(&mut receiver, &ctx, Some(&dest));
             let mut effect = ALL;
-            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(MK_CONTROL.0), pt, &mut effect).unwrap() };
             assert_eq!(effect, DROPEFFECT_COPY);
             assert!(receiver.poll(&ctx, None).unwrap().released);
             receiver.answer(None);
             // Refused: let go over nothing that takes it.
             let mut effect = ALL;
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
-            receiver.poll(&ctx, None);
-            receiver.answer(None);
+            painted(&mut receiver, &ctx, None);
             let mut effect = ALL;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
             assert_eq!(effect, DROPEFFECT_NONE);
             assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
+            assert!(crate::ui::dnd::take_drop(&ctx).is_none(), "and no frame gets a drop to run");
+            // The trash takes nothing either, though the frame drew it.
+            let mut effect = ALL;
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            crate::ui::dnd::set_trash(&ctx, Some(&trash));
+            painted_body(&mut receiver, &ctx, &trash);
+            let mut effect = ALL;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_NONE, "the trash refuses the drop");
+            assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
+            assert!(crate::ui::dnd::take_drop(&ctx).is_none());
+            crate::ui::dnd::set_trash(&ctx, None);
             // Left the window.
             let mut effect = ALL;
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
