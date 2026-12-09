@@ -87,15 +87,15 @@ start_lumen() {
     # every case for the same reason: say why once and stop.
     local status=0
     python3 "$peer" wait-lumen "$lumen_pid" 20 || status=$?
-    if (( status == 2 )) || ! kill -0 "$lumen_pid" 2>/dev/null; then
-        echo "FAIL - Lumen exited at start"
-        cat "$work/lumen.log"
-        exit 1
-    elif (( status != 0 )); then
-        echo "FAIL - Lumen's window did not announce itself as a drop target within 20 s"
-        cat "$work/lumen.log"
-        exit 1
-    fi
+    case $status in
+        0) ;;
+        1) echo "FAIL - Lumen's window did not announce itself as a drop target within 20 s"
+           cat "$work/lumen.log"; exit 1 ;;
+        2) echo "FAIL - Lumen exited at start"
+           cat "$work/lumen.log"; exit 1 ;;
+        *) echo "FAIL - could not wait for Lumen's window (peer helper exit status $status, see above)"
+           cat "$work/lumen.log"; exit 1 ;;
+    esac
     # And mapped: the drag out cases look it up as a visible window.
     for _ in $(seq 100); do
         [[ -n $(xdotool search --onlyvisible --pid "$lumen_pid" 2>/dev/null) ]] && return 0
@@ -106,8 +106,15 @@ start_lumen() {
     exit 1
 }
 
+# Stops Lumen and waits (5 s at most, then kill -9) until the process is gone, so the next
+# case never sees the old window: its X connection closes with it.
 stop_lumen() {
     kill "$lumen_pid" 2>/dev/null || true
+    for _ in $(seq 50); do
+        kill -0 "$lumen_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$lumen_pid" 2>/dev/null; then kill -9 "$lumen_pid" 2>/dev/null || true; fi
     wait "$lumen_pid" 2>/dev/null || true
 }
 
