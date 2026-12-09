@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
     RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
@@ -122,24 +122,44 @@ fn client_origin(window: isize) -> (i32, i32) {
 /// What the frames see of `track`: the window's client area starts at the
 /// screen pixel `origin`, `ppp` pixels to a point. `None` when it carries no file.
 fn outside_of(track: &Track, origin: (i32, i32), ppp: f32) -> Option<Outside> {
-    todo!("{track:?} {origin:?} {ppp}")
+    if track.paths.is_empty() {
+        return None;
+    }
+    let at = egui::pos2((track.at.0 - origin.0) as f32 / ppp, (track.at.1 - origin.1) as f32 / ppp);
+    Some(Outside { drag: Drag { paths: track.paths.clone() }, at, keys: track.keys, released: track.released })
 }
 
 /// The keys that act on a drag: Ctrl and Shift as held, but a copy when the
 /// dragging app allows no move (a browser's download, a read-only place).
 fn keys_of(state: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> Keys {
-    todo!("{state:?} {allowed:?}")
+    if allowed.0 & DROPEFFECT_MOVE.0 == 0 {
+        return Keys { ctrl: true, shift: false };
+    }
+    Keys { ctrl: state.0 & MK_CONTROL.0 != 0, shift: state.0 & MK_SHIFT.0 != 0 }
 }
 
 /// The action the target takes with `keys` held, from the one it takes with
 /// none (`ui::dnd::finish`): Ctrl copies, Shift moves, as `Drag::mode_for`.
 fn with_keys(preferred: Option<Mode>, keys: Keys) -> Option<Mode> {
-    todo!("{preferred:?} {keys:?}")
+    preferred.map(|preferred| {
+        if keys.ctrl {
+            Mode::Copy
+        } else if keys.shift {
+            Mode::Move
+        } else {
+            preferred
+        }
+    })
 }
 
 /// The cursor the dragging app shows for `verdict`: nothing it does not allow.
 fn effect_of(verdict: Option<Mode>, allowed: DROPEFFECT) -> DROPEFFECT {
-    todo!("{verdict:?} {allowed:?}")
+    let wanted = match verdict {
+        Some(Mode::Copy) => DROPEFFECT_COPY,
+        Some(Mode::Move) => DROPEFFECT_MOVE,
+        None => return DROPEFFECT_NONE,
+    };
+    if allowed.0 & wanted.0 != 0 { wanted } else { DROPEFFECT_NONE }
 }
 
 /// The paths of `object`'s file drop (`CF_HDROP`), none if it has none.
@@ -173,7 +193,39 @@ fn file_drop(object: &IDataObject) -> Vec<PathBuf> {
 /// itself (an optimized move). Without it, a source that reads a move
 /// deletes the originals, which Lumen's move may still be copying.
 fn moved_here(object: &IDataObject) {
-    todo!("{object:?}")
+    use windows::Win32::Foundation::GlobalFree;
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::core::w;
+    // SAFETY: a moveable block of four bytes, filled while locked, and handed
+    // to the dragging app's data object, which releases it.
+    unsafe {
+        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) else { return };
+        let at = GlobalLock(handle);
+        if at.is_null() {
+            let _ = GlobalFree(Some(handle));
+            return;
+        }
+        at.cast::<u32>().write(DROPEFFECT_NONE.0);
+        let _ = GlobalUnlock(handle);
+        let format = FORMATETC {
+            cfFormat: RegisterClipboardFormatW(w!("Performed DropEffect")) as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        let medium = STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: handle },
+            pUnkForRelease: std::mem::ManuallyDrop::new(None),
+        };
+        // `fRelease`: the data object frees the medium once it read it. If it
+        // refused it, the block is still ours to free.
+        if object.SetData(&format, &medium, true).is_err() {
+            let _ = GlobalFree(Some(handle));
+        }
+    }
 }
 
 #[implement(IDropTarget)]
@@ -186,25 +238,106 @@ impl Target {
     /// Records the pointer and keys, asks for a frame when they changed, and
     /// gives the effect to show.
     fn hover(&self, state: MODIFIERKEYS_FLAGS, pt: &POINTL) -> DROPEFFECT {
-        todo!("{state:?} {pt:?}")
+        let Ok(mut shared) = self.shared.lock() else { return DROPEFFECT_NONE };
+        let allowed = {
+            let Some(track) = shared.track.as_mut() else { return DROPEFFECT_NONE };
+            let (at, keys) = ((pt.x, pt.y), keys_of(state, track.allowed));
+            if track.at != at || track.keys != keys {
+                track.at = at;
+                track.keys = keys;
+                self.ctx.request_repaint();
+            }
+            track.allowed
+        };
+        effect_of(shared.verdict, allowed)
     }
 }
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, object: Ref<IDataObject>, state: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        todo!("{:?} {state:?} {pt:?} {effect:?}", object.is_null())
+        // On entry the effect given is what the dragging app allows.
+        // SAFETY: OLE passes a live effect for every call of the target.
+        let allowed = unsafe { *effect };
+        let paths = object.as_ref().map(file_drop).unwrap_or_default();
+        if let Ok(mut shared) = self.shared.lock() {
+            // A fresh drag: the last frame's verdict belongs to the last one.
+            shared.verdict = None;
+            shared.track = (!paths.is_empty()).then(|| Track {
+                paths,
+                at: (pt.x, pt.y),
+                keys: keys_of(state, allowed),
+                allowed,
+                released: false,
+            });
+            drop(shared);
+            self.ctx.request_repaint();
+        }
+        // No target has taken it yet: nothing to do with it.
+        // SAFETY: as above.
+        unsafe { *effect = self.hover(state, pt) };
+        Ok(())
     }
 
     fn DragOver(&self, state: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        todo!("{state:?} {pt:?} {effect:?}")
+        // SAFETY: OLE passes a live effect for every call of the target.
+        unsafe { *effect = self.hover(state, pt) };
+        Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        todo!()
+        let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
+        // A leave after the drop is the drag ending, not the pointer going.
+        if shared.track.as_ref().is_some_and(|track| track.released) {
+            return Ok(());
+        }
+        shared.track = None;
+        shared.verdict = None;
+        drop(shared);
+        self.ctx.request_repaint();
+        Ok(())
     }
 
     fn Drop(&self, object: Ref<IDataObject>, state: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        todo!("{:?} {state:?} {pt:?} {effect:?}", object.is_null())
+        // The keys let go with are the ones the pointer had.
+        let _ = self.hover(state, pt);
+        let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
+        let Some(track) = shared.track.as_ref() else {
+            // SAFETY: OLE passes a live effect for every call of the target.
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        };
+        let (verdict, allowed) = (shared.verdict, track.allowed);
+        let shown = effect_of(verdict, allowed);
+        if shown == DROPEFFECT_NONE {
+            // Nothing took it: the drop goes nowhere.
+            shared.track = None;
+            shared.verdict = None;
+            // SAFETY: as above.
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        }
+        if let Some(track) = shared.track.as_mut() {
+            track.released = true;
+        }
+        drop(shared);
+        self.ctx.request_repaint();
+        let Some(object) = object.as_ref() else {
+            // SAFETY: as above.
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        };
+        // SAFETY: as above. A move never answers DROPEFFECT_MOVE: Lumen moves
+        // the files itself, and the source would delete the originals.
+        unsafe {
+            *effect = match verdict {
+                Some(Mode::Move) => {
+                    moved_here(object);
+                    DROPEFFECT_NONE
+                }
+                _ => DROPEFFECT_COPY,
+            };
+        }
+        Ok(())
     }
 }
 
@@ -303,7 +436,7 @@ mod tests {
         std::fs::write(&file, "x").unwrap();
         let given = file.clone();
         with_ole(move || {
-            let object = crate::windows_drag::data_object(&[given.clone()]).expect("the shell builds a data object");
+            let object = crate::windows_drag::data_object(std::slice::from_ref(&given)).expect("the shell builds a data object");
             let ctx = egui::Context::default();
             let mut receiver = Receiver::default();
             let target: IDropTarget = Target { shared: receiver.shared.clone(), ctx: ctx.clone() }.into();

@@ -32,10 +32,11 @@ struct Aim {
     preferred: Mode,
 }
 
-/// Files dragged over the window from another app (Wayland). While one is
-/// over the window egui gets no pointer events, so where it is, which keys
-/// act on it and whether it was let go come from the compositor; the app sets
-/// them every frame and the targets read them in place of egui's pointer.
+/// Files dragged over the window from another app (Wayland, or Windows through
+/// `windows_drop`). While one is over the window egui gets no pointer events, so
+/// where it is, which keys act on it and whether it was let go come from outside
+/// Lumen; the app sets them every frame and the targets read them in place of
+/// egui's pointer.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct Outside {
