@@ -20,6 +20,11 @@ use, so scripts/test-x11-dnd.sh drives a drag between it and Lumen under Xvfb.
         Asks every top-level window that names an XdndProxy (Lumen's) to close,
         as a window manager's close button does (WM_DELETE_WINDOW), so Lumen
         takes its own way out. Prints how many it asked.
+    x11-dnd-peer.py wait-lumen PID SECONDS
+        Waits up to SECONDS for Lumen's window (the top-level window whose _NET_WM_PID is PID,
+        not another Lumen's) to name an XdndProxy, which its drag and drop thread sets once it
+        is up. Exits 0 when it does, 1 on timeout, 2 if PID died first, 3 if the wait could not
+        run (no display, no libX11, bad arguments, an unexpected error; it says why on stderr).
 
 It prints "ready" once its window is mapped.
 """
@@ -131,50 +136,141 @@ def source(path, x, y, out, copy_only):
     win.show_all()
 
 
+# Exit codes of wait-lumen: 0 ready, 1 timeout, 2 Lumen died, 3 the wait itself could not run
+# (no display, no libX11, bad arguments, an unexpected error).
+EXIT_TIMEOUT, EXIT_DIED, EXIT_SETUP = 1, 2, 3
+
+
+def setup_failed(message):
+    print(f"x11-dnd-peer: {message}", file=sys.stderr)
+    sys.exit(EXIT_SETUP)
+
+
+class Xlib:
+    """The few Xlib calls the helpers below need, through ctypes (no X11 binding to install)."""
+
+    def __init__(self):
+        import ctypes
+
+        self.ctypes = ctypes
+        try:
+            self.x = ctypes.CDLL("libX11.so.6")
+        except OSError as error:
+            setup_failed(f"cannot load libX11: {error}")
+        self.ulong, self.ptr = ctypes.c_ulong, ctypes.c_void_p
+        self.x.XOpenDisplay.restype = self.ptr
+        self.x.XInternAtom.restype = self.ulong
+        self.x.XDefaultRootWindow.restype = self.ulong
+        # A window can vanish between listing the top-level windows and reading one of them
+        # (BadWindow); Xlib's default handler would end this process. Errors are ignored: the
+        # call that failed reports nothing, and that window is skipped. Kept on self so the
+        # callback is not freed while Xlib may call it.
+        self.on_error = ctypes.CFUNCTYPE(ctypes.c_int, self.ptr, self.ptr)(lambda _display, _event: 0)
+        self.x.XSetErrorHandler(self.on_error)
+        self.display = self.ptr(self.x.XOpenDisplay(None))
+        if not self.display:
+            setup_failed("cannot open the X display (is DISPLAY set?)")
+
+    def atom(self, name):
+        return self.ulong(self.x.XInternAtom(self.display, name, 0))
+
+    def first_value(self, window, name):
+        """The first 32-bit value of the property NAME on WINDOW, or None (no property, or the
+        window is gone)."""
+        c = self.ctypes
+        kind, form, count, after = self.ulong(), c.c_int(), self.ulong(), self.ulong()
+        data = c.POINTER(self.ulong)()
+        status = self.x.XGetWindowProperty(self.display, self.ulong(window), self.atom(name), c.c_long(0),
+                                           c.c_long(1), 0, self.ulong(0), c.byref(kind), c.byref(form), c.byref(count),
+                                           c.byref(after), c.byref(data))
+        if status != 0 or count.value == 0 or not data:
+            return None
+        # Only 32-bit properties are read as numbers; any other format just exists.
+        value = data[0] if form.value == 32 else -1
+        self.x.XFree(data)
+        return value
+
+    def has(self, window, name):
+        return self.first_value(window, name) is not None
+
+    def lumen_windows(self, pid=None):
+        """Top-level windows that name an XdndProxy and take WM_DELETE_WINDOW: Lumen's, once its
+        X11 drag and drop thread is up (it sets XdndProxy only then). With PID, only the one
+        whose _NET_WM_PID (winit sets it) is PID: not a previous Lumen's, still on screen."""
+        c = self.ctypes
+        root, parent, children, count = self.ulong(), self.ulong(), c.POINTER(self.ulong)(), c.c_uint()
+        status = self.x.XQueryTree(self.display, self.ulong(self.x.XDefaultRootWindow(self.display)),
+                                   c.byref(root), c.byref(parent), c.byref(children), c.byref(count))
+        if not status or not children:
+            return []
+        windows = [children[i] for i in range(count.value)]
+        self.x.XFree(children)
+        return [w for w in windows
+                if self.has(w, b"XdndProxy") and self.has(w, b"WM_PROTOCOLS")
+                and (pid is None or self.first_value(w, b"_NET_WM_PID") == pid)]
+
+
+def wait_lumen(pid, timeout):
+    """Polls until the window of Lumen's process PID names its XdndProxy: the drag and drop
+    thread is running and announces the window as a drop target. Exits 0 then, 1 on timeout,
+    2 if PID died first, 3 if the wait could not run."""
+    import time
+
+    xlib = Xlib()
+    deadline = time.monotonic() + timeout
+    while True:
+        if xlib.lumen_windows(pid):
+            return
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            sys.exit(EXIT_DIED)
+        if time.monotonic() >= deadline:
+            sys.exit(EXIT_TIMEOUT)
+        time.sleep(0.1)
+
+
+def wait_lumen_command(args):
+    """wait-lumen PID SECONDS, with every failure that is not a timeout or a dead Lumen
+    reported as EXIT_SETUP."""
+    try:
+        if len(args) != 2:
+            setup_failed("usage: x11-dnd-peer.py wait-lumen PID SECONDS")
+        try:
+            pid, timeout = int(args[0]), float(args[1])
+        except ValueError:
+            setup_failed("wait-lumen needs a numeric PID and SECONDS")
+        wait_lumen(pid, timeout)
+    except SystemExit:
+        raise
+    except Exception as error:  # noqa: BLE001 - anything unexpected is a failure of the wait, not a timeout
+        setup_failed(f"wait-lumen failed: {type(error).__name__}: {error}")
+
+
 def close():
-    import ctypes
-
-    x = ctypes.CDLL("libX11.so.6")
-    ulong, ptr = ctypes.c_ulong, ctypes.c_void_p
-    x.XOpenDisplay.restype = ptr
-    x.XInternAtom.restype = ulong
-    x.XDefaultRootWindow.restype = ulong
-    display = ptr(x.XOpenDisplay(None))
-    if not display:
-        sys.exit("no display")
-
-    def atom(name):
-        return ulong(x.XInternAtom(display, name, 0))
-
-    def has(window, name):
-        kind, form, count, after = ulong(), ctypes.c_int(), ulong(), ulong()
-        data = ctypes.POINTER(ctypes.c_ubyte)()
-        x.XGetWindowProperty(display, ulong(window), atom(name), 0, 1, 0, ulong(0), ctypes.byref(kind),
-                             ctypes.byref(form), ctypes.byref(count), ctypes.byref(after), ctypes.byref(data))
-        return count.value > 0
+    xlib = Xlib()
+    ctypes, ulong, ptr = xlib.ctypes, xlib.ulong, xlib.ptr
 
     class ClientMessage(ctypes.Structure):
         _fields_ = [("type", ctypes.c_int), ("serial", ulong), ("send_event", ctypes.c_int), ("display", ptr),
                     ("window", ulong), ("message_type", ulong), ("format", ctypes.c_int),
                     ("data", ctypes.c_long * 5), ("pad", ctypes.c_long * 12)]
 
-    root, parent, children, count = ulong(), ulong(), ctypes.POINTER(ulong)(), ctypes.c_uint()
-    x.XQueryTree(display, ulong(x.XDefaultRootWindow(display)), ctypes.byref(root), ctypes.byref(parent),
-                 ctypes.byref(children), ctypes.byref(count))
     asked = 0
-    for window in [children[i] for i in range(count.value)]:
-        if has(window, b"XdndProxy") and has(window, b"WM_PROTOCOLS"):
-            message = ClientMessage(type=33, window=window, message_type=atom(b"WM_PROTOCOLS").value, format=32)
-            message.data[0] = atom(b"WM_DELETE_WINDOW").value
-            x.XSendEvent(display, ulong(window), 0, ulong(0), ctypes.byref(message))
-            asked += 1
-    x.XFlush(display)
+    for window in xlib.lumen_windows():
+        message = ClientMessage(type=33, window=window, message_type=xlib.atom(b"WM_PROTOCOLS").value, format=32)
+        message.data[0] = xlib.atom(b"WM_DELETE_WINDOW").value
+        xlib.x.XSendEvent(xlib.display, ulong(window), 0, ulong(0), ctypes.byref(message))
+        asked += 1
+    xlib.x.XFlush(xlib.display)
     print(asked)
 
 
 def main(argv):
     if argv[1:] == ["close"]:
         return close()
+    if argv[1:2] == ["wait-lumen"]:
+        return wait_lumen_command(argv[2:])
     if len(argv) == 5 and argv[1] == "target":
         target(argv[2], int(argv[3]), int(argv[4]))
     elif len(argv) in (6, 7) and argv[1] == "source":

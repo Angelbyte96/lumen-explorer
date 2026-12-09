@@ -50,6 +50,21 @@ wait_for_lines() {
     return 1
 }
 
+# Waits until the peer's log $1 says "ready" (its window is mapped and takes part in XDND),
+# for up to 15 s: the first python3 + GTK start on a cold runner can take several seconds, and
+# a drag pressed before the window exists never begins. $2 is the peer's pid: if it died, say so.
+wait_peer_ready() {
+    for _ in $(seq 150); do
+        # A moment more for the server to settle the map before the pointer is used.
+        grep -qx ready "$1" 2>/dev/null && { sleep 0.3; return 0; }
+        kill -0 "$2" 2>/dev/null || { echo "FAIL - the drag and drop peer exited before it was ready"; cat "$1"; exit 1; }
+        sleep 0.1
+    done
+    echo "FAIL - the drag and drop peer was not ready after 15 s"
+    cat "$1"
+    exit 1
+}
+
 # Waits at most 3 s for the peer $1 to quit, then kills it: a peer that never
 # finishes (the drag it waits for never came) must not hang the suite.
 stop_peer() {
@@ -67,18 +82,39 @@ start_lumen() {
     "$lumen" "$1" >"$work/lumen.log" 2>&1 &
     lumen_pid=$!
     pids+=("$lumen_pid")
-    sleep 3
+    # Ready is a window on screen that names its XdndProxy (its drag and drop thread is up).
     # A Lumen that could not open its window (no OpenGL, no display) fails
     # every case for the same reason: say why once and stop.
-    if ! kill -0 "$lumen_pid" 2>/dev/null; then
-        echo "FAIL - Lumen exited at start"
-        cat "$work/lumen.log"
-        exit 1
-    fi
+    local status=0
+    python3 "$peer" wait-lumen "$lumen_pid" 20 || status=$?
+    case $status in
+        0) ;;
+        1) echo "FAIL - Lumen's window did not announce itself as a drop target within 20 s"
+           cat "$work/lumen.log"; exit 1 ;;
+        2) echo "FAIL - Lumen exited at start"
+           cat "$work/lumen.log"; exit 1 ;;
+        *) echo "FAIL - could not wait for Lumen's window (peer helper exit status $status, see above)"
+           cat "$work/lumen.log"; exit 1 ;;
+    esac
+    # And mapped: the drag out cases look it up as a visible window.
+    for _ in $(seq 100); do
+        [[ -n $(xdotool search --onlyvisible --pid "$lumen_pid" 2>/dev/null) ]] && return 0
+        sleep 0.1
+    done
+    echo "FAIL - Lumen has no visible window 10 s after it started"
+    cat "$work/lumen.log"
+    exit 1
 }
 
+# Stops Lumen and waits (5 s at most, then kill -9) until the process is gone, so the next
+# case never sees the old window: its X connection closes with it.
 stop_lumen() {
     kill "$lumen_pid" 2>/dev/null || true
+    for _ in $(seq 50); do
+        kill -0 "$lumen_pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$lumen_pid" 2>/dev/null; then kill -9 "$lumen_pid" 2>/dev/null || true; fi
     wait "$lumen_pid" 2>/dev/null || true
 }
 
@@ -93,7 +129,7 @@ drag_in() {
     python3 "$peer" source "$work/from/$name" 800 100 "$out" $mode >"$work/peer.log" 2>&1 &
     peer_pid=$!
     pids+=("$peer_pid")
-    sleep 1.5
+    wait_peer_ready "$work/peer.log" "$peer_pid"
     xdotool mousemove 900 200 mousedown 1
     [[ $key != none ]] && xdotool keydown "$key"
     for step in 860 800 740 680 620 560 500; do
@@ -127,7 +163,7 @@ drag_out() {
     python3 "$peer" target "$out" 700 100 >"$work/peer-target.log" 2>&1 &
     peer_pid=$!
     pids+=("$peer_pid")
-    sleep 1.5
+    wait_peer_ready "$work/peer-target.log" "$peer_pid"
     # There is no window manager: the keyboard focus is not handed to Lumen on a
     # pointer drag, so it is given here (as a window manager keeps it there).
     xdotool windowfocus "$lumen_id"

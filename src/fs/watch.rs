@@ -823,15 +823,22 @@ pub(crate) mod tests {
         w.settle();
         // A late event of a write in the subfolder (its finished write after its creation).
         let late = Ok(notify::Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write))).add_path(dir.join("sub/x")));
-        assert!(note(&mut lock(&w.pending), &late, &lock(&w.scope)));
+        {
+            // The handler's order: scope, then pending.
+            let scope = lock(&w.scope);
+            assert!(note(&mut lock(&w.pending), &late, &scope));
+        }
         w.changed.store(true, Ordering::SeqCst);
         w.watch(&dir, &[]);
         assert!(!w.take_changed(), "news from a subfolder no longer watched do not count");
         // News from the folder itself still do.
         w.watch(&dir, &[dir.join("sub")]);
         let own = Ok(notify::Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(dir.join("y")));
-        assert!(note(&mut lock(&w.pending), &own, &lock(&w.scope)));
-        assert!(note(&mut lock(&w.pending), &late, &lock(&w.scope)));
+        {
+            let scope = lock(&w.scope);
+            assert!(note(&mut lock(&w.pending), &own, &scope));
+            assert!(note(&mut lock(&w.pending), &late, &scope));
+        }
         w.changed.store(true, Ordering::SeqCst);
         w.watch(&dir, &[]);
         assert_eq!(w.take_news(), Some(News::Folders { folders: HashSet::from([dir.clone()]), touched: HashSet::new() }));
