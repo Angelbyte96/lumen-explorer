@@ -259,8 +259,11 @@ impl Target {
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, object: Ref<IDataObject>, state: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
         // On entry the effect given is what the dragging app allows.
-        // SAFETY: OLE passes a live effect for every call of the target.
+        // SAFETY: OLE passes a live effect for every call of the target; a
+        // refused answer must never be a move.
         let allowed = unsafe { *effect };
+        // SAFETY: as above. Nothing is taken until a frame says so.
+        unsafe { *effect = DROPEFFECT_NONE };
         let paths = object.as_ref().map(file_drop).unwrap_or_default();
         if let Ok(mut shared) = self.shared.lock() {
             // A fresh drag: the last frame's verdict belongs to the last one.
@@ -286,7 +289,6 @@ impl IDropTarget_Impl for Target_Impl {
         unsafe { *effect = self.hover(state, pt) };
         Ok(())
     }
-
     fn DragLeave(&self) -> windows::core::Result<()> {
         let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
         // A leave after the drop is the drag ending, not the pointer going.
@@ -301,15 +303,37 @@ impl IDropTarget_Impl for Target_Impl {
     }
 
     fn Drop(&self, object: Ref<IDataObject>, state: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        // SAFETY: OLE passes a live effect for every call of the target; a
+        // refused answer must never be a move.
+        unsafe { *effect = DROPEFFECT_NONE };
         // The keys let go with are the ones the pointer had.
         let _ = self.hover(state, pt);
         let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
         let Some(track) = shared.track.as_ref() else {
-            // SAFETY: OLE passes a live effect for every call of the target.
-            unsafe { *effect = DROPEFFECT_NONE };
             return Ok(());
         };
         let (verdict, allowed) = (shared.verdict, track.allowed);
+        if verdict.is_none() {
+            // Let go before a frame said what the target under the pointer
+            // takes (a quick drop, or the first one after entering): the next
+            // frame resolves it from this position. A copy is answered, so a
+            // source never finishes a move Lumen may not have made; a source
+            // that allows no copy is refused.
+            let copy = (allowed.0 & DROPEFFECT_COPY.0) != 0;
+            if copy {
+                if let Some(track) = shared.track.as_mut() {
+                    track.released = true;
+                    track.keys = Keys { ctrl: true, shift: false };
+                }
+                // SAFETY: as above.
+                unsafe { *effect = DROPEFFECT_COPY };
+            } else {
+                shared.track = None;
+            }
+            drop(shared);
+            self.ctx.request_repaint();
+            return Ok(());
+        }
         let shown = effect_of(verdict, allowed);
         if shown == DROPEFFECT_NONE {
             // Nothing took it: the drop goes nowhere.
@@ -567,6 +591,41 @@ mod tests {
             unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
             receiver.poll(&ctx, None);
             receiver.answer(Some(Mode::Move));
+            let mut effect = DROPEFFECT_MOVE;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_NONE);
+            assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drop_before_the_next_frame_is_still_taken_as_a_copy() {
+        let dir = fresh_fixture("windows-drop-quick");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        with_ole(move || {
+            let object = crate::windows_drag::data_object(std::slice::from_ref(&file)).unwrap();
+            let ctx = egui::Context::default();
+            let mut receiver = Receiver::default();
+            let target: IDropTarget = Target { shared: receiver.shared.clone(), ctx: ctx.clone() }.into();
+            let pt = POINTL { x: 1, y: 1 };
+            // Let go before any frame said what is under the pointer.
+            let mut effect = ALL;
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            assert!(receiver.poll(&ctx, None).is_some());
+            let mut effect = ALL;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_COPY, "a copy, so a source finishes nothing");
+            let outside = receiver.poll(&ctx, None).expect("the next frame resolves the drop");
+            assert!(outside.released);
+            assert_eq!(outside.keys, Keys { ctrl: true, shift: false }, "and copies");
+            receiver.answer(Some(Mode::Copy));
+            assert_eq!(receiver.poll(&ctx, None), None, "then the drag is over");
+            // A source that allows only a move and takes no word back: refused.
+            let mut effect = DROPEFFECT_MOVE;
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            receiver.poll(&ctx, None);
             let mut effect = DROPEFFECT_MOVE;
             unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
             assert_eq!(effect, DROPEFFECT_NONE);
