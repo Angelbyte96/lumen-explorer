@@ -1,0 +1,26 @@
+# Drag and drop between Lumen and another app on X11, end to end and with no
+# screen: Lumen on Xvfb against a small GTK 3 app, driven by xdotool
+# (scripts/test-x11-dnd.sh). A job of its own: it needs an X server and the
+# GTK stack, and a real display can be slower to settle than unit tests.
+name: X11 drag and drop
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  x11-dnd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Xvfb, xdotool, GTK 3 for Python and Mesa
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool python3-gi gir1.2-gtk-3.0 libgl1-mesa-dri
+      - name: Build
+        run: cargo build --locked
+      - name: Drag and drop with a GTK app on X11
+        run: scripts/test-x11-dnd.sh target/debug/lumen
