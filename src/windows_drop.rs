@@ -192,7 +192,8 @@ fn file_drop(object: &IDataObject) -> Vec<PathBuf> {
 /// Tells the dragging app it must not delete the files: Lumen moved them
 /// itself (an optimized move). Without it, a source that reads a move
 /// deletes the originals, which Lumen's move may still be copying.
-fn moved_here(object: &IDataObject) {
+/// Whether the dragging app took the word: without it, the drop must not move.
+fn moved_here(object: &IDataObject) -> bool {
     use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -200,11 +201,11 @@ fn moved_here(object: &IDataObject) {
     // SAFETY: a moveable block of four bytes, filled while locked, and handed
     // to the dragging app's data object, which releases it.
     unsafe {
-        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) else { return };
+        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) else { return false };
         let at = GlobalLock(handle);
         if at.is_null() {
             let _ = GlobalFree(Some(handle));
-            return;
+            return false;
         }
         at.cast::<u32>().write(DROPEFFECT_NONE.0);
         let _ = GlobalUnlock(handle);
@@ -222,9 +223,11 @@ fn moved_here(object: &IDataObject) {
         };
         // `fRelease`: the data object frees the medium once it read it. If it
         // refused it, the block is still ours to free.
-        if object.SetData(&format, &medium, true).is_err() {
+        if format.cfFormat == 0 || object.SetData(&format, &medium, true).is_err() {
             let _ = GlobalFree(Some(handle));
+            return false;
         }
+        true
     }
 }
 
@@ -316,27 +319,45 @@ impl IDropTarget_Impl for Target_Impl {
             unsafe { *effect = DROPEFFECT_NONE };
             return Ok(());
         }
+        // A move never answers DROPEFFECT_MOVE: Lumen moves the files itself,
+        // and the source would delete the originals. Only a source told so
+        // (Performed DropEffect) gets a move; any other gets a copy, or nothing
+        // when it allows no copy.
+        // Not under the lock: a call into another app's object may pump
+        // messages, and OLE could call this target again meanwhile.
+        drop(shared);
+        let marked = verdict == Some(Mode::Move) && object.as_ref().is_some_and(moved_here);
+        let Ok(mut shared) = self.shared.lock() else { return Ok(()) };
+        if shared.track.is_none() {
+            // Ended meanwhile: nothing is dropped.
+            // SAFETY: as above.
+            unsafe { *effect = DROPEFFECT_NONE };
+            return Ok(());
+        }
+        let answer = match verdict {
+            Some(Mode::Move) if marked => DROPEFFECT_NONE,
+            Some(Mode::Move) if (allowed.0 & DROPEFFECT_COPY.0) == 0 => {
+                shared.track = None;
+                shared.verdict = None;
+                // SAFETY: as above.
+                unsafe { *effect = DROPEFFECT_NONE };
+                return Ok(());
+            }
+            Some(Mode::Move) => {
+                if let Some(track) = shared.track.as_mut() {
+                    track.keys = Keys { ctrl: true, shift: false };
+                }
+                DROPEFFECT_COPY
+            }
+            _ => DROPEFFECT_COPY,
+        };
         if let Some(track) = shared.track.as_mut() {
             track.released = true;
         }
         drop(shared);
         self.ctx.request_repaint();
-        let Some(object) = object.as_ref() else {
-            // SAFETY: as above.
-            unsafe { *effect = DROPEFFECT_NONE };
-            return Ok(());
-        };
-        // SAFETY: as above. A move never answers DROPEFFECT_MOVE: Lumen moves
-        // the files itself, and the source would delete the originals.
-        unsafe {
-            *effect = match verdict {
-                Some(Mode::Move) => {
-                    moved_here(object);
-                    DROPEFFECT_NONE
-                }
-                _ => DROPEFFECT_COPY,
-            };
-        }
+        // SAFETY: as above.
+        unsafe { *effect = answer };
         Ok(())
     }
 }
@@ -480,6 +501,77 @@ mod tests {
             assert_eq!(receiver.poll(&ctx, None), None, "the drag is over after the frame of its drop");
         });
         assert!(file.exists(), "the drop target itself moves nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dragging app's data object that keeps its files but takes no word
+    /// back (SetData refused), as a limited or read-only source does.
+    #[implement(IDataObject)]
+    struct Deaf(IDataObject);
+
+    impl windows::Win32::System::Com::IDataObject_Impl for Deaf_Impl {
+        fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            unsafe { self.0.GetData(format) }
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn QueryGetData(&self, format: *const FORMATETC) -> windows::core::HRESULT {
+            unsafe { self.0.QueryGetData(format) }
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> windows::core::HRESULT {
+            windows::Win32::Foundation::E_NOTIMPL
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: windows::core::BOOL) -> windows::core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<windows::Win32::System::Com::IEnumFORMATETC> {
+            unsafe { self.0.EnumFormatEtc(direction) }
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<windows::Win32::System::Com::IAdviseSink>) -> windows::core::Result<u32> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn EnumDAdvise(&self) -> windows::core::Result<windows::Win32::System::Com::IEnumSTATDATA> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn a_move_onto_a_source_that_takes_no_word_back_becomes_a_copy() {
+        let dir = fresh_fixture("windows-drop-deaf");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        with_ole(move || {
+            let shell = crate::windows_drag::data_object(std::slice::from_ref(&file)).unwrap();
+            let object: IDataObject = Deaf(shell).into();
+            let ctx = egui::Context::default();
+            let mut receiver = Receiver::default();
+            let target: IDropTarget = Target { shared: receiver.shared.clone(), ctx: ctx.clone() }.into();
+            let pt = POINTL { x: 1, y: 1 };
+            let mut effect = ALL;
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            assert!(receiver.poll(&ctx, None).is_some(), "its files are read");
+            receiver.answer(Some(Mode::Move));
+            let mut effect = ALL;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_COPY, "never a move the source could finish by deleting");
+            let outside = receiver.poll(&ctx, None).expect("the drop reaches the next frame");
+            assert!(outside.released);
+            assert_eq!(outside.keys, Keys { ctrl: true, shift: false }, "Lumen copies: the originals stay");
+            // A source that allows only a move and takes no word back: nothing is dropped.
+            let mut effect = DROPEFFECT_MOVE;
+            receiver.answer(None);
+            unsafe { target.DragEnter(&object, HELD, pt, &mut effect).unwrap() };
+            receiver.poll(&ctx, None);
+            receiver.answer(Some(Mode::Move));
+            let mut effect = DROPEFFECT_MOVE;
+            unsafe { target.Drop(&object, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
+            assert_eq!(effect, DROPEFFECT_NONE);
+            assert_eq!(receiver.poll(&ctx, None), None, "nothing is dropped");
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
