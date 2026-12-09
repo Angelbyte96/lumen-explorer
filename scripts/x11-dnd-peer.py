@@ -20,6 +20,10 @@ use, so scripts/test-x11-dnd.sh drives a drag between it and Lumen under Xvfb.
         Asks every top-level window that names an XdndProxy (Lumen's) to close,
         as a window manager's close button does (WM_DELETE_WINDOW), so Lumen
         takes its own way out. Prints how many it asked.
+    x11-dnd-peer.py wait-lumen PID SECONDS
+        Waits up to SECONDS for Lumen's window (process PID) to name an XdndProxy, which its
+        drag and drop thread sets once it is up. Exits 0 when it does, 1 on timeout, 2 if PID
+        died first.
 
 It prints "ready" once its window is mapped.
 """
@@ -131,50 +135,87 @@ def source(path, x, y, out, copy_only):
     win.show_all()
 
 
-def close():
-    import ctypes
+class Xlib:
+    """The few Xlib calls the helpers below need, through ctypes (no X11 binding to install)."""
 
-    x = ctypes.CDLL("libX11.so.6")
-    ulong, ptr = ctypes.c_ulong, ctypes.c_void_p
-    x.XOpenDisplay.restype = ptr
-    x.XInternAtom.restype = ulong
-    x.XDefaultRootWindow.restype = ulong
-    display = ptr(x.XOpenDisplay(None))
-    if not display:
-        sys.exit("no display")
+    def __init__(self):
+        import ctypes
 
-    def atom(name):
-        return ulong(x.XInternAtom(display, name, 0))
+        self.ctypes = ctypes
+        self.x = ctypes.CDLL("libX11.so.6")
+        self.ulong, self.ptr = ctypes.c_ulong, ctypes.c_void_p
+        self.x.XOpenDisplay.restype = self.ptr
+        self.x.XInternAtom.restype = self.ulong
+        self.x.XDefaultRootWindow.restype = self.ulong
+        self.display = self.ptr(self.x.XOpenDisplay(None))
+        if not self.display:
+            sys.exit("no display")
 
-    def has(window, name):
-        kind, form, count, after = ulong(), ctypes.c_int(), ulong(), ulong()
-        data = ctypes.POINTER(ctypes.c_ubyte)()
-        x.XGetWindowProperty(display, ulong(window), atom(name), 0, 1, 0, ulong(0), ctypes.byref(kind),
-                             ctypes.byref(form), ctypes.byref(count), ctypes.byref(after), ctypes.byref(data))
+    def atom(self, name):
+        return self.ulong(self.x.XInternAtom(self.display, name, 0))
+
+    def has(self, window, name):
+        c = self.ctypes
+        kind, form, count, after = self.ulong(), c.c_int(), self.ulong(), self.ulong()
+        data = c.POINTER(c.c_ubyte)()
+        self.x.XGetWindowProperty(self.display, self.ulong(window), self.atom(name), 0, 1, 0, self.ulong(0),
+                                  c.byref(kind), c.byref(form), c.byref(count), c.byref(after), c.byref(data))
         return count.value > 0
+
+    def lumen_windows(self):
+        """Top-level windows that name an XdndProxy and take WM_DELETE_WINDOW: Lumen's, once its
+        X11 drag and drop thread is up (it sets XdndProxy only then)."""
+        c = self.ctypes
+        root, parent, children, count = self.ulong(), self.ulong(), c.POINTER(self.ulong)(), c.c_uint()
+        self.x.XQueryTree(self.display, self.ulong(self.x.XDefaultRootWindow(self.display)), c.byref(root),
+                          c.byref(parent), c.byref(children), c.byref(count))
+        return [w for w in (children[i] for i in range(count.value))
+                if self.has(w, b"XdndProxy") and self.has(w, b"WM_PROTOCOLS")]
+
+
+def wait_lumen(pid, timeout):
+    """Polls until Lumen's window names its XdndProxy: the drag and drop thread is running and
+    announces the window as a drop target. Exits 0 then, 1 on timeout, 2 if PID (Lumen) died."""
+    import time
+
+    xlib = Xlib()
+    deadline = time.monotonic() + timeout
+    while True:
+        if xlib.lumen_windows():
+            return
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            sys.exit(2)
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.1)
+
+
+def close():
+    xlib = Xlib()
+    ctypes, ulong, ptr = xlib.ctypes, xlib.ulong, xlib.ptr
 
     class ClientMessage(ctypes.Structure):
         _fields_ = [("type", ctypes.c_int), ("serial", ulong), ("send_event", ctypes.c_int), ("display", ptr),
                     ("window", ulong), ("message_type", ulong), ("format", ctypes.c_int),
                     ("data", ctypes.c_long * 5), ("pad", ctypes.c_long * 12)]
 
-    root, parent, children, count = ulong(), ulong(), ctypes.POINTER(ulong)(), ctypes.c_uint()
-    x.XQueryTree(display, ulong(x.XDefaultRootWindow(display)), ctypes.byref(root), ctypes.byref(parent),
-                 ctypes.byref(children), ctypes.byref(count))
     asked = 0
-    for window in [children[i] for i in range(count.value)]:
-        if has(window, b"XdndProxy") and has(window, b"WM_PROTOCOLS"):
-            message = ClientMessage(type=33, window=window, message_type=atom(b"WM_PROTOCOLS").value, format=32)
-            message.data[0] = atom(b"WM_DELETE_WINDOW").value
-            x.XSendEvent(display, ulong(window), 0, ulong(0), ctypes.byref(message))
-            asked += 1
-    x.XFlush(display)
+    for window in xlib.lumen_windows():
+        message = ClientMessage(type=33, window=window, message_type=xlib.atom(b"WM_PROTOCOLS").value, format=32)
+        message.data[0] = xlib.atom(b"WM_DELETE_WINDOW").value
+        xlib.x.XSendEvent(xlib.display, ulong(window), 0, ulong(0), ctypes.byref(message))
+        asked += 1
+    xlib.x.XFlush(xlib.display)
     print(asked)
 
 
 def main(argv):
     if argv[1:] == ["close"]:
         return close()
+    if len(argv) == 4 and argv[1] == "wait-lumen":
+        return wait_lumen(int(argv[2]), float(argv[3]))
     if len(argv) == 5 and argv[1] == "target":
         target(argv[2], int(argv[3]), int(argv[4]))
     elif len(argv) in (6, 7) and argv[1] == "source":
