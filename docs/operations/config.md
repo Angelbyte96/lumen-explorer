@@ -53,7 +53,7 @@ Sin carpeta ni bandera, Lumen restaura la sesión en Windows y en Linux sin term
 | `SystemDrive` | `C:\` | Solo la leen pruebas de Windows (`#[cfg(windows)]`), no el programa; las pruebas de `src/ui/file_icons.rs` también leen `SystemRoot` | no | no | `src/places.rs` (pruebas), `src/recycle_bin.rs` (pruebas) |
 | `LUMEN_BIN_DIR` | `~/.local/bin` | Solo `scripts/install-desktop.sh`: carpeta del binario; no puede contener `"`, `` ` ``, `$` ni `\` | no | no | `scripts/install-desktop.sh` |
 
-Lumen también *escribe* `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` en los procesos hijo que lanza el servicio FileManager1, para que la ventana nueva reciba el foco (`src/file_manager1.rs:FileManager1::start`). `XDG_CONFIG_HOME` y `XDG_DATA_HOME` se aceptan vacíos como "sin definir"; `src/setup/linux.rs` y `src/open_here.rs` además descartan valores no absolutos, mientras `src/main.rs` y `src/app.rs` no.
+Lumen también *escribe* `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` en el primer proceso hijo de cada llamada que lanza el servicio FileManager1, para que la ventana nueva reciba el foco (`src/file_manager1.rs:FileManager1::start`). `XDG_CONFIG_HOME` y `XDG_DATA_HOME` se aceptan vacíos como "sin definir"; `src/setup/linux.rs` y `src/open_here.rs` además descartan valores no absolutos, mientras `src/main.rs` y `src/app.rs` no.
 
 ## Archivo de ajustes
 

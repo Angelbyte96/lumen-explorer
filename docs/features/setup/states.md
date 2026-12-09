@@ -125,8 +125,8 @@ stateDiagram-v2
 |---|---|---|---|---|
 | Arrancando | Sirviendo | `serve` | `replace_existing_names(false)`: un gestor que ya tiene el nombre lo conserva | `file_manager1::serve` |
 | Arrancando | Fallido | `serve` devuelve error | `main` imprime «[lumen] …» y sale con código 1 | `src/main.rs:main` |
-| Sirviendo | Sirviendo | una llamada D-Bus | `FileManager1::start` actualiza `last_call` y lanza una ventana (`std::process::Command`) por cada `Launch`, con `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` si hay `startup_id` | `FileManager1::start`, `show_folders`, `show_items` |
-| Sirviendo | Saliendo | pasan `IDLE` (10 s) desde la última llamada | el bucle revisa cada segundo | `serve` |
+| Sirviendo | Sirviendo | una llamada D-Bus | `FileManager1::start` actualiza `last_call` y lanza una ventana (`std::process::Command`) por cada `Launch`, hasta `MAX_WINDOWS` (8) por llamada: del resto se ignoran y `[lumen] … N skipped` lo cuenta en stderr. Solo la primera ventana recibe `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` (si hay `startup_id`); las demás, ninguno. Un archivo con nombre no UTF-8 abre su carpeta sin selección (`--select=` es texto) | `FileManager1::start`, `commands`, `show_folders`, `show_items` |
+| Sirviendo | Saliendo | pasan `IDLE` (10 s) desde la última llamada y no hay ninguna en curso | el bucle revisa cada segundo; antes de salir suelta el nombre (el bus ya no le manda llamadas nuevas), escucha `DRAIN` (500 ms) y solo sale si no llegó ninguna. Si llegó una, vuelve a pedir el nombre (solo con `DoNotQueue`, sin `ReplaceExisting`: nunca se lo quita a otro gestor, aunque este permita reemplazarlo) y sigue sirviendo; si otro ya lo tiene, termina esa llamada y sale sin disputárselo | `serve`, `wait_until_idle` |
 
 ## Hallazgos
 

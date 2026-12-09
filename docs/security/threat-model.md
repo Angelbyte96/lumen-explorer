@@ -92,11 +92,11 @@ Cualquier programa del mismo usuario en el bus de sesión puede llamar a `ShowFo
 
 | Amenaza (STRIDE) | Ejemplo | Mitigación en el código | Brecha o acción |
 |---|---|---|---|
-| S | Otra app se hace pasar por el gestor de archivos del sistema, o Lumen reclama el nombre sobre el gestor real | `serve` pide el nombre con `replace_existing_names(false)`: un gestor ya en marcha lo conserva; Setup instala el servicio solo cuando se activa "Set as default" y solo borra su propio archivo (`SERVICE_MARK`) | Ninguna conocida |
+| S | Otra app se hace pasar por el gestor de archivos del sistema, o Lumen reclama el nombre sobre el gestor real | `serve` pide el nombre con `replace_existing_names(false)`: un gestor ya en marcha lo conserva; Setup instala el servicio solo cuando se activa "Set as default" y solo borra su propio archivo (`SERVICE_MARK`); si había otro `.service` de usuario, lo guarda en `…FileManager1.service.lumen-backup` (copia atómica; si es un enlace, copia el enlace sin escribir su destino) y lo devuelve al apagar; al volver a pedir el nombre tras soltarlo usa `DoNotQueue` sin `ReplaceExisting` | Ninguna conocida |
 | T | URI mal formada o no local se convierte en una ruta peligrosa | `uri_to_path` exige `file://` local con `/` inicial, decodifica `%XX` y descarta escapes rotos; las rutas resultantes son siempre absolutas, así que no pueden pasar por opciones del programa (`--select=` se añade como argumento aparte en `Launch::args`) | Ninguna conocida |
-| D | Un cliente llama en bucle y abre ventanas sin límite | `show_folders` y `show_items` quitan carpetas repetidas dentro de una llamada; el servicio sale tras `IDLE` = 10 s sin llamadas | > Inferred: no hay tope de ventanas por llamada ni limitación de frecuencia; cada llamada lanza un proceso `lumen` por carpeta. Un cliente del mismo usuario ya puede lanzar procesos por su cuenta, de modo que el impacto es bajo |
+| D | Un cliente llama en bucle y abre ventanas sin límite | `show_folders` y `show_items` quitan carpetas repetidas dentro de una llamada; el servicio sale tras `IDLE` = 10 s sin llamadas | Una llamada abre como mucho `MAX_WINDOWS` (8) ventanas; el resto se ignora con un aviso en el log. > Inferred: no hay limitación de frecuencia entre llamadas; un cliente del mismo usuario ya puede lanzar procesos por su cuenta, de modo que el impacto es bajo |
 | E | El servicio ejecuta algo con más privilegios que el cliente | Corre con el mismo usuario que el cliente; solo lanza `std::env::current_exe()` con argumentos de carpeta | Ninguna conocida |
-| I | `DESKTOP_STARTUP_ID` del cliente se propaga al hijo | `FileManager1::start` lo copia a `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` del proceso hijo | Es solo un identificador de foco; sin acción |
+| I | `DESKTOP_STARTUP_ID` del cliente se propaga al hijo | `FileManager1::start` lo copia a `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` del primer proceso hijo de la llamada (los demás no lo reciben) | Es solo un identificador de foco; sin acción |
 
 ## 4. Portal de documentos (`src/portal.rs`)
 
@@ -179,4 +179,3 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 - ¿Existen reglas de protección de ramas y tags en GitHub (revisión obligatoria, tags protegidos)? No se pueden ver desde el repositorio: TBD (owner: Angelbyte96).
 - ¿Se adoptará una auditoría automática de dependencias (`cargo audit`/`cargo deny`) y se fijarán las acciones de CI por SHA? TBD (owner: Angelbyte96).
 - ¿Debe `validate_name` rechazar nombres reservados de Windows? TBD (owner: Angelbyte96).
-- ¿Debe Lumen limitar las ventanas que abre una llamada de FileManager1? TBD (owner: Angelbyte96).

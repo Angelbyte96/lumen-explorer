@@ -73,6 +73,7 @@ Son topes de protección o de coste, no objetivos de servicio. Los valores salen
 | Escritura hacia la app receptora de un arrastre | 10 s | `src/wayland_dnd.rs:WRITE_LIMIT` |
 | Llamada al portal de documentos | 10 s | `src/portal.rs:CALL_LIMIT` |
 | Inactividad del servicio FileManager1 | 10 s | `src/file_manager1.rs:IDLE` |
+| Ventanas por llamada de FileManager1 | 8 | `src/file_manager1.rs:MAX_WINDOWS` |
 | Lectura de discos del panel lateral | cada 5 s; en Windows las letras de unidad se miran cada 500 ms | `src/app.rs:DISKS_INTERVAL`, `MASK_INTERVAL` |
 | Carpetas recientes en el panel lateral | 10 | `src/places.rs:RECENT_LIMIT` |
 
