@@ -224,8 +224,9 @@ pub struct Over {
     pub lit: bool,
 }
 
-/// A folder a frame drew that may take a drop, and where it drew it.
-type Targets = Vec<(Rect, PathBuf)>;
+/// A folder a frame drew that may take a drop, where it drew it and the clip
+/// it was visible in: the same two rects `over` requires the pointer inside.
+type Targets = Vec<(Rect, Rect, PathBuf)>;
 
 fn targets_id() -> egui::Id {
     egui::Id::new("lumen_drag_targets")
@@ -243,7 +244,7 @@ pub fn over(ctx: &egui::Context, clip: Rect, rect: Rect, folder: Option<&Path>) 
         && let Some(folder) = folder
     {
         ctx.data_mut(|d| {
-            d.get_temp_mut_or_default::<Targets>(targets_id()).push((rect, folder.to_path_buf()));
+            d.get_temp_mut_or_default::<Targets>(targets_id()).push((rect, clip, folder.to_path_buf()));
         });
     }
     if !pointer(ctx).is_some_and(|at| rect.contains(at) && clip.contains(at)) {
@@ -278,13 +279,15 @@ pub fn over_dir(ctx: &egui::Context, clip: Rect, rect: Rect, path: &Path) -> boo
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn aimed_at(ctx: &egui::Context, at: egui::Pos2, keys: Keys) -> Option<(PathBuf, Mode)> {
     let drag = outside(ctx)?.drag;
-    // The last one drawn wins: later draws paint over earlier ones.
-    let (_, folder) = ctx
+    // The last one drawn wins: later draws paint over earlier ones. A row the
+    // pointer cannot see (scrolled under the toolbar) is no target, as its
+    // hover is not.
+    let (_, _, folder) = ctx
         .data(|d| d.get_temp::<Targets>(targets_id()))
         .unwrap_or_default()
         .into_iter()
         .rev()
-        .find(|(rect, _)| rect.contains(at))?;
+        .find(|(rect, clip, _)| rect.contains(at) && clip.contains(at))?;
     if in_trash(ctx, &folder) {
         return None;
     }
@@ -581,6 +584,19 @@ mod tests {
             background(ui, ROW, &other);
         });
         assert_eq!(aimed_at(&ctx, ROW.center(), NONE).map(|(folder, _)| folder), Some(other), "the body drawn last covers the row");
+
+        // A row drawn where the pointer cannot see it (partly scrolled under
+        // the toolbar) is no target, exactly as its hover: the clip counts.
+        let apart = Rect::from_min_max(pos2(100.0, 100.0), pos2(150.0, 130.0));
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), apart, ROW, Some(&sub));
+        });
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none(), "inside the row but outside its clip");
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 200.0)), ROW, Some(&sub));
+        });
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE), Some((sub.clone(), Mode::Move)), "the same row, drawn where the pointer can see it");
 
         // Only what the last frame drew: a frame of its own counts alone.
         set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
