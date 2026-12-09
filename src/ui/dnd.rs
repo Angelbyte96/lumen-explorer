@@ -36,8 +36,8 @@ struct Aim {
 /// over the window egui gets no pointer events, so where it is, which keys
 /// act on it and whether it was let go come from the compositor; the app sets
 /// them every frame and the targets read them in place of egui's pointer.
-#[derive(Clone)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct Outside {
     pub drag: Drag,
     /// In egui points.
@@ -53,7 +53,7 @@ fn outside_id() -> egui::Id {
 }
 
 /// Sets (or, with `None`, clears) the drag from another app for this frame.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub fn set_outside(ctx: &egui::Context, outside: Option<Outside>) {
     ctx.data_mut(|d| match outside {
         Some(outside) => {
