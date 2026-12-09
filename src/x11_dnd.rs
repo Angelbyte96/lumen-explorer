@@ -224,7 +224,7 @@ impl Allowed {
     }
 
     /// Narrowed by a position's suggested action, for a source that listed no
-    /// action: it cannot suggest a move it does not allow. A source that listed
+    /// action (from `BOTH` at each position): it cannot suggest a move it does not allow. A source that listed
     /// its actions is not narrowed here: its suggestion is just its own keys.
     fn by_suggestion(self, suggested: Suggested) -> Allowed {
         match suggested {
@@ -450,9 +450,11 @@ impl Drags {
         }
         // A source that listed its actions keeps them: its suggestion is just
         // its own keys. One that listed none cannot suggest a move it does not
-        // allow, so its suggestion is all there is to go by.
+        // allow, so its suggestion is all there is to go by: this position's
+        // alone, never narrowed further from the last one, since keys pressed
+        // or let go in the dragging app change it mid-drag.
         if !hover.listed {
-            hover.allowed = hover.allowed.by_suggestion(suggested);
+            hover.allowed = Allowed::BOTH.by_suggestion(suggested);
         }
         hover.pending = true;
         let mut out = Vec::new();
@@ -1396,6 +1398,28 @@ mod tests {
         drags.enter(now, 0x600002, &enter(0x400001), true, Some(Allowed::BOTH));
         drags.position(now, 0x400001, Some((1, 2)), Some(u16::from(KeyButMask::SHIFT)), Suggested::Copy, 99);
         assert_eq!(drags.hover().expect("the drag").allowed, Allowed::BOTH);
+    }
+
+    #[test]
+    fn each_suggestion_stands_alone_when_the_keys_change_mid_drag() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, None);
+        drags.position(now, 0x400001, Some((1, 2)), Some(0), Suggested::Move, 99);
+        assert_eq!(drags.hover().expect("the drag").allowed, Allowed { copy: false, mov: true });
+        // Ctrl pressed in the dragging app: it suggests a copy now.
+        drags.position(now, 0x400001, Some((1, 3)), Some(u16::from(KeyButMask::CONTROL)), Suggested::Copy, 100);
+        assert_eq!(drags.hover().expect("the drag").allowed, Allowed { copy: true, mov: false }, "not narrowed to nothing");
+        drags.list(Some(vec![PathBuf::from("/a")]));
+        let id = drags.hover().expect("the drag").id;
+        assert_eq!(
+            drags.answered(id, Some(Mode::Move), false),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) }],
+            "the copy it suggests now is taken"
+        );
+        // Ctrl let go, a move suggested again: no longer narrowed to a copy.
+        drags.position(now, 0x400001, Some((1, 4)), Some(0), Suggested::Move, 101);
+        assert_eq!(drags.hover().expect("the drag").allowed, Allowed { copy: false, mov: true });
     }
 
     #[test]
