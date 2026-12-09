@@ -55,14 +55,20 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The `#[implement]` macro (Lumen's own OLE drop target) names `windows_core` in
+# the code it writes. The same version the windows crate builds: only names it.
+windows-core = "0.62"
 # The window handle the shell's menu items are run for.
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [

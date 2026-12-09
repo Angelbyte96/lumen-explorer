@@ -207,7 +207,9 @@ pub mod testing {
     /// The text of the label by the pointer, if one is drawn.
     pub fn label(shapes: &[egui::epaint::ClippedShape]) -> Option<String> {
         shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.text().contains(" item") => Some(t.galley.text().to_owned()),
+            egui::Shape::Text(t) if t.galley.text().contains(" item") || t.galley.text().contains("drop here") => {
+                Some(t.galley.text().to_owned())
+            }
             _ => None,
         })
     }

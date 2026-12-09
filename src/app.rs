@@ -1550,9 +1550,13 @@ pub struct LumenApp {
     /// Lumen's window, for what the shell runs on its behalf.
     #[cfg(windows)]
     hwnd: Option<isize>,
-    /// Files dropped from other apps (Wayland only; the other platforms deliver them through winit).
+    /// Files dropped from other apps on Wayland (X11 delivers them through winit,
+    /// Windows through Lumen's own drop target below).
     #[cfg(target_os = "linux")]
     wayland_dnd: crate::wayland_dnd::Receiver,
+    /// Files dropped from other apps on Windows: Lumen's own OLE drop target.
+    #[cfg(windows)]
+    windows_drop: crate::windows_drop::Receiver,
     /// Where New ▸ finds templates (~/Templates or its translation).
     templates: Option<PathBuf>,
     dialog: Option<Dialog>,
@@ -1734,6 +1738,8 @@ impl LumenApp {
             hwnd: None,
             #[cfg(target_os = "linux")]
             wayland_dnd: Default::default(),
+            #[cfg(windows)]
+            windows_drop: Default::default(),
             templates: None,
             dialog: None,
             rename: None,
@@ -4199,6 +4205,8 @@ impl eframe::App for LumenApp {
         // Files dragged over the window from another app, if any.
         #[cfg(target_os = "linux")]
         ui::dnd::set_outside(&ctx, self.wayland_dnd.poll(frame, &ctx));
+        #[cfg(windows)]
+        ui::dnd::set_outside(&ctx, self.windows_drop.poll(&ctx, self.hwnd));
         // Before any drop target is drawn: none in the trash takes a drop.
         ui::dnd::set_trash(&ctx, self.trash.as_deref());
 
@@ -4514,6 +4522,8 @@ impl eframe::App for LumenApp {
         let _ = (preferred, took);
         #[cfg(target_os = "linux")]
         self.wayland_dnd.answer(preferred, took);
+        #[cfg(windows)]
+        self.windows_drop.answer(preferred);
 
         self.end_frame(&ctx);
     }
@@ -4526,6 +4536,8 @@ impl eframe::App for LumenApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "linux")]
         self.wayland_dnd.stop();
+        #[cfg(windows)]
+        self.windows_drop.stop();
         self.save_settings(true);
     }
 }

@@ -1578,6 +1578,7 @@ dependencies = [
  "trash",
  "wayland-client",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "winit",
  "winresource",

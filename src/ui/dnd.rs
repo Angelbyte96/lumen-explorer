@@ -32,12 +32,13 @@ struct Aim {
     preferred: Mode,
 }
 
-/// Files dragged over the window from another app (Wayland). While one is
-/// over the window egui gets no pointer events, so where it is, which keys
-/// act on it and whether it was let go come from the compositor; the app sets
-/// them every frame and the targets read them in place of egui's pointer.
-#[derive(Clone)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Files dragged over the window from another app (Wayland, or Windows through
+/// `windows_drop`). While one is over the window egui gets no pointer events, so
+/// where it is, which keys act on it and whether it was let go come from outside
+/// Lumen; the app sets them every frame and the targets read them in place of
+/// egui's pointer.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct Outside {
     pub drag: Drag,
     /// In egui points.
@@ -53,13 +54,20 @@ fn outside_id() -> egui::Id {
 }
 
 /// Sets (or, with `None`, clears) the drag from another app for this frame.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub fn set_outside(ctx: &egui::Context, outside: Option<Outside>) {
-    ctx.data_mut(|d| match outside {
-        Some(outside) => {
-            d.insert_temp(outside_id(), outside);
+    // The folders of a frame are good for that frame only. The app calls this
+    // once per frame, before any view is drawn, so the list is emptied here
+    // and filled again as the views draw; a release that arrives between
+    // frames reads what the last painted one left (`folder_at`).
+    ctx.data_mut(|d| {
+        d.remove::<Targets>(targets_id());
+        match outside {
+            Some(outside) => {
+                d.insert_temp(outside_id(), outside);
+            }
+            None => d.remove::<Outside>(outside_id()),
         }
-        None => d.remove::<Outside>(outside_id()),
     });
 }
 
@@ -216,16 +224,34 @@ pub struct Over {
     pub lit: bool,
 }
 
+/// A folder a frame drew that may take a drop, where it drew it and the clip
+/// it was visible in: the same two rects `over` requires the pointer inside.
+type Targets = Vec<(Rect, Rect, PathBuf)>;
+
+fn targets_id() -> egui::Id {
+    egui::Id::new("lumen_drag_targets")
+}
+
 /// The row, card or cell at `rect` (visible inside `clip`) under a carried
 /// drag. When `folder` is given and takes the drag it is `lit`, and it takes
 /// the drop when the button is let go.
 pub fn over(ctx: &egui::Context, clip: Rect, rect: Rect, folder: Option<&Path>) -> Over {
+    let folder = folder.filter(|folder| !in_trash(ctx, folder));
+    // Every folder a frame draws, wherever the pointer is and whether a drag is
+    // carried: a drag from another app enters, moves and lets go between
+    // frames, before any frame has carried it, and `folder_at` answers from
+    // what the last painted one drew.
+    if let Some(folder) = folder {
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Targets>(targets_id()).push((rect, clip, folder.to_path_buf()));
+        });
+    }
     let Some(drag) = carried(ctx) else { return Over::default() };
     if !pointer(ctx).is_some_and(|at| rect.contains(at) && clip.contains(at)) {
         return Over::default();
     }
     let mut over = Over { inside: true, lit: false };
-    if let Some(folder) = folder.filter(|folder| !in_trash(ctx, folder)) {
+    if let Some(folder) = folder {
         let keys = keys(ctx);
         // Another app is told what to prefer with no key held (Ctrl and Shift
         // are its own to choose), so what it refuses there is refused for good.
@@ -241,10 +267,50 @@ pub fn over(ctx: &egui::Context, clip: Rect, rect: Rect, folder: Option<&Path>) 
 
 /// The row at `rect` for the folder `path` in a panel, under a carried drag:
 /// whether it is lit and takes the drop. A `path` that is no folder (a disk
-/// not mounted, a folder gone) takes nothing; it is only looked at when the
-/// pointer is over `rect`.
+/// not mounted, a folder gone) takes nothing.
 pub fn over_dir(ctx: &egui::Context, clip: Rect, rect: Rect, path: &Path) -> bool {
-    over(ctx, clip, rect, None).inside && path.is_dir() && over(ctx, clip, rect, Some(path)).lit
+    let inside = over(ctx, clip, rect, None).inside;
+    // Looked up whether the pointer is over it or not, so the frame records it
+    // for a drag that arrives between frames (`folder_at`).
+    let takes = path.is_dir() && over(ctx, clip, rect, Some(path)).lit;
+    inside && takes
+}
+
+/// The folder a drag let go at `at` would land in, from the targets the
+/// last painted frame drew: the row, card, cell or background whose rect
+/// and clip hold the point, none for the trash.
+pub fn folder_at(ctx: &egui::Context, at: egui::Pos2) -> Option<PathBuf> {
+    // The smallest target holding the point wins: a row or card is drawn over
+    // the background of the list, and the background is drawn last, so the
+    // rows decide where both take a drop, as the lit one does.
+    let targets = ctx.data(|d| d.get_temp::<Targets>(targets_id())).unwrap_or_default();
+    let area = |rect: &Rect| rect.width() * rect.height();
+    targets
+        .into_iter()
+        .filter(|(rect, clip, _)| rect.contains(at) && clip.contains(at))
+        .min_by(|a, b| area(&a.0).total_cmp(&area(&b.0)))
+        .map(|(_, _, folder)| folder)
+}
+
+/// What a drag from another app let go at `at` with `keys` does, from the
+/// targets the last painted frame drew: the folder and the mode, or `None`
+/// when nothing there takes it (no target, the trash, a refused folder).
+///
+/// For a caller that holds the drag itself (`Outside`); `windows_drop` resolves
+/// from the paths its own track holds, which exist before any frame has seen
+/// the drag (`folder_at`).
+#[allow(dead_code)]
+pub fn aimed_at(ctx: &egui::Context, at: egui::Pos2, keys: Keys) -> Option<(PathBuf, Mode)> {
+    let drag = outside(ctx)?.drag;
+    let folder = folder_at(ctx, at)?;
+    if in_trash(ctx, &folder) {
+        return None;
+    }
+    // The rules `over` applies: what the no-key action refuses is refused for
+    // good, as another app's keys are its own to choose.
+    drag.mode_for(&folder, Keys::default())?;
+    let mode = drag.mode_for(&folder, keys)?;
+    Some((folder, mode))
 }
 
 /// Remembers where the drag would drop for the label, and takes the drop when
@@ -341,6 +407,9 @@ pub fn finish(ctx: &egui::Context) -> Option<Mode> {
                 Mode::Copy => tr!("Copy {0} to {1}", items, name),
             }
         }
+        // From another app over nothing that takes it (the trash, the toolbar):
+        // the pointer's "no" cursor alone does not say why.
+        None if outside(ctx).is_some() => tr!("Cannot drop here").to_owned(),
         None => items,
     };
     egui::Area::new(egui::Id::new("lumen_drag_label"))
@@ -471,18 +540,145 @@ mod tests {
             let ((is_lit, preferred), shapes) = held(&ctx, &target);
             assert!(!is_lit, "{target:?} stays dark");
             assert_eq!(preferred, None);
-            assert_eq!(label(&shapes).as_deref(), Some("1 item"), "no folder named");
+            assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"), "it says so");
         }
         // Ctrl in the other app would copy into the folder the file is in, but
         // the offer was refused: nothing is agreed, so nothing is lit.
         set_outside(&ctx, outside(&[dir.join("a.txt")], ROW.center(), CTRL, false));
         let ((is_lit, preferred), _) = held(&ctx, &dir);
         assert!(!is_lit && preferred.is_none());
-        // The trash takes nothing either.
+        // The trash takes nothing either, and the label says so.
         set_trash(&ctx, Some(&dir.join("other")));
         set_outside(&ctx, outside(&[dir.join("a.txt")], ROW.center(), NONE, false));
-        let ((is_lit, preferred), _) = held(&ctx, &dir.join("other"));
+        let ((is_lit, preferred), shapes) = held(&ctx, &dir.join("other"));
         assert!(!is_lit && preferred.is_none());
+        assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Below the row: where the list draws the folder on screen.
+    const BELOW: Rect = Rect::from_min_max(pos2(0.0, 200.0), pos2(400.0, 300.0));
+
+    #[test]
+    fn aimed_at_resolves_a_release_from_the_targets_the_last_frame_drew() {
+        let dir = fixture("dnd-aimed-at");
+        let (sub, other) = (dir.join("sub"), dir.join("other"));
+        let file = dir.join("a.txt");
+        let ctx = egui::Context::default();
+        // A frame that draws a folder row, and below it the folder on screen,
+        // as the list does.
+        let frame = |ctx: &egui::Context| {
+            run(ctx, vec![], |ui| {
+                over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+                background(ui, BELOW, &other);
+            });
+        };
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE), Some((sub.clone(), Mode::Move)), "the folder row under it");
+        assert_eq!(aimed_at(&ctx, ROW.center(), CTRL), Some((sub.clone(), Mode::Copy)), "Ctrl in the other app copies");
+        assert_eq!(aimed_at(&ctx, BELOW.center(), NONE), Some((other.clone(), Mode::Move)), "the folder on screen");
+        assert_eq!(aimed_at(&ctx, pos2(700.0, 550.0), NONE), None, "nothing was drawn there");
+
+        // A dragged folder is no target, even with Ctrl held.
+        set_outside(&ctx, outside(std::slice::from_ref(&sub), ROW.center(), CTRL, false));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, ROW.center(), CTRL), None, "refused for good, as `over` has it");
+
+        // The trash takes nothing.
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        set_trash(&ctx, Some(&other));
+        frame(&ctx);
+        assert_eq!(aimed_at(&ctx, BELOW.center(), NONE), None, "the folder in the trash is no target");
+        set_trash(&ctx, None);
+
+        // The row is the smaller target, so it decides, though the background
+        // of the list is drawn after it (the list never paints its background
+        // over a folder row, so this is the same choice `over` makes).
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |ui| {
+            over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+            background(ui, ROW.expand(60.0), &other);
+        });
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE).map(|(folder, _)| folder), Some(sub.clone()), "the row wins over the body drawn after it");
+
+        // A row drawn where the pointer cannot see it (partly scrolled under
+        // the toolbar) is no target, exactly as its hover: the clip counts.
+        let apart = Rect::from_min_max(pos2(100.0, 100.0), pos2(150.0, 130.0));
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), apart, ROW, Some(&sub));
+        });
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none(), "inside the row but outside its clip");
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 200.0)), ROW, Some(&sub));
+        });
+        assert_eq!(aimed_at(&ctx, ROW.center(), NONE), Some((sub.clone(), Mode::Move)), "the same row, drawn where the pointer can see it");
+
+        // Only what the last frame drew: a frame of its own counts alone.
+        set_outside(&ctx, outside(std::slice::from_ref(&file), ROW.center(), NONE, false));
+        run(&ctx, vec![], |_| ());
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none(), "cleared every frame");
+        // And no drag from another app is nothing to resolve.
+        set_outside(&ctx, None);
+        assert!(aimed_at(&ctx, ROW.center(), NONE).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_at_reads_the_targets_the_last_frame_drew_and_never_the_trash() {
+        let dir = fixture("dnd-folder-at");
+        let (sub, other) = (dir.join("sub"), dir.join("other"));
+        let ctx = egui::Context::default();
+        // A frame that draws a folder row, and below it the folder on screen,
+        // as the list does. No drag from another app is over the window: the
+        // first enter of one is resolved from what this frame drew.
+        let frame = |ctx: &egui::Context| {
+            set_outside(ctx, None);
+            run(ctx, vec![], |ui| {
+                over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+                background(ui, BELOW, &other);
+            });
+        };
+        frame(&ctx);
+        assert_eq!(folder_at(&ctx, ROW.center()), Some(sub.clone()), "the folder row there");
+        assert_eq!(folder_at(&ctx, BELOW.center()), Some(other.clone()), "the folder on screen");
+        // A row drawn over the background of the list: the row decides, though
+        // the background is drawn last.
+        set_outside(&ctx, None);
+        run(&ctx, vec![], |ui| {
+            over_dir(ui.ctx(), ui.clip_rect(), ROW, &sub);
+            background(ui, ROW.expand(200.0), &other);
+        });
+        assert_eq!(folder_at(&ctx, ROW.center()), Some(sub.clone()), "the row is the smaller target");
+        assert_eq!(folder_at(&ctx, pos2(700.0, 550.0)), None, "nothing was drawn there");
+        assert_eq!(folder_at(&ctx, pos2(900.0, 700.0)), None, "outside every clip");
+
+        // A row drawn where the pointer cannot see it (partly scrolled under
+        // the toolbar) is no target: the clip counts.
+        let apart = Rect::from_min_max(pos2(100.0, 100.0), pos2(150.0, 130.0));
+        set_outside(&ctx, None);
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), apart, ROW, Some(&sub));
+        });
+        assert!(folder_at(&ctx, ROW.center()).is_none(), "inside the row but outside its clip");
+        set_outside(&ctx, None);
+        run(&ctx, vec![], |ui| {
+            over(ui.ctx(), Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 200.0)), ROW, Some(&sub));
+        });
+        assert_eq!(folder_at(&ctx, ROW.center()), Some(sub.clone()), "the same row, drawn where it can be seen");
+
+        // The trash takes nothing.
+        set_trash(&ctx, Some(&other));
+        frame(&ctx);
+        assert_eq!(folder_at(&ctx, ROW.center()), Some(sub.clone()), "a row outside the trash is still a target");
+        assert_eq!(folder_at(&ctx, BELOW.center()), None, "the folder in the trash is no target");
+        set_trash(&ctx, None);
+
+        // Only what the last frame drew: a frame of its own counts alone.
+        set_outside(&ctx, None);
+        run(&ctx, vec![], |_| ());
+        assert!(folder_at(&ctx, ROW.center()).is_none(), "cleared every frame");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

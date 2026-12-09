@@ -1159,7 +1159,7 @@ mod tests {
         run(&ctx, vec![], side(&panel));
         let (_, shapes) = run(&ctx, vec![], side(&panel));
         assert!(lit(&ctx, &shapes).is_empty(), "the Trash stays dark");
-        assert_eq!(label(&shapes).as_deref(), Some("1 item"));
+        assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"), "and it says so");
         outside(trash, Keys::default(), true);
         run(&ctx, vec![], side(&panel));
         assert_eq!(taken(&ctx), None);

@@ -125,7 +125,7 @@ fn drag_out(paths: &[PathBuf], window: Option<isize>) -> Result<(), String> {
 
 /// The data object File Explorer offers for `paths` (they may be in
 /// different folders, as in the Tree view). The caller's thread has OLE.
-fn data_object(paths: &[PathBuf]) -> Result<windows::Win32::System::Com::IDataObject, String> {
+pub(crate) fn data_object(paths: &[PathBuf]) -> Result<windows::Win32::System::Com::IDataObject, String> {
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
         BHID_DataObject, ILFree, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,

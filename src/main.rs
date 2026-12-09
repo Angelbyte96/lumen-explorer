@@ -34,6 +34,8 @@ mod portal;
 mod wayland_dnd;
 #[cfg(windows)]
 mod windows_drag;
+#[cfg(windows)]
+mod windows_drop;
 
 use eframe::egui;
 
