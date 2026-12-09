@@ -94,6 +94,11 @@ winit = { version = "0.30", default-features = false, features = ["wayland-csd-a
 # same versions and features winit already builds: only adds direct uses.
 wayland-client = { version = "0.31", features = ["system"] }
 raw-window-handle = "0.6"
+# Files dropped from other apps on X11: winit's own XDND handling answers every
+# position with one fixed action and drops the position, so Lumen speaks XDND
+# itself on a connection of its own (src/x11_dnd.rs). Pure Rust, no libxcb; the
+# same version winit already builds: only adds a direct use.
+x11rb = { version = "0.13", default-features = false }
 # The session bus, for the document portal: sandboxed apps (Flatpak) can only
 # read the files of a drag out through it (src/portal.rs). Blocking API on
 # zbus's own thread (async-io, the default), no async runtime of ours.

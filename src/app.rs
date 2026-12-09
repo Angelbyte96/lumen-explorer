@@ -1550,10 +1550,14 @@ pub struct LumenApp {
     /// Lumen's window, for what the shell runs on its behalf.
     #[cfg(windows)]
     hwnd: Option<isize>,
-    /// Files dropped from other apps on Wayland (X11 delivers them through winit,
-    /// Windows through Lumen's own drop target below).
+    /// Files dropped from other apps on Wayland (winit has none there; X11 has
+    /// its own below, Windows through Lumen's own drop target after it).
     #[cfg(target_os = "linux")]
     wayland_dnd: crate::wayland_dnd::Receiver,
+    /// Files dropped from other apps on X11: Lumen's own XDND target, since
+    /// winit's answers every position with one fixed action.
+    #[cfg(target_os = "linux")]
+    x11_dnd: crate::x11_dnd::Receiver,
     /// Files dropped from other apps on Windows: Lumen's own OLE drop target.
     #[cfg(windows)]
     windows_drop: crate::windows_drop::Receiver,
@@ -1738,6 +1742,8 @@ impl LumenApp {
             hwnd: None,
             #[cfg(target_os = "linux")]
             wayland_dnd: Default::default(),
+            #[cfg(target_os = "linux")]
+            x11_dnd: Default::default(),
             #[cfg(windows)]
             windows_drop: Default::default(),
             templates: None,
@@ -4204,7 +4210,12 @@ impl eframe::App for LumenApp {
         }
         // Files dragged over the window from another app, if any.
         #[cfg(target_os = "linux")]
-        ui::dnd::set_outside(&ctx, self.wayland_dnd.poll(frame, &ctx));
+        {
+            // Both every frame: each starts on its own kind of display and is off on the other.
+            let x11 = self.x11_dnd.poll(frame, &ctx);
+            let wayland = self.wayland_dnd.poll(frame, &ctx);
+            ui::dnd::set_outside(&ctx, x11.or(wayland));
+        }
         #[cfg(windows)]
         ui::dnd::set_outside(&ctx, self.windows_drop.poll(&ctx, self.hwnd));
         // Before any drop target is drawn: none in the trash takes a drop.
@@ -4512,7 +4523,10 @@ impl eframe::App for LumenApp {
         // A drag whose pointer went past the window's edge goes to the
         // compositor, to be dropped on another app.
         #[cfg(target_os = "linux")]
-        self.wayland_dnd.carry_out(&ctx);
+        {
+            self.wayland_dnd.carry_out(&ctx);
+            self.x11_dnd.carry_out(&ctx);
+        }
         // On Windows, to the system (OLE), to be dropped on another app.
         #[cfg(windows)]
         crate::windows_drag::carry_out(&ctx, self.hwnd);
@@ -4521,7 +4535,10 @@ impl eframe::App for LumenApp {
         let preferred = ui::dnd::finish(&ctx);
         let _ = (preferred, took);
         #[cfg(target_os = "linux")]
-        self.wayland_dnd.answer(preferred, took);
+        {
+            self.wayland_dnd.answer(preferred, took);
+            self.x11_dnd.answer(preferred, took);
+        }
         #[cfg(windows)]
         self.windows_drop.answer(preferred);
 
@@ -4535,7 +4552,10 @@ impl eframe::App for LumenApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "linux")]
-        self.wayland_dnd.stop();
+        {
+            self.wayland_dnd.stop();
+            self.x11_dnd.stop();
+        }
         #[cfg(windows)]
         self.windows_drop.stop();
         self.save_settings(true);
