@@ -18,8 +18,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # libgl1/libegl1: Lumen's OpenGL loads them at run time (not a build dependency).
       - name: Install Xvfb, xdotool, GTK 3 for Python and Mesa
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool python3-gi gir1.2-gtk-3.0 libgl1-mesa-dri
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool python3-gi gir1.2-gtk-3.0 libgl1 libegl1 libgl1-mesa-dri
       - name: Build
         run: cargo build --locked
       - name: Drag and drop with a GTK app on X11

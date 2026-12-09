@@ -68,6 +68,13 @@ start_lumen() {
     lumen_pid=$!
     pids+=("$lumen_pid")
     sleep 3
+    # A Lumen that could not open its window (no OpenGL, no display) fails
+    # every case for the same reason: say why once and stop.
+    if ! kill -0 "$lumen_pid" 2>/dev/null; then
+        echo "FAIL - Lumen exited at start"
+        cat "$work/lumen.log"
+        exit 1
+    fi
 }
 
 stop_lumen() {
