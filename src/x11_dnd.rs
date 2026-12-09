@@ -12,26 +12,39 @@
 //! The thread therefore creates a hidden window of its own and names it with
 //! `XdndProxy` on winit's window: a source that follows the proxy (GTK, Qt and
 //! Chromium all do) sends its messages to the hidden window, which this
-//! connection owns.
+//! connection owns. However the thread ends, that name is taken off and the
+//! hidden window destroyed, and the frames stop answering for it: a proxy left
+//! behind would leave every later drag without a status.
 //!
 //! The source waits for the `XdndStatus` of a position before it sends the next
 //! one, and what the answer is comes from the next frame: a position marks the
 //! hover pending and asks for a repaint, and the frame's `answer` sends the
 //! status. During such a drag the source holds the pointer: winit and egui get
 //! no pointer events, so the position here is the only one there is.
+//!
+//! What the source allows is its `XdndActionList`, read when the drag enters,
+//! and then the action each position suggests: a copy-only source is never
+//! answered with a move (Lumen takes the same keys as Windows: a copy). A hover
+//! that is not let go must end on its own anyway: the source's window dying
+//! (`DestroyNotify`) or its file list never arriving (a timeout) forgets it.
+//!
+//! The rules live in `Drags`, which speaks no X: the events move it, the frames
+//! draw it and answer for it, and each step says what the wire is to do.
 
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
-use x11rb::protocol::xproto::{self, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, WindowClass};
+use x11rb::protocol::xproto::{
+    self, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, WindowClass,
+};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -50,6 +63,7 @@ x11rb::atom_manager! {
         XdndDrop,
         XdndFinished,
         XdndTypeList,
+        XdndActionList,
         XdndSelection,
         XdndProxy,
         XdndActionCopy,
@@ -68,6 +82,11 @@ const MAX_LIST: usize = 4 << 20;
 const TICK: Duration = Duration::from_millis(50);
 /// The most types read from a source's `XdndTypeList`.
 const MAX_TYPES: u32 = 1024;
+/// The most actions read from a source's `XdndActionList`.
+const MAX_ACTIONS: u32 = 16;
+/// How long a source has to answer the file list before its drag is refused and
+/// forgotten: one that never answers must not hold the hover forever.
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What an `XdndEnter` says.
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +125,16 @@ fn keys_of(mask: u16) -> Keys {
     Keys { ctrl: mask & u16::from(KeyButMask::CONTROL) != 0, shift: mask & u16::from(KeyButMask::SHIFT) != 0 }
 }
 
+/// The keys that act on the drag: a source that allows no move takes a copy
+/// whatever is held, as Windows does (`windows_drop::keys_of`), or a Ctrl-less
+/// drag would move files the source only meant to copy.
+fn keys_for(mask: u16, allowed_move: bool) -> Keys {
+    if !allowed_move {
+        return Keys { ctrl: true, shift: false };
+    }
+    keys_of(mask)
+}
+
 /// A position in window-local physical pixels, in egui points.
 fn to_points(at: (i32, i32), ppp: f32) -> egui::Pos2 {
     if ppp <= 0.0 {
@@ -126,6 +155,84 @@ fn action_for(verdict: Option<Mode>, keys: Keys) -> Option<Mode> {
     } else {
         verdict?
     })
+}
+
+/// The action to answer the source with: what the drop does, unless the source
+/// does not offer it, and then nothing (as Windows' `effect_of`). Answering an
+/// action the source did not offer is a protocol error, and Lumen does the
+/// action it answers, never another.
+fn agreed(verdict: Option<Mode>, keys: Keys, allowed: Allowed) -> Option<Mode> {
+    let wanted = action_for(verdict, keys)?;
+    allowed.allows(wanted).then_some(wanted)
+}
+
+/// How a taken drop is reported to its source: `Copy` whenever the source
+/// offers it, whatever the mode, because Lumen has already made the copy or the
+/// move itself and the source must delete nothing. A source that deletes its
+/// originals on `Move` would do it now, while the batch Lumen runs after this
+/// frame is still going (a cross-disk copy could lose the file). A source that
+/// offers no copy is answered with its move only when that is what Lumen did:
+/// nothing else is invented.
+fn finished_action(done: Option<Mode>, allowed: Allowed) -> Option<Mode> {
+    let mode = done?;
+    if allowed.copy {
+        return Some(Mode::Copy);
+    }
+    (mode == Mode::Move && allowed.mov).then_some(Mode::Move)
+}
+
+/// The action an `XdndPosition` suggests: the source's own keys, usually.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suggested {
+    Copy,
+    Move,
+    /// None of them: ask, link, or no action at all.
+    Other,
+}
+
+fn suggested(action: u32, copy: u32, mov: u32) -> Suggested {
+    if action == copy {
+        Suggested::Copy
+    } else if action == mov {
+        Suggested::Move
+    } else {
+        Suggested::Other
+    }
+}
+
+/// Which of the two actions a source offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Allowed {
+    copy: bool,
+    mov: bool,
+}
+
+impl Allowed {
+    /// A source that says nothing offers both.
+    const BOTH: Allowed = Allowed { copy: true, mov: true };
+
+    /// The actions of a source's `XdndActionList`.
+    fn of(list: &[u32], copy: u32, mov: u32) -> Allowed {
+        Allowed { copy: list.contains(&copy), mov: list.contains(&mov) }
+    }
+
+    fn allows(self, mode: Mode) -> bool {
+        match mode {
+            Mode::Copy => self.copy,
+            Mode::Move => self.mov,
+        }
+    }
+
+    /// Narrowed by a position's suggested action, for a source that listed no
+    /// action: it cannot suggest a move it does not allow. A source that listed
+    /// its actions is not narrowed here: its suggestion is just its own keys.
+    fn by_suggestion(self, suggested: Suggested) -> Allowed {
+        match suggested {
+            Suggested::Copy => Allowed { copy: self.copy, mov: false },
+            Suggested::Move => Allowed { copy: false, mov: self.mov },
+            Suggested::Other => self,
+        }
+    }
 }
 
 /// The atoms of the two actions Lumen answers with.
@@ -189,14 +296,21 @@ struct Hover {
     window: u32,
     version: u32,
     list: List,
+    /// The time the list was asked for at, and when: a source that never
+    /// answers must not hold the drag forever.
+    asked: Option<(u32, Instant)>,
     /// Window-local, physical pixels.
     at: (i32, i32),
-    keys: Keys,
-    /// The time of the last position, for the selection.
-    time: u32,
+    /// The modifier mask of the last position.
+    mask: u16,
+    /// What the source offers: an answer is never one it does not.
+    allowed: Allowed,
+    /// The actions come from the source's `XdndActionList`: its suggested
+    /// action is then its own keys and says nothing of what it offers.
+    listed: bool,
     /// A position the source waits for the status of.
     pending: bool,
-    /// The last verdict told.
+    /// The last action told.
     answered: Option<Option<Mode>>,
     /// The last status accepted.
     accepted: bool,
@@ -206,14 +320,34 @@ struct Hover {
 
 impl Hover {
     fn new(id: u64, source: u32, window: u32, version: u32, list: List) -> Hover {
-        Hover { id, source, window, version, list, at: (0, 0), keys: Keys::default(), time: 0, pending: false, answered: None, accepted: false, released: false }
+        Hover {
+            id,
+            source,
+            window,
+            version,
+            list,
+            asked: None,
+            at: (0, 0),
+            mask: 0,
+            allowed: Allowed::BOTH,
+            listed: false,
+            pending: false,
+            answered: None,
+            accepted: false,
+            released: false,
+        }
     }
 
-    /// Whether the frame's verdict is to be told to the source: the list is
-    /// read, the drag is not let go, and a position waits for its status or the
-    /// verdict changed since it was told.
-    fn needs_status(&self, verdict: Option<Mode>) -> bool {
-        matches!(self.list, List::Read(_)) && !self.released && (self.pending || self.answered.is_some_and(|told| told != verdict))
+    /// The keys that act on the drag.
+    fn keys(&self) -> Keys {
+        keys_for(self.mask, self.allowed.mov)
+    }
+
+    /// Whether `action` is to be told to the source: the list is read, the drag
+    /// is not let go, and a position waits for its status or the action changed
+    /// since it was told.
+    fn needs_status(&self, action: Option<Mode>) -> bool {
+        matches!(self.list, List::Read(_)) && !self.released && (self.pending || self.answered.is_some_and(|told| told != action))
     }
 
     /// Whether a drop is to be held for the next frame to decide: a status
@@ -230,7 +364,232 @@ fn outside_of(hover: &Hover, ppp: f32) -> Option<Outside> {
     if paths.is_empty() {
         return None;
     }
-    Some(Outside { drag: Drag { paths: paths.clone() }, at: to_points(hover.at, ppp), keys: hover.keys, released: hover.released })
+    Some(Outside { drag: Drag { paths: paths.clone() }, at: to_points(hover.at, ppp), keys: hover.keys(), released: hover.released })
+}
+
+/// What the state decided the wire is to do.
+#[derive(Debug, PartialEq, Eq)]
+enum Out {
+    /// A status for the source of the drag: the action, or `None` to refuse.
+    Status { window: u32, source: u32, action: Option<Mode> },
+    /// The drop is over for the source: whether it was taken, and how.
+    Finished { window: u32, source: u32, version: u32, action: Option<Mode> },
+    /// Ask the source of the drag for its file list, converted at `time`.
+    Convert { time: u32 },
+    /// Learn when the window of `source` dies (`on`), or stop learning.
+    Watch { window: u32, on: bool },
+    /// The frames have something to draw.
+    Repaint,
+}
+
+/// The parts of a `SelectionNotify` this needs, without X.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Converted {
+    requestor: u32,
+    selection: u32,
+    target: u32,
+    property: u32,
+    time: u32,
+}
+
+/// The drags over the window: the protocol's order and what each message means,
+/// with no X and no display. The events move it, the frames draw it and answer
+/// for it, and every step says what the wire is to do (`Out`).
+#[derive(Default)]
+struct Drags {
+    /// The drag over the window: not let go yet, or let go and waiting for the
+    /// frame that answers it.
+    hover: Option<Hover>,
+    /// The id of the last drag: tells a drag from the one before it.
+    last: u64,
+}
+
+impl Drags {
+    fn hover(&self) -> Option<&Hover> {
+        self.hover.as_ref()
+    }
+
+    /// Ends the drag over the window, if any: a source whose drop was let go but
+    /// never answered is told it was not taken first, or it would wait for its
+    /// `XdndFinished` forever. Its window is not watched any more either.
+    fn forget(&mut self) -> Vec<Out> {
+        let Some(hover) = self.hover.take() else { return Vec::new() };
+        let mut out = Vec::with_capacity(2);
+        if hover.released {
+            out.push(Out::Finished { window: hover.window, source: hover.source, version: hover.version, action: None });
+        }
+        out.push(Out::Watch { window: hover.source, on: false });
+        out
+    }
+
+    /// A drag enters the window, replacing the one before it.
+    fn enter(&mut self, _now: Instant, window: u32, enter: &Enter, offers_files: bool, allowed: Option<Allowed>) -> Vec<Out> {
+        let mut out = self.forget();
+        self.last += 1;
+        let list = if offers_files { List::New } else { List::Failed };
+        let mut hover = Hover::new(self.last, enter.source, window, enter.version, list);
+        hover.allowed = allowed.unwrap_or(Allowed::BOTH);
+        hover.listed = allowed.is_some();
+        if offers_files {
+            out.push(Out::Watch { window: enter.source, on: true });
+        }
+        self.hover = Some(hover);
+        out.push(Out::Repaint);
+        out
+    }
+
+    /// The pointer of the drag moved: where it is, the mask held and the action
+    /// the source suggests.
+    fn position(&mut self, now: Instant, source: u32, at: Option<(i32, i32)>, mask: Option<u16>, suggested: Suggested, time: u32) -> Vec<Out> {
+        let Some(hover) = self.hover.as_mut().filter(|hover| hover.source == source && !hover.released) else { return Vec::new() };
+        if let Some(at) = at {
+            hover.at = at;
+        }
+        if let Some(mask) = mask {
+            hover.mask = mask;
+        }
+        // A source that listed its actions keeps them: its suggestion is just
+        // its own keys. One that listed none cannot suggest a move it does not
+        // allow, so its suggestion is all there is to go by.
+        if !hover.listed {
+            hover.allowed = hover.allowed.by_suggestion(suggested);
+        }
+        hover.pending = true;
+        let mut out = Vec::new();
+        if hover.list == List::New {
+            hover.list = List::Asked;
+            hover.asked = Some((time, now));
+            out.push(Out::Convert { time });
+        }
+        if hover.list == List::Failed {
+            // Nothing a frame could add: say no now.
+            hover.pending = false;
+            hover.answered = Some(None);
+            out.push(Out::Status { window: hover.window, source, action: None });
+        }
+        out.push(Out::Repaint);
+        out
+    }
+
+    /// The source's answer to the list conversion: the paths, or that the list
+    /// could not be read.
+    fn list(&mut self, list: Option<Vec<PathBuf>>) -> Vec<Out> {
+        let asked = self.hover.as_ref().is_some_and(|hover| hover.list == List::Asked);
+        if !asked {
+            return Vec::new();
+        }
+        match list {
+            Some(paths) => {
+                if let Some(hover) = self.hover.as_mut() {
+                    hover.list = List::Read(paths);
+                }
+                vec![Out::Repaint]
+            }
+            None => self.refused(),
+        }
+    }
+
+    /// The list cannot be read: the drag is refused from now on, and a position
+    /// waiting for its status is answered now.
+    fn refused(&mut self) -> Vec<Out> {
+        let Some(hover) = self.hover.as_mut() else { return Vec::new() };
+        hover.list = List::Failed;
+        let mut out = Vec::new();
+        if hover.pending {
+            hover.pending = false;
+            hover.answered = Some(None);
+            out.push(Out::Status { window: hover.window, source: hover.source, action: None });
+        }
+        out.push(Out::Repaint);
+        out
+    }
+
+    /// Whether a `SelectionNotify` is the answer to the list of the drag now
+    /// over the window: one of a drag that is over is stale and ignored.
+    fn expects(&self, notify: &Converted, proxy: u32, selection: u32, target: u32) -> bool {
+        self.hover.as_ref().is_some_and(|hover| {
+            hover.list == List::Asked
+                && hover.asked.is_some_and(|(time, _)| time == notify.time)
+                && notify.requestor == proxy
+                && notify.selection == selection
+                && notify.target == target
+        })
+    }
+
+    /// A source that never answers the list conversion must not hold the drag.
+    fn deadline(&mut self, now: Instant) -> Vec<Out> {
+        let late = self.hover.as_ref().is_some_and(|hover| {
+            hover.list == List::Asked && hover.asked.is_some_and(|(_, asked)| now.saturating_duration_since(asked) >= LIST_TIMEOUT)
+        });
+        if !late {
+            return Vec::new();
+        }
+        let mut out = self.refused();
+        out.extend(self.forget());
+        out
+    }
+
+    /// The window of the source died: nothing will end that drag on its own.
+    fn destroyed(&mut self, window: u32) -> Vec<Out> {
+        if !self.hover.as_ref().is_some_and(|hover| hover.source == window) {
+            return Vec::new();
+        }
+        self.hover = None;
+        vec![Out::Repaint]
+    }
+
+    /// The drag left the window, or was cancelled. One that was let go is not
+    /// ended here: it still owes its source an `XdndFinished`.
+    fn leave(&mut self, source: u32) -> Vec<Out> {
+        if !self.hover.as_ref().is_some_and(|hover| hover.source == source && !hover.released) {
+            return Vec::new();
+        }
+        let mut out = self.forget();
+        out.push(Out::Repaint);
+        out
+    }
+
+    /// The files were let go over the window: the next frame decides. Not if no
+    /// status accepted them, or the files are not known: that drop is refused
+    /// at once.
+    fn dropped(&mut self, source: u32) -> Vec<Out> {
+        let Some(hover) = self.hover.as_mut().filter(|hover| hover.source == source) else { return Vec::new() };
+        if hover.takes_drop() {
+            hover.released = true;
+            return vec![Out::Repaint];
+        }
+        // No status accepted it, or its files are not known: the drop is
+        // refused now, and nothing is held for a frame.
+        let mut out = Vec::with_capacity(3);
+        if let Some(hover) = self.hover.take() {
+            out.push(Out::Finished { window: hover.window, source: hover.source, version: hover.version, action: None });
+            out.push(Out::Watch { window: hover.source, on: false });
+        }
+        out.push(Out::Repaint);
+        out
+    }
+
+    /// What a frame decided for the drag it saw, `id`: the action its target
+    /// takes with no key held (`None`: nothing takes it) and whether a target
+    /// took the drop.
+    fn answered(&mut self, id: u64, verdict: Option<Mode>, took: bool) -> Vec<Out> {
+        let Some(hover) = self.hover.as_mut().filter(|hover| hover.id == id) else { return Vec::new() };
+        if hover.released {
+            let done = took.then(|| agreed(verdict, hover.keys(), hover.allowed)).flatten();
+            let action = finished_action(done, hover.allowed);
+            let (window, source, version) = (hover.window, hover.source, hover.version);
+            self.hover = None;
+            return vec![Out::Watch { window: source, on: false }, Out::Finished { window, source, version, action }];
+        }
+        let action = agreed(verdict, hover.keys(), hover.allowed);
+        if !hover.needs_status(action) {
+            return Vec::new();
+        }
+        hover.answered = Some(action);
+        hover.pending = false;
+        hover.accepted = action.is_some();
+        vec![Out::Status { window: hover.window, source: hover.source, action }]
+    }
 }
 
 /// The X side: the connection and what it made.
@@ -244,14 +603,94 @@ struct Wire {
     window: u32,
 }
 
+/// What a half-made proxy left behind, undone when it stops short: a hidden
+/// window, and winit's window naming one. Both must go however `connect` ends,
+/// or every later drag is sent to a window nobody answers for.
+struct Undone<'a> {
+    conn: &'a RustConnection,
+    window: u32,
+    xdnd_proxy: Option<u32>,
+    proxy: Option<u32>,
+}
+
+impl Drop for Undone<'_> {
+    fn drop(&mut self) {
+        if let Some(atom) = self.xdnd_proxy {
+            let _ = self.conn.delete_property(self.window, atom);
+        }
+        if let Some(proxy) = self.proxy {
+            let _ = self.conn.destroy_window(proxy);
+        }
+        let _ = self.conn.flush();
+    }
+}
+
 /// What the thread and the frames share.
 struct Shared {
     ctx: egui::Context,
     /// winit's window.
     window: u32,
-    hover: Mutex<Option<Hover>>,
+    drags: Mutex<Drags>,
     /// Set by the thread once connected.
     wire: OnceLock<Wire>,
+    /// Whether the thread still serves the wire: a frame must not answer through
+    /// a connection nobody reads.
+    alive: AtomicBool,
+}
+
+impl Shared {
+    fn new(window: u32, ctx: egui::Context) -> Shared {
+        Shared { ctx, window, drags: Mutex::new(Drags::default()), wire: OnceLock::new(), alive: AtomicBool::new(true) }
+    }
+
+    /// Does what the state decided of the wire. Returns what the state decided
+    /// next, when asking for the list could not even be asked for.
+    fn apply(&self, out: Vec<Out>) -> Vec<Out> {
+        let mut next = Vec::new();
+        let Some(wire) = self.wire.get() else { return next };
+        for out in out {
+            match out {
+                Out::Status { window, source, action } => wire.status(window, source, action),
+                Out::Finished { window, source, version, action } => wire.finished(window, source, version, action),
+                Out::Convert { time } => {
+                    if !wire.convert(time) {
+                        eprintln!("[lumen] reading the dragged files failed");
+                        if let Ok(mut drags) = self.drags.lock() {
+                            next.extend(drags.refused());
+                        }
+                    }
+                }
+                Out::Watch { window, on } => wire.watch(window, on),
+                Out::Repaint => self.ctx.request_repaint(),
+            }
+        }
+        wire.flush();
+        next
+    }
+
+    /// Applies what the state decided, and in turn what applying it decided.
+    fn dispatch(&self, out: Vec<Out>) {
+        let mut next = self.apply(out);
+        for _ in 0..4 {
+            if next.is_empty() {
+                return;
+            }
+            next = self.apply(next);
+        }
+    }
+}
+
+/// However the thread ends, the frames stop answering for it and what it made
+/// of X goes: a setup or connection error ends it as `stop` does.
+struct End<'a>(&'a Shared);
+
+impl Drop for End<'_> {
+    fn drop(&mut self) {
+        self.0.alive.store(false, Ordering::Relaxed);
+        if let Some(wire) = self.0.wire.get() {
+            wire.undo();
+        }
+    }
 }
 
 /// The X11 side of drag and drop in: nothing until the first frame shows an X11
@@ -275,8 +714,9 @@ struct Worker {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    /// The drag the frame that was just drawn saw let go: `answer` ends it.
-    releasing: Option<u64>,
+    /// The drag the frame that was just drawn saw, with its list read: `answer`
+    /// speaks for that one only.
+    seen: Option<u64>,
 }
 
 impl Receiver {
@@ -302,11 +742,18 @@ impl Receiver {
             }
         }
         let Setup::Running(worker) = &mut self.state else { return None };
+        // A thread that ended answers nothing: its drag is nobody's to draw.
+        if !worker.shared.alive.load(Ordering::Relaxed) {
+            return None;
+        }
         let ppp = ctx.pixels_per_point();
-        let hover = worker.shared.hover.lock().ok()?;
-        let outside = hover.as_ref().and_then(|hover| outside_of(hover, ppp));
-        worker.releasing = hover.as_ref().filter(|hover| hover.released && outside.is_some()).map(|hover| hover.id);
-        outside
+        let drags = worker.shared.drags.lock().ok()?;
+        let hover = drags.hover();
+        // What this frame saw, and all `answer` may speak for: a list that
+        // arrives between this frame and its answer must not make it refuse a
+        // drag it never drew.
+        worker.seen = hover.filter(|hover| matches!(hover.list, List::Read(_))).map(|hover| hover.id);
+        hover.and_then(|hover| outside_of(hover, ppp))
     }
 
     /// After a frame, with the action its target takes with no key held
@@ -315,25 +762,16 @@ impl Receiver {
     /// of the action or the no-drop one; ends a drop that was let go.
     pub fn answer(&mut self, verdict: Option<Mode>, took: bool) {
         let Setup::Running(worker) = &mut self.state else { return };
-        let releasing = worker.releasing.take();
-        let Some(wire) = worker.shared.wire.get() else { return };
-        let Ok(mut hover) = worker.shared.hover.lock() else { return };
-        if let Some(id) = releasing {
-            // The one the frame saw let go: a newer drag is not ended by it.
-            if hover.as_ref().is_some_and(|hover| hover.id == id)
-                && let Some(hover) = hover.take()
-            {
-                wire.finished(&hover, took.then(|| action_for(verdict, hover.keys)).flatten());
-            }
-        } else if let Some(hover) = hover.as_mut().filter(|hover| hover.needs_status(verdict)) {
-            let action = action_for(verdict, hover.keys);
-            wire.status(hover, action);
-            hover.answered = Some(verdict);
-            hover.pending = false;
-            hover.accepted = action.is_some();
+        let seen = worker.seen.take();
+        if !worker.shared.alive.load(Ordering::Relaxed) {
+            return;
         }
-        drop(hover);
-        wire.flush();
+        let Some(id) = seen else { return };
+        let out = match worker.shared.drags.lock() {
+            Ok(mut drags) => drags.answered(id, verdict, took),
+            Err(_) => return,
+        };
+        worker.shared.dispatch(out);
     }
 
     /// After the list is drawn. Dragging files out of Lumen on X11 is not
@@ -358,14 +796,14 @@ impl Receiver {
 
 impl Worker {
     fn start(window: u32, ctx: &egui::Context) -> Setup {
-        let shared = Arc::new(Shared { ctx: ctx.clone(), window, hover: Mutex::new(None), wire: OnceLock::new() });
+        let shared = Arc::new(Shared::new(window, ctx.clone()));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new().name("lumen-x11-dnd".into()).spawn(move || run(shared, stop))
         };
         match thread {
-            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), releasing: None }),
+            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None }),
             Err(err) => {
                 eprintln!("[lumen] drag and drop from other apps is off: {err}");
                 Setup::Off
@@ -376,19 +814,34 @@ impl Worker {
 
 impl Wire {
     /// Connects, makes the hidden window and names it as winit's window's proxy.
+    /// Whatever fails on the way, what was made is undone: a window of ours left
+    /// behind would take every later drag and answer none.
     fn connect(window: u32) -> Result<Wire, Box<dyn std::error::Error>> {
         let (conn, screen) = x11rb::connect(None)?;
+        let mut undone = Undone { conn: &conn, window, xdnd_proxy: None, proxy: None };
         let atoms = Atoms::new(&conn)?.reply()?;
         let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
         let proxy = conn.generate_id()?;
+        undone.proxy = Some(proxy);
         // Input only, 1x1, never mapped: it exists to be named.
         conn.create_window(0, proxy, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?;
         conn.change_property32(PropMode::REPLACE, proxy, atoms.XdndAware, AtomEnum::ATOM, &[VERSION])?;
         conn.change_property32(PropMode::REPLACE, proxy, atoms.XdndProxy, AtomEnum::WINDOW, &[proxy])?;
         // A source reads this on the window under the pointer, then checks that the proxy names itself.
         conn.change_property32(PropMode::REPLACE, window, atoms.XdndProxy, AtomEnum::WINDOW, &[proxy])?.check()?;
+        undone.xdnd_proxy = Some(atoms.XdndProxy);
         conn.flush()?;
+        // Whole: there is nothing left to undo.
+        undone.xdnd_proxy = None;
+        undone.proxy = None;
+        drop(undone);
         Ok(Wire { conn, atoms, root, proxy, window })
+    }
+
+    /// Undoes what `connect` made: winit's window no longer names a window that
+    /// is gone, and the hidden one is destroyed.
+    fn undo(&self) {
+        drop(Undone { conn: &self.conn, window: self.window, xdnd_proxy: Some(self.atoms.XdndProxy), proxy: Some(self.proxy) });
     }
 
     fn actions(&self) -> Actions {
@@ -405,32 +858,50 @@ impl Wire {
         let _ = self.conn.send_event(false, to, EventMask::NO_EVENT, ClientMessageEvent::new(32, to, kind, data));
     }
 
-    fn status(&self, hover: &Hover, action: Option<Mode>) {
-        self.send(hover.source, self.atoms.XdndStatus, status_words(hover.window, action, self.actions()));
+    fn status(&self, window: u32, source: u32, action: Option<Mode>) {
+        self.send(source, self.atoms.XdndStatus, status_words(window, action, self.actions()));
     }
 
     /// Tells the source the drop is over. Version 1 sources know no
     /// `XdndFinished`.
-    fn finished(&self, hover: &Hover, action: Option<Mode>) {
-        if hover.version >= 2 {
-            self.send(hover.source, self.atoms.XdndFinished, finished_words(hover.window, action, self.actions()));
+    fn finished(&self, window: u32, source: u32, version: u32, action: Option<Mode>) {
+        if version >= 2 {
+            self.send(source, self.atoms.XdndFinished, finished_words(window, action, self.actions()));
         }
+    }
+
+    /// Asks the source of the drag to convert its list into our property at
+    /// `time`: `false` when the request could not even be made.
+    fn convert(&self, time: u32) -> bool {
+        self.conn.convert_selection(self.proxy, self.atoms.XdndSelection, self.atoms.URI_LIST, self.atoms.LUMEN_DND, time).is_ok()
+    }
+
+    /// Learns when the window of a source dies, or stops: on its own client's
+    /// mask, so winit's is untouched.
+    fn watch(&self, window: u32, on: bool) {
+        let mask = if on { EventMask::STRUCTURE_NOTIFY } else { EventMask::NO_EVENT };
+        let _ = self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(mask));
     }
 }
 
 /// The thread: connects, then handles the events of the connection until told to stop.
 fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
-    match Wire::connect(shared.window) {
-        Ok(wire) => {
-            let _ = shared.wire.set(wire);
-        }
+    let wire = match Wire::connect(shared.window) {
+        // A setup error undoes what it made: nothing is left naming this thread.
+        Ok(wire) => wire,
         Err(err) => {
             eprintln!("[lumen] drag and drop from other apps is off: {err}");
             return;
         }
+    };
+    // Whatever ends this thread, the frames stop answering for it and the wire
+    // is undone, as `stop` would have it.
+    let _end = End(shared.as_ref());
+    if shared.wire.set(wire).is_err() {
+        return;
     }
     let Some(wire) = shared.wire.get() else { return };
-    let mut events = Events { shared: &shared, wire, last: 0 };
+    let mut events = Events { shared: shared.as_ref(), wire };
     let fd = wire.conn.stream().as_raw_fd();
     while !stop.load(Ordering::Relaxed) {
         loop {
@@ -443,23 +914,25 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        // A source that never answers the list conversion must not hold the
+        // drag: past the limit its position is refused and the drag forgotten.
+        let out = match shared.drags.lock() {
+            Ok(mut drags) => drags.deadline(Instant::now()),
+            Err(_) => Vec::new(),
+        };
+        shared.dispatch(out);
         wire.flush();
         let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd, and a count of one.
         unsafe { libc::poll(&mut ready, 1, TICK.as_millis() as i32) };
     }
-    // Winit's window outlives this: no proxy left on it, and the hidden one goes.
-    let _ = wire.conn.delete_property(wire.window, wire.atoms.XdndProxy);
-    let _ = wire.conn.destroy_window(wire.proxy);
-    wire.flush();
 }
 
-/// What the event handlers keep between events.
+/// The events of the connection, turned into what the state decides and what
+/// the wire is to do.
 struct Events<'a> {
     shared: &'a Shared,
     wire: &'a Wire,
-    /// The id of the last drag.
-    last: u64,
 }
 
 impl Events<'_> {
@@ -479,6 +952,8 @@ impl Events<'_> {
                 }
             }
             Event::SelectionNotify(notify) => self.converted(notify),
+            // A source that dies mid-drag leaves nothing to end the hover.
+            Event::DestroyNotify(destroy) => self.ended(destroy.window),
             _ => {}
         }
     }
@@ -488,16 +963,29 @@ impl Events<'_> {
     fn entered(&mut self, window: u32, data: [u32; 5]) {
         let enter = parse_enter(data);
         let (atoms, conn) = (&self.wire.atoms, &self.wire.conn);
-        let mut types = enter.types;
+        let mut types = enter.types.clone();
         if enter.listed {
             let list = conn.get_property(false, enter.source, atoms.XdndTypeList, AtomEnum::ATOM, 0, MAX_TYPES).ok().and_then(|cookie| cookie.reply().ok());
             types = list.and_then(|reply| reply.value32().map(|atoms| atoms.collect())).unwrap_or_default();
         }
-        let list = if types.contains(&atoms.URI_LIST) { List::New } else { List::Failed };
-        self.last += 1;
-        if let Ok(mut hover) = self.shared.hover.lock() {
-            *hover = Some(Hover::new(self.last, enter.source, window, enter.version, list));
-        }
+        let offers = types.contains(&atoms.URI_LIST);
+        // What the source offers, when it says: with no list (a version 1 source,
+        // or one that keeps quiet) only its suggested actions will tell, and then
+        // nothing is narrowed but by them.
+        let allowed = if enter.version >= 2 && offers {
+            conn.get_property(false, enter.source, atoms.XdndActionList, AtomEnum::ATOM, 0, MAX_ACTIONS)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .and_then(|reply| reply.value32().map(|actions| actions.collect::<Vec<u32>>()))
+                .map(|actions| Allowed::of(&actions, atoms.XdndActionCopy, atoms.XdndActionMove))
+        } else {
+            None
+        };
+        let out = match self.shared.drags.lock() {
+            Ok(mut drags) => drags.enter(Instant::now(), window, &enter, offers, allowed),
+            Err(_) => return,
+        };
+        self.shared.dispatch(out);
     }
 
     /// The pointer of the drag moved: where it is in winit's window and which
@@ -505,36 +993,28 @@ impl Events<'_> {
     fn moved(&mut self, data: [u32; 5]) {
         let (wire, shared) = (self.wire, self.shared);
         let source = data[0];
-        if !shared.hover.lock().is_ok_and(|hover| hover.as_ref().is_some_and(|hover| hover.source == source)) {
+        let current = shared.drags.lock().is_ok_and(|drags| drags.hover().is_some_and(|hover| hover.source == source && !hover.released));
+        if !current {
             return;
         }
         let (x, y) = unpack(data[2]);
         let at = wire.conn.translate_coordinates(wire.root, wire.window, x as i16, y as i16).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| (reply.dst_x as i32, reply.dst_y as i32));
-        let keys = wire.conn.query_pointer(wire.root).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| keys_of(u16::from(reply.mask)));
-        let Ok(mut hover) = shared.hover.lock() else { return };
-        let Some(hover) = hover.as_mut().filter(|hover| hover.source == source && !hover.released) else { return };
-        hover.at = at.unwrap_or(hover.at);
-        hover.keys = keys.unwrap_or(hover.keys);
-        hover.time = data[3];
-        hover.pending = true;
-        if hover.list == List::New {
-            let asked = wire.conn.convert_selection(wire.proxy, wire.atoms.XdndSelection, wire.atoms.URI_LIST, wire.atoms.LUMEN_DND, hover.time);
-            hover.list = if asked.is_ok() { List::Asked } else { List::Failed };
-        }
-        if hover.list == List::Failed {
-            // Nothing a frame could add: say no now.
-            wire.status(hover, None);
-            hover.pending = false;
-        }
-        wire.flush();
-        shared.ctx.request_repaint();
+        let mask = wire.conn.query_pointer(wire.root).ok().and_then(|cookie| cookie.reply().ok()).map(|reply| u16::from(reply.mask));
+        let wanted = suggested(data[4], wire.atoms.XdndActionCopy, wire.atoms.XdndActionMove);
+        let out = match shared.drags.lock() {
+            Ok(mut drags) => drags.position(Instant::now(), source, at, mask, wanted, data[3]),
+            Err(_) => return,
+        };
+        shared.dispatch(out);
     }
 
     /// The files of the drag arrived in our property, or could not.
     fn converted(&mut self, notify: xproto::SelectionNotifyEvent) {
         let (wire, shared) = (self.wire, self.shared);
         let atoms = &wire.atoms;
-        if notify.requestor != wire.proxy || notify.selection != atoms.XdndSelection || notify.target != atoms.URI_LIST {
+        let converted = Converted { requestor: notify.requestor, selection: notify.selection, target: notify.target, property: notify.property, time: notify.time };
+        let expected = shared.drags.lock().is_ok_and(|drags| drags.expects(&converted, wire.proxy, atoms.XdndSelection, atoms.URI_LIST));
+        if !expected {
             return;
         }
         let list = if notify.property == u32::from(AtomEnum::NONE) {
@@ -543,49 +1023,43 @@ impl Events<'_> {
             let reply = wire.conn.get_property(true, wire.proxy, notify.property, AtomEnum::ANY, 0, (MAX_LIST / 4) as u32).ok().and_then(|cookie| cookie.reply().ok());
             reply.and_then(|reply| list_from(reply.type_, atoms.INCR, &reply.value, reply.bytes_after))
         };
-        let Ok(mut hover) = shared.hover.lock() else { return };
-        let Some(hover) = hover.as_mut().filter(|hover| hover.list == List::Asked) else { return };
-        match list {
-            Some(paths) => hover.list = List::Read(paths),
-            None => {
-                eprintln!("[lumen] reading the dragged files failed");
-                hover.list = List::Failed;
-                if hover.pending {
-                    wire.status(hover, None);
-                    hover.pending = false;
-                    wire.flush();
-                }
-            }
+        if list.is_none() {
+            eprintln!("[lumen] reading the dragged files failed");
         }
-        shared.ctx.request_repaint();
+        let out = match shared.drags.lock() {
+            Ok(mut drags) => drags.list(list),
+            Err(_) => return,
+        };
+        shared.dispatch(out);
     }
 
     /// The drag left the window (or was cancelled).
     fn left(&mut self, source: u32) {
-        let Ok(mut hover) = self.shared.hover.lock() else { return };
-        // Let go: the frame that saw it ends the drop, which a leave sent
-        // after the drop must not take away.
-        if hover.as_ref().is_some_and(|hover| hover.source != source || hover.released) {
-            return;
-        }
-        *hover = None;
-        drop(hover);
-        self.shared.ctx.request_repaint();
+        let out = match self.shared.drags.lock() {
+            Ok(mut drags) => drags.leave(source),
+            Err(_) => return,
+        };
+        self.shared.dispatch(out);
     }
 
     /// The files were let go over the window: the next frame decides whether a
     /// target takes them. Not if no status accepted them, or the files are not known.
     fn dropped(&mut self, source: u32) {
-        let Ok(mut hover) = self.shared.hover.lock() else { return };
-        let Some(current) = hover.as_mut().filter(|hover| hover.source == source) else { return };
-        if current.takes_drop() {
-            current.released = true;
-        } else if let Some(hover) = hover.take() {
-            self.wire.finished(&hover, None);
-            self.wire.flush();
-        }
-        drop(hover);
-        self.shared.ctx.request_repaint();
+        let out = match self.shared.drags.lock() {
+            Ok(mut drags) => drags.dropped(source),
+            Err(_) => return,
+        };
+        self.shared.dispatch(out);
+    }
+
+    /// The window of the source died mid-drag: no `XdndLeave` is coming, so the
+    /// hover ends here and the lit row goes with it.
+    fn ended(&mut self, window: u32) {
+        let out = match self.shared.drags.lock() {
+            Ok(mut drags) => drags.destroyed(window),
+            Err(_) => return,
+        };
+        self.shared.dispatch(out);
     }
 }
 
@@ -601,6 +1075,17 @@ mod tests {
 
     fn read(paths: &[&str]) -> List {
         List::Read(paths.iter().map(PathBuf::from).collect())
+    }
+
+    fn enter(source: u32) -> Enter {
+        Enter { source, version: 5, types: vec![], listed: false }
+    }
+
+    fn dragging(list: List) -> Drags {
+        let mut drags = Drags::default();
+        drags.enter(Instant::now(), 0x600002, &enter(0x400001), true, None);
+        drags.hover.as_mut().expect("the drag entered").list = list;
+        drags
     }
 
     #[test]
@@ -645,6 +1130,32 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_are_a_copy_when_the_source_allows_no_move() {
+        assert_eq!(keys_for(0, false), Keys { ctrl: true, shift: false });
+        assert_eq!(keys_for(u16::from(KeyButMask::SHIFT), false), Keys { ctrl: true, shift: false }, "Shift asks for a move it does not offer");
+        assert_eq!(keys_for(0, true), Keys::default());
+        assert_eq!(keys_for(u16::from(KeyButMask::CONTROL), true), Keys { ctrl: true, shift: false }, "the keys a move-allowing source is read as");
+    }
+
+    #[test]
+    fn the_actions_of_a_source_are_the_ones_it_lists() {
+        assert_eq!(Allowed::of(&[71], 71, 72), Allowed { copy: true, mov: false });
+        assert_eq!(Allowed::of(&[72], 71, 72), Allowed { copy: false, mov: true });
+        assert_eq!(Allowed::of(&[71, 72], 71, 72), Allowed::BOTH);
+        assert_eq!(Allowed::of(&[], 71, 72), Allowed { copy: false, mov: false }, "it offers nothing Lumen does");
+    }
+
+    #[test]
+    fn a_suggestion_narrows_a_source_that_lists_no_action_only() {
+        assert_eq!(Allowed::BOTH.by_suggestion(Suggested::Copy), Allowed { copy: true, mov: false });
+        assert_eq!(Allowed::BOTH.by_suggestion(Suggested::Move), Allowed { copy: false, mov: true });
+        assert_eq!(Allowed::BOTH.by_suggestion(Suggested::Other), Allowed::BOTH, "ask, link or nothing says nothing");
+        assert_eq!(suggested(71, 71, 72), Suggested::Copy);
+        assert_eq!(suggested(72, 71, 72), Suggested::Move);
+        assert_eq!(suggested(0, 71, 72), Suggested::Other);
+    }
+
+    #[test]
     fn pixels_become_points_whatever_the_scale_and_the_zoom() {
         assert_eq!(to_points((100, 50), 1.0), egui::pos2(100.0, 50.0));
         assert_eq!(to_points((100, 50), 2.0), egui::pos2(50.0, 25.0));
@@ -664,6 +1175,30 @@ mod tests {
         assert_eq!(action_for(None, none), None);
         assert_eq!(action_for(None, shift), None, "a refusal stays one whatever is held");
         assert_eq!(action_for(None, ctrl), None);
+    }
+
+    #[test]
+    fn nothing_is_answered_or_finished_with_an_action_the_source_did_not_offer() {
+        let shift = Keys { ctrl: false, shift: true };
+        let copy_only = Allowed { copy: true, mov: false };
+        assert_eq!(agreed(Some(Mode::Move), keys_for(0, false), copy_only), Some(Mode::Copy), "a copy-only source and a plain drag: a copy, as Windows does");
+        assert_eq!(agreed(Some(Mode::Copy), keys_for(u16::from(KeyButMask::SHIFT), false), copy_only), Some(Mode::Copy), "Shift cannot ask for a move it does not offer");
+        assert_eq!(agreed(Some(Mode::Move), shift, Allowed::BOTH), Some(Mode::Move));
+        let move_only = Allowed { copy: false, mov: true };
+        assert_eq!(agreed(Some(Mode::Copy), Keys { ctrl: true, shift: false }, move_only), None, "a copy is not offered, and Lumen does not answer a move it is not doing");
+        assert_eq!(agreed(Some(Mode::Move), Keys::default(), move_only), Some(Mode::Move));
+        assert_eq!(agreed(None, Keys::default(), Allowed::BOTH), None);
+    }
+
+    #[test]
+    fn a_taken_drop_is_reported_as_a_copy_whatever_the_mode() {
+        for mode in [Mode::Copy, Mode::Move] {
+            assert_eq!(finished_action(Some(mode), Allowed::BOTH), Some(Mode::Copy), "{mode:?}: the source must delete nothing while Lumen's own batch runs");
+        }
+        assert_eq!(finished_action(None, Allowed::BOTH), None, "a drop nothing took");
+        let move_only = Allowed { copy: false, mov: true };
+        assert_eq!(finished_action(Some(Mode::Copy), move_only), None, "a copy is not offered");
+        assert_eq!(finished_action(Some(Mode::Move), move_only), Some(Mode::Move), "its own move, and what the drop did");
     }
 
     #[test]
@@ -687,7 +1222,7 @@ mod tests {
         }
         let mut hover = hover(read(&["/a", "/b"]));
         hover.at = (100, 50);
-        hover.keys = Keys { ctrl: true, shift: false };
+        hover.mask = u16::from(KeyButMask::CONTROL);
         let outside = outside_of(&hover, 2.0).expect("the list is known");
         assert_eq!(outside.drag.paths, [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(outside.at, egui::pos2(50.0, 25.0));
@@ -695,6 +1230,13 @@ mod tests {
         assert!(!outside.released);
         hover.released = true;
         assert!(outside_of(&hover, 2.0).expect("still known").released);
+    }
+
+    #[test]
+    fn a_copy_only_source_is_lit_with_the_copy_keys() {
+        let mut hover = hover(read(&["/a"]));
+        hover.allowed = Allowed { copy: true, mov: false };
+        assert_eq!(outside_of(&hover, 1.0).expect("the list is known").keys, Keys { ctrl: true, shift: false }, "the lit label and the drop say Copy");
     }
 
     #[test]
@@ -760,5 +1302,212 @@ mod tests {
     fn a_list_of_none_is_no_list() {
         // A source that refuses the conversion sets the property to None (0).
         assert_eq!(list_from(0, 99, b"", 0), None);
+    }
+
+    #[test]
+    fn an_enter_replaces_the_drag_before_it_and_finishes_a_released_one() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        assert_eq!(
+            drags.enter(now, 0x600002, &enter(0x400001), true, Some(Allowed::BOTH)),
+            vec![Out::Watch { window: 0x400001, on: true }, Out::Repaint],
+            "a source whose window dies must end its own drag"
+        );
+        let hover = drags.hover.as_mut().expect("the drag entered");
+        hover.list = read(&["/a"]);
+        hover.accepted = true;
+        hover.released = true;
+        assert_eq!(
+            drags.enter(now, 0x600002, &enter(0x400003), true, None),
+            vec![
+                Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None },
+                Out::Watch { window: 0x400001, on: false },
+                Out::Watch { window: 0x400003, on: true },
+                Out::Repaint,
+            ],
+            "the source of the drop that was let go is told it was not taken, and the new drag is watched instead"
+        );
+        let hover = drags.hover().expect("the new drag");
+        assert_eq!(hover.source, 0x400003);
+        assert_eq!(hover.list, List::New, "the new drag reads its own list");
+        assert!(!hover.released);
+    }
+
+    #[test]
+    fn a_leave_after_a_drop_does_not_clear_the_drop() {
+        let mut drags = dragging(read(&["/a"]));
+        drags.hover.as_mut().expect("the drag").accepted = true;
+        assert_eq!(drags.dropped(0x400001), vec![Out::Repaint], "held for the next frame to decide");
+        assert!(drags.leave(0x400001).is_empty(), "a leave that follows the drop must not take it away");
+        assert!(drags.hover().is_some());
+        assert!(drags.leave(0x400009).is_empty());
+        assert!(drags.hover().is_some(), "nor does the leave of another drag");
+    }
+
+    #[test]
+    fn a_leave_before_a_drop_ends_the_drag_and_stops_watching_the_source() {
+        let mut drags = dragging(read(&["/a"]));
+        assert_eq!(drags.leave(0x400001), vec![Out::Watch { window: 0x400001, on: false }, Out::Repaint]);
+        assert!(drags.hover().is_none());
+        assert!(drags.leave(0x400001).is_empty(), "nothing is left to end");
+    }
+
+    #[test]
+    fn a_drop_without_an_accepted_status_is_refused_at_once() {
+        let mut drags = dragging(read(&["/a"]));
+        assert_eq!(
+            drags.dropped(0x400001),
+            vec![
+                Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None },
+                Out::Watch { window: 0x400001, on: false },
+                Out::Repaint,
+            ],
+            "nothing is held for a frame that never accepted it"
+        );
+        assert!(drags.hover().is_none());
+    }
+
+    #[test]
+    fn a_drop_of_a_slow_source_is_never_answered_with_a_move_it_does_not_offer() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, Some(Allowed { copy: true, mov: false }));
+        drags.position(now, 0x400001, Some((1, 2)), Some(u16::from(KeyButMask::SHIFT)), Suggested::Other, 99);
+        drags.list(Some(vec![PathBuf::from("/a")]));
+        let id = drags.hover().expect("the drag").id;
+        assert_eq!(
+            drags.answered(id, Some(Mode::Move), false),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) }],
+            "the target would move it, the source only copies: a copy is what is answered"
+        );
+    }
+
+    #[test]
+    fn a_source_without_an_action_list_is_taken_from_its_suggested_action() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, None);
+        drags.position(now, 0x400001, Some((1, 2)), Some(u16::from(KeyButMask::SHIFT)), Suggested::Copy, 99);
+        let hover = drags.hover().expect("the drag");
+        assert_eq!(hover.allowed, Allowed { copy: true, mov: false });
+        assert_eq!(hover.keys(), Keys { ctrl: true, shift: false }, "Shift asks for a move it does not suggest");
+        // A source that listed its actions keeps them: its suggestion is its own keys.
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, Some(Allowed::BOTH));
+        drags.position(now, 0x400001, Some((1, 2)), Some(u16::from(KeyButMask::SHIFT)), Suggested::Copy, 99);
+        assert_eq!(drags.hover().expect("the drag").allowed, Allowed::BOTH);
+    }
+
+    #[test]
+    fn a_list_that_never_arrives_is_refused_and_the_drag_forgotten() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, None);
+        assert_eq!(
+            drags.position(now, 0x400001, Some((10, 20)), Some(0), Suggested::Other, 99),
+            vec![Out::Convert { time: 99 }, Out::Repaint],
+            "the first position asks for the list"
+        );
+        assert!(drags.deadline(now + LIST_TIMEOUT - Duration::from_millis(1)).is_empty(), "not past the limit yet");
+        assert_eq!(
+            drags.deadline(now + LIST_TIMEOUT),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: None }, Out::Repaint, Out::Watch { window: 0x400001, on: false }],
+            "the position waiting for a status is refused, and the drag goes"
+        );
+        assert!(drags.hover().is_none());
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_read_answers_the_pending_position() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, None);
+        drags.position(now, 0x400001, None, None, Suggested::Other, 99);
+        assert_eq!(
+            drags.list(None),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: None }, Out::Repaint],
+            "the source is not left waiting for a status"
+        );
+        let hover = drags.hover().expect("the drag stays, refused");
+        assert_eq!(hover.list, List::Failed);
+        assert!(!hover.pending);
+    }
+
+    #[test]
+    fn a_stale_selection_notify_is_ignored() {
+        let now = Instant::now();
+        let mut drags = Drags::default();
+        drags.enter(now, 0x600002, &enter(0x400001), true, None);
+        drags.position(now, 0x400001, None, None, Suggested::Other, 99);
+        let notify = Converted { requestor: 0x700003, selection: 11, target: 12, property: 13, time: 99 };
+        assert!(drags.expects(&notify, 0x700003, 11, 12), "the answer to this drag's own conversion");
+        assert!(!drags.expects(&Converted { time: 98, ..notify }, 0x700003, 11, 12), "another time: a drag that is over");
+        assert!(!drags.expects(&notify, 0x700004, 11, 12), "a requestor that is not our window");
+        assert!(!drags.expects(&notify, 0x700003, 10, 12), "another selection");
+        assert!(!drags.expects(&notify, 0x700003, 11, 10), "another target");
+        // Once the list is read, an older answer of the same drag is stale too.
+        drags.list(Some(vec![PathBuf::from("/a")]));
+        assert!(!drags.expects(&notify, 0x700003, 11, 12));
+    }
+
+    #[test]
+    fn the_window_of_a_source_that_dies_ends_its_drag() {
+        let mut drags = dragging(read(&["/a"]));
+        assert!(drags.destroyed(0x400009).is_empty(), "another window");
+        assert_eq!(drags.destroyed(0x400001), vec![Out::Repaint], "the lit row goes with it");
+        assert!(drags.hover().is_none());
+    }
+
+    #[test]
+    fn a_frame_answers_only_the_drag_it_saw() {
+        let mut drags = dragging(read(&["/a"]));
+        let id = drags.hover().expect("the drag").id;
+        drags.hover.as_mut().expect("the drag").pending = true;
+        assert!(drags.answered(id + 1, Some(Mode::Move), false).is_empty(), "a drag the frame did not draw is not answered");
+        assert!(drags.hover().expect("the drag").pending, "and its position waits for the frame that sees it");
+        assert_eq!(
+            drags.answered(id, Some(Mode::Move), false),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Move) }]
+        );
+        assert!(!drags.hover().expect("the drag").pending);
+    }
+
+    #[test]
+    fn a_frame_finishes_a_drop_that_was_let_go_with_a_copy() {
+        let mut drags = dragging(read(&["/a"]));
+        let id = drags.hover().expect("the drag").id;
+        drags.hover.as_mut().expect("the drag").accepted = true;
+        drags.dropped(0x400001);
+        assert_eq!(
+            drags.answered(id, Some(Mode::Move), true),
+            vec![
+                Out::Watch { window: 0x400001, on: false },
+                Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) },
+            ],
+            "a taken move still answers Copy: Lumen moved the files itself"
+        );
+        assert!(drags.hover().is_none(), "the drop is over");
+        assert!(drags.answered(id, Some(Mode::Move), true).is_empty(), "and it is answered once");
+    }
+
+    #[test]
+    fn a_frame_that_took_nothing_finishes_the_drop_as_not_taken() {
+        let mut drags = dragging(read(&["/a"]));
+        let id = drags.hover().expect("the drag").id;
+        drags.hover.as_mut().expect("the drag").accepted = true;
+        drags.dropped(0x400001);
+        let out = drags.answered(id, None, false);
+        assert!(out.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None }), "{out:?}");
+    }
+
+    #[test]
+    fn a_thread_that_ends_itself_stops_the_frames_from_answering_for_it() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.alive.load(Ordering::Relaxed));
+        drop(End(&shared));
+        assert!(!shared.alive.load(Ordering::Relaxed), "the frames must not answer through a connection nobody reads");
+        assert!(shared.wire.get().is_none(), "nothing was made to undo");
+        // Nothing to send, and no panic, without a wire.
+        shared.dispatch(vec![Out::Status { window: 0x600002, source: 0x400001, action: None }, Out::Repaint]);
     }
 }
