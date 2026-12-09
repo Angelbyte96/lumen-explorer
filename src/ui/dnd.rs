@@ -342,6 +342,9 @@ pub fn finish(ctx: &egui::Context) -> Option<Mode> {
                 Mode::Copy => tr!("Copy {0} to {1}", items, name),
             }
         }
+        // From another app over nothing that takes it (the trash, the toolbar):
+        // the pointer's "no" cursor alone does not say why.
+        None if outside(ctx).is_some() => tr!("Cannot drop here").to_owned(),
         None => items,
     };
     egui::Area::new(egui::Id::new("lumen_drag_label"))
@@ -472,18 +475,19 @@ mod tests {
             let ((is_lit, preferred), shapes) = held(&ctx, &target);
             assert!(!is_lit, "{target:?} stays dark");
             assert_eq!(preferred, None);
-            assert_eq!(label(&shapes).as_deref(), Some("1 item"), "no folder named");
+            assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"), "it says so");
         }
         // Ctrl in the other app would copy into the folder the file is in, but
         // the offer was refused: nothing is agreed, so nothing is lit.
         set_outside(&ctx, outside(&[dir.join("a.txt")], ROW.center(), CTRL, false));
         let ((is_lit, preferred), _) = held(&ctx, &dir);
         assert!(!is_lit && preferred.is_none());
-        // The trash takes nothing either.
+        // The trash takes nothing either, and the label says so.
         set_trash(&ctx, Some(&dir.join("other")));
         set_outside(&ctx, outside(&[dir.join("a.txt")], ROW.center(), NONE, false));
-        let ((is_lit, preferred), _) = held(&ctx, &dir.join("other"));
+        let ((is_lit, preferred), shapes) = held(&ctx, &dir.join("other"));
         assert!(!is_lit && preferred.is_none());
+        assert_eq!(label(&shapes).as_deref(), Some("Cannot drop here"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

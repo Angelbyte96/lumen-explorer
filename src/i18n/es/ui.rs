@@ -44,6 +44,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Showing the first 256 KB", "Mostrando los primeros 256 KB"),
     ("Empty folder", "Carpeta vacía"),
     ("{0} items", "{0} elementos"),
+    ("Cannot drop here", "No se puede soltar acá"),
     ("1 file", "1 archivo"),
     ("{0} files", "{0} archivos"),
     ("1 folder", "1 carpeta"),
