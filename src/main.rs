@@ -32,6 +32,8 @@ mod ui;
 mod portal;
 #[cfg(target_os = "linux")]
 mod wayland_dnd;
+#[cfg(target_os = "linux")]
+mod x11_dnd;
 #[cfg(windows)]
 mod windows_drag;
 #[cfg(windows)]

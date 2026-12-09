@@ -115,7 +115,7 @@ fn read_list(source: impl Read) -> std::io::Result<Vec<PathBuf>> {
 /// `files`, the order Firefox asks in), then their paths as text (an editor or
 /// a terminal takes those). Nautilus lists the text first; here the files stay
 /// ahead of it so an app that takes both asks for the files.
-const OFFERED: [&str; 5] = [URI_LIST, portal::FILE_TRANSFER, portal::FILES, "text/plain;charset=utf-8", "text/plain"];
+pub(crate) const OFFERED: [&str; 5] = [URI_LIST, portal::FILE_TRANSFER, portal::FILES, "text/plain;charset=utf-8", "text/plain"];
 /// How long a receiving app has to read what is written to it.
 const WRITE_LIMIT: Duration = Duration::from_secs(10);
 /// The left button of the pointer, in Linux input codes.
@@ -160,7 +160,7 @@ fn utf8_list(paths: &[PathBuf]) -> Vec<u8> {
 /// that was never offered, and for a portal kind when the portal took no
 /// transfer. The portal's kinds open a transfer of their own each time and
 /// block on the session bus while they do.
-fn payload_for(mime: &str, paths: &[PathBuf], transfer: &Transfer) -> Option<Vec<u8>> {
+pub(crate) fn payload_for(mime: &str, paths: &[PathBuf], transfer: &Transfer) -> Option<Vec<u8>> {
     match mime {
         URI_LIST => Some(uri_list(paths)),
         kind if portal::is_portal(kind) => transfer.key(paths).map(|key| portal::framed(&key)),
@@ -178,7 +178,7 @@ fn should_start(carried: bool, leaving: bool, serial: Option<u32>, started: bool
 }
 
 /// Whether Lumen carries a drag this frame and it goes out (`goes_out`).
-fn leaving(ctx: &egui::Context) -> bool {
+pub(crate) fn leaving(ctx: &egui::Context) -> bool {
     crate::ui::dnd::carried_inside(ctx).is_some()
         && goes_out(crate::ui::dnd::left_window(ctx), ctx.input(|i| i.modifiers.alt))
 }
