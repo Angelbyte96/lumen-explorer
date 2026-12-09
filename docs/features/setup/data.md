@@ -82,7 +82,9 @@ erDiagram
 |---|---|---|---|
 | `SPIN_LEAD` | 0,25 s | `src/ui/setup_view.rs` | Cuánto gira el botón de actualizar antes de enviar Install |
 | `COPIED_FOR` | 2,5 s | `src/ui/setup_view.rs` | Cuánto dice «Script copied» el botón retenido antes de poder copiar otra vez |
-| `IDLE` | 10 s | `src/file_manager1.rs` | Inactividad tras la que el servicio sale |
+| `IDLE` | 10 s | `src/file_manager1.rs` | Inactividad tras la que el servicio empieza a salir (suelta el nombre, espera `DRAIN` y sale si no llegó ninguna llamada) |
+| `DRAIN` | 500 ms | `src/file_manager1.rs` | Cuánto sigue escuchando el servicio tras soltar el nombre, por llamadas que el bus ya le había enviado |
+| `MAX_WINDOWS` | 8 | `src/file_manager1.rs` | Ventanas que abre como mucho una llamada; el resto se ignora con un aviso en el log |
 | `BROADCAST_TIMEOUT_MS` | 1000 ms | `src/setup/windows.rs` | Espera de cada ventana al aviso de cambio de `Path` |
 | `SCRIPT_DONE` | «Lumen: done. Reopen Lumen Setup to see the switches.» | `src/setup/windows.rs` | Lo que imprime un script al terminar |
 
@@ -105,7 +107,7 @@ Cada fila es lo que activa un interruptor. «Quién lo lee» es lo que usa `Syst
 | Iconos | `$XDG_DATA_HOME/icons/hicolor/scalable/apps/lumen.svg` y `…/256x256/apps/lumen.png` | `assets/lumen.svg`, `assets/lumen.png` | — |
 | Acceso en el escritorio (`desktop_shortcut`) | `lumen.desktop` en la carpeta que `user-dirs.dirs` llama `DESKTOP`, o `~/Desktop`; ninguna si apunta a la carpeta personal | la misma entrada, ejecutable, y `gio set … metadata::trusted true` | `file.is_file()` |
 | Valor por defecto (`default`), parte 1 | `$XDG_CONFIG_HOME/mimeapps.list` | `inode/directory=lumen.desktop;` en `[Default Applications]`; al desactivar solo quita `lumen.desktop` de la lista | `folder_default(texto) == lumen.desktop` |
-| Valor por defecto, parte 2 | `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service` | primera línea `# Added by Lumen Setup: shows files in their folder with Lumen.`, `[D-BUS Service]`, `Name=`, `Exec="<binario>" --file-manager1` | no se lee en `read`; `apply` lo reescribe siempre que `default` quede activo |
+| Valor por defecto, parte 2 | `$XDG_DATA_HOME/dbus-1/services/org.freedesktop.FileManager1.service` | primera línea `# Added by Lumen Setup: shows files in their folder with Lumen.`, `[D-BUS Service]`, `Name=`, `Exec="<binario>" --file-manager1` | no se lee en `read`; `apply` lo reescribe siempre que `default` quede activo. Si ya había un `.service` que no es de Setup (primera línea distinta de la marca), antes se copia tal cual a `org.freedesktop.FileManager1.service.lumen-backup` (D-Bus solo lee `*.service`); al apagar, se quita el de Lumen y la copia vuelve a su sitio, sin cambios. Una copia que ya existe nunca se pisa: si hay otro `.service` ajeno distinto, `apply` falla con «Cannot write …lumen-backup» y no toca ninguno de los dos |
 | Clic derecho (`right_click`) | `$XDG_DATA_HOME/nautilus/scripts/Open in Lumen` | script `sh` que hace `exec '<binario>' "${1:-$PWD}"`, marcado «# Added by Lumen Setup.» | `script().is_file()` |
 | `PATH` (`path`) | `~/.local/bin/lumen` | enlace simbólico al binario | `read_link == binario`; con `apt`, siempre `true` |
 

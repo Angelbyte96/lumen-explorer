@@ -4,7 +4,8 @@
 //!   desktop shortcut   `lumen.desktop` in the desktop folder, marked trusted
 //!   set as default     `inode/directory=lumen.desktop` in `~/.config/mimeapps.list`,
 //!                      and `~/.local/share/dbus-1/services/org.freedesktop.FileManager1.service`
-//!                      ("show in folder" from browsers and editors, see file_manager1.rs)
+//!                      ("show in folder" from browsers and editors, see file_manager1.rs);
+//!                      another manager's service file there waits in `….service.lumen-backup`
 //!   right-click        the Nautilus script "Open in Lumen"
 //!   add to PATH        the link `~/.local/bin/lumen`
 //! From the `.deb` (/usr/bin/lumen) apt owns the binary and its menu entry:
@@ -180,18 +181,55 @@ impl Linux {
         super::write_atomic(&file, changed.as_bytes()).map_err(|err| tr!("Cannot write {0}: {1}", file.display(), err))
     }
 
-    /// On: Lumen's service file, over any other in the user's folder. Off:
-    /// removed only if Setup wrote it, so the system's file manager comes back.
+    /// Where another file manager's service file waits while Lumen's is in its
+    /// place. D-Bus reads only `*.service`, so it is not seen as a service.
+    fn dbus_backup(&self) -> PathBuf {
+        let mut backup = self.dbus_service().into_os_string();
+        backup.push(".lumen-backup");
+        PathBuf::from(backup)
+    }
+
+    /// Keeps the service file in the user's folder when it is not Setup's, so
+    /// Lumen's can take its place. It is never written over a copy kept before:
+    /// that one is another manager's file too, and both cannot be kept.
+    fn back_up_dbus_service(&self) -> Result<(), String> {
+        let (file, backup) = (self.dbus_service(), self.dbus_backup());
+        let Ok(other) = std::fs::read(&file) else { return Ok(()) };
+        if other.starts_with(SERVICE_MARK.as_bytes()) || std::fs::read(&backup).is_ok_and(|kept| kept == other) {
+            return Ok(());
+        }
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(&backup)?;
+            copy.write_all(&other)?;
+            copy.set_permissions(std::fs::metadata(&file)?.permissions())
+        };
+        write().map_err(|err| tr!("Cannot write {0}: {1}", backup.display(), err))
+    }
+
+    /// On: Lumen's service file, over any other in the user's folder, which is
+    /// kept aside. Off: Lumen's removed only if Setup wrote it, and the other
+    /// one, if kept, put back as it was, so the desktop's file manager comes back.
     fn set_dbus_service(&self, on: bool, target: &Path) -> Result<(), String> {
         let file = self.dbus_service();
+        let backup = self.dbus_backup();
         if on && self.dbus_service_is(target) {
             return Ok(());
         } else if on {
+            self.back_up_dbus_service()?;
             write_file(&file, &dbus_service_file(target)?)?;
-        } else if std::fs::read_to_string(&file).is_ok_and(|text| text.starts_with(SERVICE_MARK)) {
-            super::remove_file(&file).map_err(|err| tr!("Cannot remove {0}: {1}", file.display(), err))?;
         } else {
-            return Ok(());
+            let ours = std::fs::read_to_string(&file).is_ok_and(|text| text.starts_with(SERVICE_MARK));
+            let gone = file.symlink_metadata().is_err();
+            if !(ours || gone && backup.exists()) {
+                return Ok(());
+            }
+            if ours {
+                super::remove_file(&file).map_err(|err| tr!("Cannot remove {0}: {1}", file.display(), err))?;
+            }
+            if backup.exists() {
+                std::fs::rename(&backup, &file).map_err(|err| tr!("Cannot write {0}: {1}", file.display(), err))?;
+            }
         }
         // dbus-daemon notices on its own; dbus-broker only when told.
         self.run(
@@ -539,6 +577,82 @@ mod tests {
         assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), other, "default off keeps it");
         linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
         assert!(std::fs::read_to_string(home.join(SERVICE)).unwrap().contains("--file-manager1"), "default on replaces it");
+    }
+
+    const BACKUP: &str = ".local/share/dbus-1/services/org.freedesktop.FileManager1.service.lumen-backup";
+    const OTHER: &str = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/nemo\n";
+
+    fn with_other_service(name: &str, other: &[u8]) -> (Linux, PathBuf) {
+        let (linux, home) = installed(name);
+        std::fs::create_dir_all(home.join(SERVICE).parent().unwrap()).unwrap();
+        std::fs::write(home.join(SERVICE), other).unwrap();
+        (linux, home)
+    }
+
+    #[test]
+    fn default_on_keeps_a_copy_of_another_managers_service_file_and_off_gives_it_back() {
+        let other = b"[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/nemo --\xff\n";
+        let (linux, home) = with_other_service("setup-linux-dbus-backup", other);
+        linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        assert!(std::fs::read_to_string(home.join(SERVICE)).unwrap().starts_with(SERVICE_MARK), "Lumen's file is in place");
+        assert_eq!(std::fs::read(home.join(BACKUP)).unwrap(), other, "the other file is kept, byte for byte");
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read(home.join(SERVICE)).unwrap(), other, "off gives it back as it was");
+        assert!(!home.join(BACKUP).exists(), "and the copy is gone");
+        assert!(!linux.read().default);
+    }
+
+    #[test]
+    fn the_backup_is_never_replaced_by_lumens_own_file() {
+        let (linux, home) = with_other_service("setup-linux-dbus-backup-twice", OTHER.as_bytes());
+        let on = Switches { default: true, ..Switches::default() };
+        linux.apply(on).unwrap();
+        // On again, with the file Lumen's, and a Modify of another switch.
+        linux.apply(on).unwrap();
+        linux.apply(Switches { path: true, ..on }).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(BACKUP)).unwrap(), OTHER);
+        // Off and on again: the same cycle.
+        linux.apply(Switches::default()).unwrap();
+        linux.apply(on).unwrap();
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), OTHER);
+        assert!(!home.join(BACKUP).exists());
+    }
+
+    #[test]
+    fn a_second_foreign_file_over_an_existing_backup_is_not_overwritten() {
+        let (linux, home) = with_other_service("setup-linux-dbus-backup-clash", OTHER.as_bytes());
+        let on = Switches { default: true, ..Switches::default() };
+        linux.apply(on).unwrap();
+        // Another manager replaces Lumen's file while the first one is kept.
+        let newer = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/dolphin\n";
+        std::fs::write(home.join(SERVICE), newer).unwrap();
+        let err = linux.apply(on).unwrap_err();
+        assert!(err.contains(BACKUP), "{err}");
+        assert_eq!(std::fs::read_to_string(home.join(BACKUP)).unwrap(), OTHER, "the kept copy stays");
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), newer, "nothing is lost: the newer file stays too");
+        // Off leaves a file that is not Lumen's, and the copy, alone.
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), newer);
+        assert_eq!(std::fs::read_to_string(home.join(BACKUP)).unwrap(), OTHER);
+    }
+
+    #[test]
+    fn default_on_without_another_service_file_makes_no_backup() {
+        let (linux, home) = installed("setup-linux-dbus-no-backup");
+        linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        assert!(home.join(SERVICE).is_file());
+        assert!(!home.join(BACKUP).exists());
+    }
+
+    #[test]
+    fn off_gives_the_backup_back_even_when_lumens_file_was_deleted_by_hand() {
+        let (linux, home) = with_other_service("setup-linux-dbus-backup-deleted", OTHER.as_bytes());
+        linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        std::fs::remove_file(home.join(SERVICE)).unwrap();
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), OTHER);
+        assert!(!home.join(BACKUP).exists());
     }
 
     #[test]

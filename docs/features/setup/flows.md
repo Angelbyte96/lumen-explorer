@@ -199,7 +199,7 @@ sequenceDiagram
     B->>D: FileManager1.ShowItems(uris, startup_id)
     D->>F: arranca el servicio por el .service que escribio Setup
     F->>F: show_items: una Launch por carpeta, con la primera entrada seleccionada
-    F->>N: lanza lumen CARPETA --select=NOMBRE (DESKTOP_STARTUP_ID y XDG_ACTIVATION_TOKEN)
+    F->>N: lanza lumen CARPETA --select=NOMBRE (hasta 8 por llamada; DESKTOP_STARTUP_ID y XDG_ACTIVATION_TOKEN solo en la primera)
     N-->>P: ventana con la carpeta y el archivo seleccionado
     F->>F: tras 10 s sin llamadas, sale
 ```
