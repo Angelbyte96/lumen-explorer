@@ -1513,6 +1513,8 @@ pub struct LumenApp {
     /// Whether the window is maximized, saved when Lumen closes. `window`
     /// keeps the restored size meanwhile.
     maximized: bool,
+    /// The zoom of the last frame, to tell the frame where it changes.
+    window_zoom: Option<f32>,
     path_popup: PathPopup,
     /// Files' own icons (an .exe's), loaded off the UI thread.
     file_icons: crate::ui::file_icons::FileIcons,
@@ -1719,6 +1721,7 @@ impl LumenApp {
             saved: Config::default(),
             window: None,
             maximized: false,
+            window_zoom: None,
             path_popup: PathPopup::default(),
             file_icons: Default::default(),
             thumbnails: Default::default(),
@@ -3332,12 +3335,22 @@ impl LumenApp {
     fn end_frame(&mut self, ctx: &egui::Context) {
         // The size is kept unzoomed: the window opens before the Font Size's
         // zoom applies, so a zoomed size would grow (or shrink) it on every start.
-        let (inner, maximized, zoom) = ctx.input(|i| {
-            let native = i.viewport().native_pixels_per_point.unwrap_or(i.pixels_per_point);
-            (i.viewport().inner_rect, i.viewport().maximized, i.pixels_per_point / native)
+        let (inner, maximized, scale) = ctx.input(|i| {
+            (i.viewport().inner_rect, i.viewport().maximized, (i.pixels_per_point, i.viewport().native_pixels_per_point))
         });
+        // The zoom is the screen scale over the native one. Without a usable
+        // native scale (not reported, 0, not finite), egui's own zoom factor is
+        // the same number: pixels_per_point is the native scale times it.
+        let zoom = match scale {
+            (ppp, Some(native)) if native.is_finite() && native > 0.0 && ppp.is_finite() => ppp / native,
+            _ => ctx.zoom_factor(),
+        };
         self.maximized = maximized.unwrap_or(self.maximized);
-        if let Some(rect) = inner.filter(|_| !self.maximized) {
+        // The frame where the zoom changes brings a rect still in the points
+        // of the previous zoom: it is skipped, the next frame has the right one.
+        let zoom_changed = self.window_zoom.is_some_and(|before| (before - zoom).abs() > 1e-4);
+        self.window_zoom = Some(zoom);
+        if let Some(rect) = inner.filter(|_| !self.maximized && !zoom_changed && zoom.is_finite() && zoom > 0.0) {
             self.window = Some([rect.width() * zoom, rect.height() * zoom]);
         }
         self.save_settings(false);
@@ -8047,6 +8060,62 @@ mod tests {
         }
         let [w, h] = app.window.unwrap();
         assert!((w - 960.0).abs() < 0.01 && (h - 640.0).abs() < 0.01, "{w}x{h}");
+    }
+
+    /// One `end_frame` with the zoom factor `zoom`, the window's `inner` size
+    /// and the native scale `native` (None: the viewport does not report it).
+    fn zoomed_end_frame(ctx: &egui::Context, app: &mut LumenApp, zoom: f32, native: Option<f32>, inner: egui::Vec2) {
+        ctx.set_zoom_factor(zoom);
+        let mut input = egui::RawInput::default();
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.native_pixels_per_point = native;
+        info.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, inner));
+        info.maximized = Some(false);
+        let mut output = ctx.run_ui(input, |ui| app.end_frame(ui.ctx()));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn the_frame_where_the_zoom_changes_does_not_save_a_mis_scaled_size() {
+        let (ctx, mut app, _) = app_in("app-window-zoom-change");
+        zoomed_end_frame(&ctx, &mut app, 1.0, Some(1.25), egui::vec2(1200.0, 800.0));
+        assert_eq!(app.window, Some([1200.0, 800.0]), "zoom 1: the size as it is");
+        // The zoom becomes 0.8, but the rect still comes in the old zoom's points.
+        zoomed_end_frame(&ctx, &mut app, 0.8, Some(1.25), egui::vec2(1200.0, 800.0));
+        assert_eq!(app.window, Some([1200.0, 800.0]), "the changing frame keeps the size it had");
+        // The next frame brings the rect in the new points: 1500x1000 zoomed = 1200x800.
+        zoomed_end_frame(&ctx, &mut app, 0.8, Some(1.25), egui::vec2(1500.0, 1000.0));
+        let [w, h] = app.window.unwrap();
+        assert!((w - 1200.0).abs() < 0.01 && (h - 800.0).abs() < 0.01, "{w}x{h}");
+    }
+
+    #[test]
+    fn without_a_native_scale_the_zoom_factor_still_unzooms_the_size() {
+        let (ctx, mut app, _) = app_in("app-window-no-native");
+        zoomed_end_frame(&ctx, &mut app, 0.8, None, egui::vec2(1200.0, 800.0));
+        zoomed_end_frame(&ctx, &mut app, 0.8, None, egui::vec2(1200.0, 800.0));
+        let [w, h] = app.window.unwrap();
+        assert!((w - 960.0).abs() < 0.01 && (h - 640.0).abs() < 0.01, "{w}x{h}");
+    }
+
+    #[test]
+    fn a_zoom_of_one_keeps_the_size_as_it_is_with_or_without_a_native_scale() {
+        let (ctx, mut app, _) = app_in("app-window-zoom-one");
+        zoomed_end_frame(&ctx, &mut app, 1.0, Some(2.0), egui::vec2(900.0, 600.0));
+        assert_eq!(app.window, Some([900.0, 600.0]));
+        zoomed_end_frame(&ctx, &mut app, 1.0, None, egui::vec2(800.0, 500.0));
+        assert_eq!(app.window, Some([800.0, 500.0]));
+    }
+
+    #[test]
+    fn a_zero_or_non_finite_native_scale_never_saves_infinity_or_nan() {
+        let (ctx, mut app, _) = app_in("app-window-bad-native");
+        zoomed_end_frame(&ctx, &mut app, 1.0, Some(1.0), egui::vec2(900.0, 600.0));
+        for bad in [0.0, f32::NAN, f32::INFINITY, -1.0] {
+            zoomed_end_frame(&ctx, &mut app, 1.0, Some(bad), egui::vec2(700.0, 500.0));
+            let [w, h] = app.window.unwrap();
+            assert!(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0, "native {bad}: {w}x{h}");
+        }
     }
 
     #[test]
