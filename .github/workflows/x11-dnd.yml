@@ -23,4 +23,6 @@ jobs:
       - name: Build
         run: cargo build --locked
       - name: Drag and drop with a GTK app on X11
+        # Each case waits a few seconds at most: a stuck one fails fast, not at the job's limit.
+        timeout-minutes: 8
         run: scripts/test-x11-dnd.sh target/debug/lumen
