@@ -5,14 +5,17 @@ GTK carries its own XDND implementation, the one Nautilus and most Linux apps
 use, so scripts/test-x11-dnd.sh drives a drag between it and Lumen under Xvfb.
 
     x11-dnd-peer.py target OUT X Y
-        A 300x300 window at X,Y that takes files (text/uri-list). The first drop
-        writes "<action> <uri>" lines to OUT, then the app quits.
+        A 300x300 window at X,Y that takes files (text/uri-list). Writes "over"
+        to OUT when a drag moves over it (so a case that expects nothing can
+        tell the drag arrived), then "<action> <uri>" for each file of the drop
+        and quits.
     x11-dnd-peer.py source FILE X Y OUT [copy-only]
-        A 300x300 window at X,Y that drags FILE out as a text/uri-list. When the
-        drag ends, writes "<action>" (what the target did, or "none") to OUT and
-        quits. With copy-only the drag offers a copy and nothing else (its
-        XdndActionList is COPY alone), as a browser's download or a read-only
-        place does: a target must not move the file, nor answer a move.
+        A 300x300 window at X,Y that drags FILE out as a text/uri-list. Writes
+        "began" to OUT when the drag begins, then "<action>" (what the target
+        did, or "none") when it ends and quits. With copy-only the drag offers a
+        copy and nothing else (its XdndActionList is COPY alone), as a browser's
+        download or a read-only place does: a target must not move the file, nor
+        answer a move.
     x11-dnd-peer.py close
         Asks every top-level window that names an XdndProxy (Lumen's) to close,
         as a window manager's close button does (WM_DELETE_WINDOW), so Lumen
@@ -55,20 +58,34 @@ def window(x, y, title):
     return win
 
 
+def note(out, text):
+    """Appends one line to OUT: the report of what the drag did here."""
+    with open(out, "a") as f:
+        f.write(text + "\n")
+
+
 def target(out, x, y):
     win = window(x, y, "dnd-peer-target")
     area = Gtk.EventBox()
     area.drag_dest_set(Gtk.DestDefaults.ALL, [URI_LIST], ACTIONS)
+    moved = []
+
+    def motion(_widget, _context, _x, _y, _time):
+        # The drag arrived: a case that expects no drop still knows it did.
+        if not moved:
+            moved.append(True)
+            note(out, "over")
+        return True
 
     def received(_widget, context, _x, _y, data, _info, time):
         uris = data.get_uris() or []
         action = action_name(context.get_selected_action())
-        with open(out, "w") as f:
-            for uri in uris:
-                f.write(f"{action} {uri}\n")
+        for uri in uris:
+            note(out, f"{action} {uri}")
         Gtk.drag_finish(context, bool(uris), False, time)
         GLib.timeout_add(200, Gtk.main_quit)
 
+    area.connect("drag-motion", motion)
     area.connect("drag-data-received", received)
     win.add(area)
     win.show_all()
@@ -83,6 +100,10 @@ def source(path, x, y, out, copy_only):
 
     def get(_widget, _context, data, _info, _time):
         data.set_uris([uri])
+
+    def began(_widget, _context):
+        # The drag really started: no case passes just because the peer died.
+        note(out, "began")
 
     def ended(_widget, context):
         # drag-end comes before the target's finish is known on a failed drop;
@@ -99,11 +120,11 @@ def source(path, x, y, out, copy_only):
         if done:
             return
         done.append(action)
-        with open(out, "w") as f:
-            f.write(action + "\n")
+        note(out, action)
         GLib.timeout_add(200, Gtk.main_quit)
 
     area.connect("drag-data-get", get)
+    area.connect("drag-begin", began)
     area.connect("drag-failed", failed)
     area.connect("drag-end", ended)
     win.add(area)

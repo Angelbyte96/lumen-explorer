@@ -22,6 +22,14 @@
 //! status. During such a drag the source holds the pointer: winit and egui get
 //! no pointer events, so the position here is the only one there is.
 //!
+//! A drag carried inside Lumen that leaves the window becomes one as well: the
+//! thread owns `XdndSelection` on a hidden window of its own and answers for
+//! the files (`text/uri-list`, the document portal's kinds, the paths as text,
+//! `TARGETS`). It asks the server for a time, finds the target under the root
+//! pointer (`XdndAware`, through `XdndProxy`), and sends `XdndEnter`,
+//! `XdndPosition` (one in flight, the newest after its status), `XdndDrop` only
+//! where a status accepted, or `XdndLeave`; Escape and a deadline end it.
+//!
 //! What the source allows is its `XdndActionList`, read when the drag enters,
 //! and then the action each position suggests: a copy-only source is never
 //! answered with a move (Lumen takes the same keys as Windows: a copy). A hover
@@ -40,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, WindowClass,
@@ -50,6 +58,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::drag::{Drag, Keys};
 use crate::fs::transfer::Mode;
+use crate::portal::Transfer;
 use crate::ui::dnd::Outside;
 use crate::wayland_dnd::parse_uri_list;
 
@@ -69,6 +78,13 @@ x11rb::atom_manager! {
         XdndActionCopy,
         XdndActionMove,
         INCR,
+        TARGETS: b"TARGETS",
+        UTF8_STRING: b"UTF8_STRING",
+        TEXT_PLAIN: b"text/plain",
+        TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
+        PORTAL_FILE_TRANSFER: b"application/vnd.portal.filetransfer",
+        PORTAL_FILES: b"application/vnd.portal.files",
+        LUMEN_TIME: b"LUMEN_TIME",
         URI_LIST: b"text/uri-list",
         LUMEN_DND: b"LUMEN_DND",
     }
@@ -594,15 +610,400 @@ impl Drags {
     }
 }
 
+// -- dragging entries out to another app -------------------------------------
+
+/// How often the thread looks at the pointer while a drag out runs: the frames
+/// no longer carry it, and this is a frame of its own.
+const OUT_TICK: Duration = Duration::from_millis(16);
+/// A source whose drop is never finished, or whose last position is never
+/// answered after the release, must not hold `XdndSelection` forever. A drag
+/// still held by the user is not subject to it.
+const OUT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How deep the walk from the root for the window under the pointer goes.
+const MAX_CHAIN: usize = 16;
+
+/// A window of the chain under the pointer, as far as a drag out is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Link {
+    window: u32,
+    /// Its `XdndAware` version, when it has one.
+    aware: Option<u32>,
+    /// Its `XdndProxy`, when it names one.
+    proxy: Option<u32>,
+}
+
+/// The window an out drag talks to: the deepest one under the pointer that
+/// takes a drop, and the proxy its messages go to instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Target {
+    /// The window that takes the drop.
+    window: u32,
+    /// Where the messages go: `window`, or the window its `XdndProxy` names.
+    /// Both are kept to tell a status of this target from a stale one: a target
+    /// answers with its own window, a proxy that stands in for one with itself.
+    dest: u32,
+    /// The version spoken: ours or the target's, whichever is lower.
+    version: u32,
+}
+
+/// The target in `chain` (root first): the deepest window that has `XdndAware`.
+fn target_in(chain: &[Link]) -> Option<Target> {
+    chain.iter().rev().find_map(|link| {
+        link.aware.map(|aware| Target {
+            window: link.window,
+            dest: link.proxy.filter(|&proxy| proxy != 0).unwrap_or(link.window),
+            version: aware.min(VERSION),
+        })
+    })
+}
+
+/// A root-window position packed for an `XdndPosition`: x in the high half, y
+/// in the low one, two's complement, though the protocol calls them unsigned.
+fn pack(at: (i32, i32)) -> u32 {
+    ((at.0 as u32) & 0xffff) << 16 | ((at.1 as u32) & 0xffff)
+}
+
+/// The data words of an `XdndEnter`: our source window, the version spoken
+/// (the target's at most, ours) with bit 0 set when the types do not fit the
+/// three inline slots (they are then all in `XdndTypeList`), and those slots.
+fn enter_words(source: u32, target: Target, types: &[u32]) -> [u32; 5] {
+    let mut data = [source, (target.version << 24) | u32::from(types.len() > 3), 0, 0, 0];
+    for (slot, &atom) in data[2..].iter_mut().zip(types) {
+        *slot = atom;
+    }
+    data
+}
+
+/// The data words of an `XdndPosition`: our source window, no flags, the root
+/// pointer packed, a server time and the action suggested.
+fn position_words(source: u32, at: (i32, i32), time: u32, action: u32) -> [u32; 5] {
+    [source, 0, pack(at), time, action]
+}
+
+/// The data words of an `XdndLeave`: only our source window.
+fn leave_words(source: u32) -> [u32; 5] {
+    [source, 0, 0, 0, 0]
+}
+
+/// The data words of an `XdndDrop`: our source window and the server time.
+fn drop_words(source: u32, time: u32) -> [u32; 5] {
+    [source, 0, time, 0, 0]
+}
+
+/// Whether a target's `XdndStatus` accepted the drag: bit 0 of its second word.
+fn status_accepted(data: [u32; 5]) -> bool {
+    data[1] & 1 != 0
+}
+
+/// The action an out drag suggests from the pointer's modifier mask: Copy, or
+/// Move with Shift held (Ctrl asks for the same copy, and wins when both are).
+fn out_action(mask: u16) -> Mode {
+    let keys = keys_of(mask);
+    if keys.shift && !keys.ctrl { Mode::Move } else { Mode::Copy }
+}
+
+/// Whether the primary button is still held, from the pointer's mask: the
+/// release that ends a drag out.
+fn button_held(mask: u16) -> bool {
+    mask & u16::from(KeyButMask::BUTTON1) != 0
+}
+
+/// Where the pointer is while a drag out runs and whether the button that
+/// started it is still held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pointer {
+    at: (i32, i32),
+    mask: u16,
+    /// The window under the pointer that takes a drop.
+    target: Option<Target>,
+}
+
+/// Where the pointer of a drag out is on the root and what it suggests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spot {
+    at: (i32, i32),
+    action: Mode,
+}
+
+/// What the source decides the wire is to send, in order.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Leave the target at this window (its proxy when it has one).
+    Leave(u32),
+    Enter(Target),
+    Position { dest: u32, spot: Spot },
+    /// Let go where a status accepted: the target is to take the files.
+    Drop(u32),
+    /// The drag is over: the selection is given up.
+    End,
+}
+
+/// The drag Lumen carries out: the paths it offers, the target under the
+/// pointer and the one position the target waits for a status of.
+struct DragOut {
+    paths: Arc<Vec<PathBuf>>,
+    /// The portal transfers of these paths, one per request, as on Wayland.
+    transfer: Arc<Transfer>,
+    /// When the button came up, if it did: a target that never answers the
+    /// last position must not hold the selection forever.
+    released_at: Option<Instant>,
+    /// When the drop went, if it did: the `XdndFinished` is waited for a while
+    /// and then given up on.
+    dropped_at: Option<Instant>,
+    /// A server time to own the selection and time the positions with.
+    time: u32,
+    /// The time was asked of the server and is on its way (`PropertyNotify`).
+    waiting: bool,
+    /// The server told a time: the selection can be owned.
+    ready: bool,
+    /// The selection is owned, with its type and action lists on our window.
+    owned: bool,
+    /// The target under the pointer.
+    target: Option<Target>,
+    /// The newest position the pointer asked for, not sent yet.
+    wanted: Option<Spot>,
+    /// The position the target waits for the status of.
+    sent: Option<Spot>,
+    /// The last position sent: the same one is not sent twice.
+    last: Option<Spot>,
+    /// The last status accepted the drag.
+    accepted: bool,
+    /// The button is up, and a drop or a leave is still owed.
+    released: bool,
+    /// The drop was sent: waiting for `XdndFinished` (or the deadline).
+    dropped: bool,
+}
+
+impl DragOut {
+    fn new(paths: Vec<PathBuf>) -> DragOut {
+        DragOut {
+            paths: Arc::new(paths),
+            transfer: Arc::new(Transfer::new()),
+            released_at: None,
+            dropped_at: None,
+            time: 0,
+            waiting: false,
+            ready: false,
+            owned: false,
+            target: None,
+            wanted: None,
+            sent: None,
+            last: None,
+            accepted: false,
+            released: false,
+            dropped: false,
+        }
+    }
+
+    /// The target under the pointer is `at` (with the keys held), or `None`:
+    /// leave the target before, enter and move to the new one, or move over the
+    /// same one. Only one position is in flight at a time: the newest waits for
+    /// its status, and the same spot is never sent twice.
+    fn aimed(&mut self, at: Option<(Target, Spot)>) -> Vec<Step> {
+        if self.dropped || self.released {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let Some((target, spot)) = at else {
+            if let Some(old) = self.target.take() {
+                self.sent = None;
+                self.wanted = None;
+                self.last = None;
+                self.accepted = false;
+                out.push(Step::Leave(old.dest));
+            }
+            return out;
+        };
+        if self.target != Some(target) {
+            if let Some(old) = self.target.replace(target) {
+                out.push(Step::Leave(old.dest));
+                self.accepted = false;
+                self.sent = None;
+                self.wanted = None;
+                self.last = None;
+            }
+            out.push(Step::Enter(target));
+        }
+        self.wanted = Some(spot);
+        out.extend(self.send_wanted(target.dest));
+        out
+    }
+
+    /// The position the pointer asked for, when the target waits for no other:
+    /// the same spot is never sent twice.
+    fn send_wanted(&mut self, dest: u32) -> Vec<Step> {
+        if self.sent.is_some() {
+            return Vec::new();
+        }
+        let Some(spot) = self.wanted else { return Vec::new() };
+        if self.last == Some(spot) {
+            return Vec::new();
+        }
+        self.wanted = None;
+        self.sent = Some(spot);
+        self.last = Some(spot);
+        vec![Step::Position { dest, spot }]
+    }
+
+    /// Whether the drop goes to the target, now that the button is up and no
+    /// status is on its way: accepted, or a leave and the end.
+    fn decide(&mut self) -> Vec<Step> {
+        let Some(target) = self.target else { return vec![Step::End] };
+        if self.accepted {
+            self.dropped = true;
+            self.dropped_at = Some(Instant::now());
+            return vec![Step::Drop(target.dest)];
+        }
+        self.target = None;
+        vec![Step::Leave(target.dest), Step::End]
+    }
+
+    /// The status of the position in flight: the next one, the newest position
+    /// sent after it, or the release the status was waited for.
+    fn statused(&mut self, accepted: bool) -> Vec<Step> {
+        if self.dropped {
+            return Vec::new();
+        }
+        self.sent = None;
+        self.accepted = accepted;
+        if self.released {
+            return self.decide();
+        }
+        match self.target {
+            Some(target) => self.send_wanted(target.dest),
+            None => Vec::new(),
+        }
+    }
+
+    /// The button is up: the drop goes to a target whose last status accepted,
+    /// a leave to one that refused, and nothing over no target.
+    fn release(&mut self) -> Vec<Step> {
+        if self.released || self.dropped {
+            return Vec::new();
+        }
+        self.released = true;
+        self.released_at = Some(Instant::now());
+        if self.sent.is_some() {
+            // The status of the last position decides what a drop would be.
+            return Vec::new();
+        }
+        self.decide()
+    }
+
+    /// Escape mid-drag: leave the target, if any, and end.
+    fn cancel(&mut self) -> Vec<Step> {
+        // A drop that was sent is not left again: the target has the files.
+        if self.dropped {
+            return vec![Step::End];
+        }
+        let mut out = Vec::new();
+        if let Some(target) = self.target.take() {
+            out.push(Step::Leave(target.dest));
+        }
+        out.push(Step::End);
+        out
+    }
+
+    /// Whether the drag waits past `OUT_TIMEOUT` for a target that will not
+    /// answer: after the release or after the drop.
+    fn overdue(&self, now: Instant) -> bool {
+        // A drag still in the hand of the user is not late; one that waits for
+        // a target to finish its drop, or for a status after the release, is.
+        let waiting = self.dropped_at.or(self.released_at);
+        waiting.is_some_and(|since| now.saturating_duration_since(since) >= OUT_TIMEOUT)
+    }
+
+    /// Whether `data[0]` of a status or a finished names this drag's target.
+    fn is_target(&self, window: u32) -> bool {
+        self.target.is_some_and(|target| window == target.window || window == target.dest)
+    }
+}
+
+/// The X11 target names that carry `kind`, the mime a Wayland receiver knows:
+/// GTK asks `UTF8_STRING` and `STRING` where Wayland says the text kinds, and a
+/// browser asks the portal kinds by their own names.
+fn targets_for(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "text/uri-list" => &["text/uri-list"],
+        "text/plain;charset=utf-8" => &["text/plain;charset=utf-8", "UTF8_STRING"],
+        "text/plain" => &["text/plain", "STRING"],
+        kind if kind == crate::portal::FILE_TRANSFER => &["application/vnd.portal.filetransfer"],
+        kind if kind == crate::portal::FILES => &["application/vnd.portal.files"],
+        _ => &[],
+    }
+}
+
+/// The atom of an X11 target name, as this client interns it.
+fn name_atom(atoms: &Atoms, name: &str) -> u32 {
+    match name {
+        "text/uri-list" => atoms.URI_LIST,
+        "text/plain;charset=utf-8" => atoms.TEXT_PLAIN_UTF8,
+        "text/plain" => atoms.TEXT_PLAIN,
+        "UTF8_STRING" => atoms.UTF8_STRING,
+        // The one atom X defines itself.
+        "STRING" => u32::from(AtomEnum::STRING),
+        "TARGETS" => atoms.TARGETS,
+        _ if name == crate::portal::FILE_TRANSFER => atoms.PORTAL_FILE_TRANSFER,
+        _ if name == crate::portal::FILES => atoms.PORTAL_FILES,
+        _ => 0,
+    }
+}
+
+/// What a drag out offers: every target of every kind `wayland_dnd` offers, in
+/// its order, each atom naming the kind whose payload answers it (a target has
+/// one kind, several targets may share one).
+fn offers(atoms: &Atoms) -> Vec<(u32, &'static str)> {
+    let mut found: Vec<(u32, &'static str)> = Vec::new();
+    for kind in crate::wayland_dnd::OFFERED {
+        for name in targets_for(kind) {
+            let atom = name_atom(atoms, name);
+            if atom != 0 && !found.iter().any(|(seen, _)| *seen == atom) {
+                found.push((atom, kind));
+            }
+        }
+    }
+    found
+}
+
+/// The targets a `TARGETS` request is answered with: `TARGETS` itself and
+/// every target offered.
+fn targets_reply(kinds: &[(u32, &'static str)], targets: u32) -> Vec<u32> {
+    let mut out = vec![targets];
+    for &(atom, _) in kinds {
+        if !out.contains(&atom) {
+            out.push(atom);
+        }
+    }
+    out
+}
+
+/// Whether a payload fits one property request: the header is 24 bytes, and the
+/// server's maximum request length is the rest. Nothing is sent in increments
+/// (`INCR`), as Lumen's own dropping side refuses an incremental list too: a
+/// payload past this is refused whole.
+fn fits(payload: usize, maximum: usize) -> bool {
+    payload.saturating_add(24) <= maximum
+}
+
 /// The X side: the connection and what it made.
 struct Wire {
     conn: RustConnection,
     atoms: Atoms,
     root: u32,
-    /// The hidden window that takes the messages.
+    /// The hidden window that takes the messages of a drag in.
     proxy: u32,
+    /// The hidden window that owns `XdndSelection` and is named by our drag
+    /// out: its own time and type and action lists live on it.
+    source: u32,
     /// winit's window.
     window: u32,
+    /// Every target a drag out offers, in preference order.
+    types: Vec<u32>,
+    /// What each offered target answers: several targets may name one kind
+    /// (`UTF8_STRING` and the text kind it stands for).
+    kinds: Vec<(u32, &'static str)>,
+    /// The most one property request may carry, from the server's setup.
+    max_request: usize,
 }
 
 /// What a half-made proxy left behind, undone when it stops short: a hidden
@@ -613,6 +1014,7 @@ struct Undone<'a> {
     window: u32,
     xdnd_proxy: Option<u32>,
     proxy: Option<u32>,
+    source: Option<u32>,
 }
 
 impl Drop for Undone<'_> {
@@ -622,6 +1024,9 @@ impl Drop for Undone<'_> {
         }
         if let Some(proxy) = self.proxy {
             let _ = self.conn.destroy_window(proxy);
+        }
+        if let Some(source) = self.source {
+            let _ = self.conn.destroy_window(source);
         }
         let _ = self.conn.flush();
     }
@@ -633,6 +1038,8 @@ struct Shared {
     /// winit's window.
     window: u32,
     drags: Mutex<Drags>,
+    /// The drag Lumen carries out, while it is going.
+    out: Mutex<Option<DragOut>>,
     /// Set by the thread once connected.
     wire: OnceLock<Wire>,
     /// Whether the thread still serves the wire: a frame must not answer through
@@ -642,7 +1049,56 @@ struct Shared {
 
 impl Shared {
     fn new(window: u32, ctx: egui::Context) -> Shared {
-        Shared { ctx, window, drags: Mutex::new(Drags::default()), wire: OnceLock::new(), alive: AtomicBool::new(true) }
+        Shared {
+            ctx,
+            window,
+            drags: Mutex::new(Drags::default()),
+            out: Mutex::new(None),
+            wire: OnceLock::new(),
+            alive: AtomicBool::new(true),
+        }
+    }
+
+    /// Whether a drag out is going: the pointer and the selection are its.
+    fn out_running(&self) -> bool {
+        self.out.lock().is_ok_and(|out| out.is_some())
+    }
+
+    /// Hands `paths` to another app: asks the server for the time the
+    /// selection is taken at, which the thread finishes when it arrives. The
+    /// frames hand egui's own drag off only once this took.
+    fn begin_out(&self, paths: Vec<PathBuf>) -> bool {
+        let Some(wire) = self.wire.get() else { return false };
+        let Ok(mut out) = self.out.lock() else { return false };
+        let mut drag = DragOut::new(paths);
+        drag.waiting = true;
+        *out = Some(drag);
+        if !wire.request_time() {
+            *out = None;
+            return false;
+        }
+        // The property change must reach the server: its PropertyNotify wakes
+        // the thread, which owns the selection next.
+        wire.flush();
+        drop(out);
+        self.ctx.request_repaint();
+        true
+    }
+
+    /// Escape during a drag out: leave the target, if any, and give up the
+    /// selection. A dropped drag is not left again.
+    fn cancel_out(&self) {
+        let Some(wire) = self.wire.get() else { return };
+        let Ok(mut out) = self.out.lock() else { return };
+        let Some(drag) = out.as_mut() else { return };
+        let steps = drag.cancel();
+        let end = wire.apply_steps(drag, &steps);
+        let time = drag.time;
+        if end {
+            *out = None;
+            wire.give_up_selection(time);
+            wire.flush();
+        }
     }
 
     /// Does what the state decided of the wire. Returns what the state decided
@@ -700,6 +1156,10 @@ impl Drop for End<'_> {
 #[derive(Default)]
 pub struct Receiver {
     state: Setup,
+    /// Escape was pressed in the frame's raw input: a drag out in progress is
+    /// cancelled by it. Read before egui's own widgets run, because egui takes
+    /// Escape to close its popups and the event is gone by the end of the frame.
+    escape: bool,
 }
 
 #[derive(Default)]
@@ -719,6 +1179,8 @@ struct Worker {
     /// The drag the frame that was just drawn saw, with its list read: `answer`
     /// speaks for that one only.
     seen: Option<u64>,
+    /// A drag out could not be started: not tried again for this window.
+    out_failed: bool,
 }
 
 impl Receiver {
@@ -776,10 +1238,54 @@ impl Receiver {
         worker.shared.dispatch(out);
     }
 
-    /// After the list is drawn. Dragging files out of Lumen on X11 is not
-    /// there yet: nothing is handed over.
-    pub fn carry_out(&mut self, _ctx: &egui::Context) -> bool {
-        false
+    /// After the list is drawn: when an entry carried inside Lumen is leaving
+    /// (past the window's edge, or Alt held, as on Wayland), hands it to another
+    /// app as an XDND v5 drag out, once per press, and ends egui's own drag.
+    /// Returns whether it did. During the drag out the frames read Escape to
+    /// cancel it; the thread finds the release under the pointer.
+    pub fn carry_out(&mut self, ctx: &egui::Context) -> bool {
+        let escape = std::mem::take(&mut self.escape);
+        let Setup::Running(worker) = &mut self.state else { return false };
+        if !worker.shared.alive.load(Ordering::Relaxed) {
+            return false;
+        }
+        if worker.shared.out_running() {
+            if escape {
+                worker.shared.cancel_out();
+            }
+            return false;
+        }
+        if worker.out_failed {
+            return false;
+        }
+        let Some(drag) = crate::ui::dnd::carried_inside(ctx) else { return false };
+        if !crate::wayland_dnd::leaving(ctx) {
+            return false;
+        }
+        // egui keeps the drag until the drag out is really going: the release
+        // is still its own, and handing it off before owning the selection
+        // would lose the files.
+        if worker.shared.begin_out(drag.paths) {
+            crate::ui::dnd::hand_off(ctx);
+            true
+        } else if worker.shared.wire.get().is_none() {
+            // The thread has not connected yet: look again soon.
+            ctx.request_repaint_after(TICK);
+            false
+        } else {
+            eprintln!("[lumen] dragging files out is off: the selection could not be asked for");
+            worker.out_failed = true;
+            false
+        }
+    }
+
+    /// The frame's raw input, before egui's widgets run: an Escape press is
+    /// remembered so `carry_out` can cancel a drag out with it (egui closes its
+    /// own popups with Escape and the event is consumed before the frame ends).
+    pub fn escape(&mut self, raw_input: &egui::RawInput) {
+        if raw_input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })) {
+            self.escape = true;
+        }
     }
 
     /// Stops the thread, which takes `XdndProxy` off winit's window and
@@ -805,7 +1311,7 @@ impl Worker {
             std::thread::Builder::new().name("lumen-x11-dnd".into()).spawn(move || run(shared, stop))
         };
         match thread {
-            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None }),
+            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None, out_failed: false }),
             Err(err) => {
                 eprintln!("[lumen] drag and drop from other apps is off: {err}");
                 Setup::Off
@@ -820,30 +1326,50 @@ impl Wire {
     /// behind would take every later drag and answer none.
     fn connect(window: u32) -> Result<Wire, Box<dyn std::error::Error>> {
         let (conn, screen) = x11rb::connect(None)?;
-        let mut undone = Undone { conn: &conn, window, xdnd_proxy: None, proxy: None };
+        let mut undone = Undone { conn: &conn, window, xdnd_proxy: None, proxy: None, source: None };
         let atoms = Atoms::new(&conn)?.reply()?;
         let root = conn.setup().roots.get(screen).ok_or("no screen")?.root;
         let proxy = conn.generate_id()?;
         undone.proxy = Some(proxy);
-        // Input only, 1x1, never mapped: it exists to be named.
+        // The window a drag out owns the selection with: its own, so the proxy
+        // above keeps its mask for a drag in (a source that dies is watched on
+        // the same window a drag out writes its properties to).
+        let source = conn.generate_id()?;
+        undone.source = Some(source);
+        // Input only, 1x1, never mapped: they exist to be named and written to.
         conn.create_window(0, proxy, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?;
+        conn.create_window(0, source, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?;
+        // The time a drag out starts with is the one of a property change here.
+        conn.change_window_attributes(source, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY))?;
         conn.change_property32(PropMode::REPLACE, proxy, atoms.XdndAware, AtomEnum::ATOM, &[VERSION])?;
         conn.change_property32(PropMode::REPLACE, proxy, atoms.XdndProxy, AtomEnum::WINDOW, &[proxy])?;
+        // A target that follows a source's proxy reaches this one and no other.
+        conn.change_property32(PropMode::REPLACE, source, atoms.XdndProxy, AtomEnum::WINDOW, &[source])?;
         // A source reads this on the window under the pointer, then checks that the proxy names itself.
         conn.change_property32(PropMode::REPLACE, window, atoms.XdndProxy, AtomEnum::WINDOW, &[proxy])?.check()?;
         undone.xdnd_proxy = Some(atoms.XdndProxy);
         conn.flush()?;
+        let kinds = offers(&atoms);
+        let types = kinds.iter().map(|(atom, _)| *atom).collect();
+        let max_request = conn.maximum_request_bytes();
         // Whole: there is nothing left to undo.
         undone.xdnd_proxy = None;
         undone.proxy = None;
+        undone.source = None;
         drop(undone);
-        Ok(Wire { conn, atoms, root, proxy, window })
+        Ok(Wire { conn, atoms, root, proxy, source, window, types, kinds, max_request })
     }
 
     /// Undoes what `connect` made: winit's window no longer names a window that
-    /// is gone, and the hidden one is destroyed.
+    /// is gone, and the hidden ones are destroyed.
     fn undo(&self) {
-        drop(Undone { conn: &self.conn, window: self.window, xdnd_proxy: Some(self.atoms.XdndProxy), proxy: Some(self.proxy) });
+        drop(Undone {
+            conn: &self.conn,
+            window: self.window,
+            xdnd_proxy: Some(self.atoms.XdndProxy),
+            proxy: Some(self.proxy),
+            source: Some(self.source),
+        });
     }
 
     fn actions(&self) -> Actions {
@@ -884,6 +1410,111 @@ impl Wire {
         let mask = if on { EventMask::STRUCTURE_NOTIFY } else { EventMask::NO_EVENT };
         let _ = self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(mask));
     }
+
+    /// Asks the server for a time: the `PropertyNotify` of a change on our
+    /// source window carries one, and no other request of the core protocol
+    /// hands one out. It is the time the selection is taken at and the
+    /// positions are timed with. The mask is set again each time: a drag in
+    /// that came from this very window (Lumen's own window dragged back over)
+    /// is watched by `watch`, which replaces it.
+    fn request_time(&self) -> bool {
+        let mask = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+        let _ = self.conn.change_window_attributes(self.source, &ChangeWindowAttributesAux::new().event_mask(mask));
+        self.conn.change_property8(PropMode::REPLACE, self.source, self.atoms.LUMEN_TIME, AtomEnum::STRING, b"1").is_ok()
+    }
+
+    /// Owns `XdndSelection` at `time` and puts the type and action lists on
+    /// our source window: the targets another app reads when it enters.
+    fn start_source(&self, time: u32) -> bool {
+        let copies = [self.atoms.XdndActionCopy, self.atoms.XdndActionMove];
+        let queued = self.conn.set_selection_owner(self.source, self.atoms.XdndSelection, time).is_ok()
+            && self.conn.change_property32(PropMode::REPLACE, self.source, self.atoms.XdndTypeList, AtomEnum::ATOM, &self.types).is_ok()
+            && self.conn.change_property32(PropMode::REPLACE, self.source, self.atoms.XdndActionList, AtomEnum::ATOM, &copies).is_ok();
+        self.flush();
+        queued
+    }
+
+    /// Gives the selection up: the window is no longer its owner.
+    fn give_up_selection(&self, time: u32) {
+        let _ = self.conn.set_selection_owner(x11rb::NONE, self.atoms.XdndSelection, time);
+    }
+
+    /// The kind whose payload answers an offered target.
+    fn kind_of(&self, target: u32) -> Option<&'static str> {
+        self.kinds.iter().find(|(atom, _)| *atom == target).map(|(_, kind)| *kind)
+    }
+
+    /// Sends the steps a drag out decided, in order. Returns whether the drag
+    /// is over.
+    fn apply_steps(&self, drag: &DragOut, steps: &[Step]) -> bool {
+        for step in steps {
+            match step {
+                Step::Leave(dest) => self.send(*dest, self.atoms.XdndLeave, leave_words(self.source)),
+                Step::Enter(target) => self.send(target.dest, self.atoms.XdndEnter, enter_words(self.source, *target, &self.types)),
+                Step::Position { dest, spot } => {
+                    let action = self.actions().atom(spot.action);
+                    self.send(*dest, self.atoms.XdndPosition, position_words(self.source, spot.at, drag.time, action));
+                }
+                Step::Drop(dest) => self.send(*dest, self.atoms.XdndDrop, drop_words(self.source, drag.time)),
+                Step::End => {
+                    // What came before (a leave) must go out with the end.
+                    self.flush();
+                    return true;
+                }
+            }
+        }
+        self.flush();
+        false
+    }
+
+    /// Where the pointer is, whether the button that started the drag is still
+    /// held and the window under it that takes a drop: walk down from the
+    /// root's child, through each window's child under the pointer, and take
+    /// the deepest one that has `XdndAware` (a window manager's frame has none,
+    /// its client does).
+    fn pointer(&self) -> Option<Pointer> {
+        let reply = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        if !reply.same_screen {
+            return None;
+        }
+        let mut chain = Vec::new();
+        let mut window = reply.child;
+        while window != 0 && chain.len() < MAX_CHAIN {
+            chain.push(Link { window, aware: self.aware_of(window), proxy: self.proxy_of(window) });
+            let child = self.conn.query_pointer(window).ok()?.reply().ok()?.child;
+            if child == window {
+                break;
+            }
+            window = child;
+        }
+        Some(Pointer { at: (reply.root_x as i32, reply.root_y as i32), mask: u16::from(reply.mask), target: target_in(&chain) })
+    }
+
+    /// The `XdndAware` version of a window, when it has one.
+    fn aware_of(&self, window: u32) -> Option<u32> {
+        let reply = self.conn.get_property(false, window, self.atoms.XdndAware, AtomEnum::ANY, 0, 1).ok()?.reply().ok()?;
+        reply.value32().and_then(|mut values| values.next())
+    }
+
+    /// The `XdndProxy` of a window, when it names one.
+    fn proxy_of(&self, window: u32) -> Option<u32> {
+        let reply = self.conn.get_property(false, window, self.atoms.XdndProxy, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+        reply.value32().and_then(|mut values| values.next())
+    }
+
+    /// Answers a selection conversion of a drag out: `property` 0 refuses it.
+    fn notify(&self, requestor: u32, selection: u32, target: u32, property: u32, time: u32) {
+        let event = xproto::SelectionNotifyEvent {
+            response_type: xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time,
+            requestor,
+            selection,
+            target,
+            property,
+        };
+        let _ = self.conn.send_event(false, requestor, EventMask::NO_EVENT, event);
+    }
 }
 
 /// The thread: connects, then handles the events of the connection until told to stop.
@@ -903,7 +1534,7 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         return;
     }
     let Some(wire) = shared.wire.get() else { return };
-    let mut events = Events { shared: shared.as_ref(), wire };
+    let mut events = Events { shared: &shared, wire };
     let fd = wire.conn.stream().as_raw_fd();
     while !stop.load(Ordering::Relaxed) {
         loop {
@@ -916,24 +1547,82 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        let now = Instant::now();
         // A source that never answers the list conversion must not hold the
         // drag: past the limit its position is refused and the drag forgotten.
         let out = match shared.drags.lock() {
-            Ok(mut drags) => drags.deadline(Instant::now()),
+            Ok(mut drags) => drags.deadline(now),
             Err(_) => Vec::new(),
         };
         shared.dispatch(out);
+        // The drag out is followed here: winit keeps the pointer (its implicit
+        // grab while the button is held), but only this thread asks the server
+        // where it is, whether it was let go and which window is under it.
+        source_tick(shared.as_ref(), wire, now);
         wire.flush();
+        // A drag out is followed about every frame; otherwise the slow tick.
+        let tick = if shared.out_running() { OUT_TICK } else { TICK };
         let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd, and a count of one.
-        unsafe { libc::poll(&mut ready, 1, TICK.as_millis() as i32) };
+        unsafe { libc::poll(&mut ready, 1, tick.as_millis() as i32) };
+    }
+}
+
+/// Drives the drag out of Lumen, when there is one: asks the server for the
+/// time it starts with, then follows the pointer until the button is up, a
+/// status accepts or refuses, and the drop is finished.
+fn source_tick(shared: &Shared, wire: &Wire, now: Instant) {
+    let Ok(mut out) = shared.out.lock() else { return };
+    let Some(drag) = out.as_mut() else { return };
+    if !drag.ready {
+        if !drag.waiting {
+            drag.waiting = wire.request_time();
+            if !drag.waiting {
+                eprintln!("[lumen] dragging files out is off: the display gave no time");
+                *out = None;
+            }
+        }
+        return;
+    }
+    if !drag.owned {
+        if !wire.start_source(drag.time) {
+            eprintln!("[lumen] dragging files out is off: the selection could not be owned");
+            *out = None;
+            return;
+        }
+        drag.owned = true;
+    }
+    let steps = if drag.overdue(now) {
+        // Past the limit the drag ends, dropping what is still told: a drop
+        // that was sent is not left again.
+        if drag.dropped { vec![Step::End] } else { drag.cancel() }
+    } else if drag.released || drag.dropped {
+        // Either the status of the position in flight still decides, or the
+        // target has the files and only its `XdndFinished` (or the limit) ends it.
+        Vec::new()
+    } else if let Some(pointer) = wire.pointer() {
+        // The position of this tick goes first: a target entered on the tick of
+        // the release must have a status to decide the drop with.
+        let mut steps = drag.aimed(pointer.target.map(|target| (target, Spot { at: pointer.at, action: out_action(pointer.mask) })));
+        if !button_held(pointer.mask) {
+            steps.extend(drag.release());
+        }
+        steps
+    } else {
+        Vec::new()
+    };
+    let end = wire.apply_steps(drag, &steps);
+    if end {
+        let time = drag.time;
+        *out = None;
+        wire.give_up_selection(time);
     }
 }
 
 /// The events of the connection, turned into what the state decides and what
 /// the wire is to do.
 struct Events<'a> {
-    shared: &'a Shared,
+    shared: &'a Arc<Shared>,
     wire: &'a Wire,
 }
 
@@ -951,9 +1640,19 @@ impl Events<'_> {
                     self.left(data[0]);
                 } else if message.type_ == atoms.XdndDrop {
                     self.dropped(data[0]);
+                } else if message.type_ == atoms.XdndStatus {
+                    self.status(data);
+                } else if message.type_ == atoms.XdndFinished {
+                    self.finished(data[0]);
                 }
             }
             Event::SelectionNotify(notify) => self.converted(notify),
+            // Another app converted the selection a drag out owns.
+            Event::SelectionRequest(request) => self.request(request),
+            // The time the server was asked for, for a drag out.
+            Event::PropertyNotify(notify) => self.property(notify),
+            // Another app took `XdndSelection`: our drag out is over.
+            Event::SelectionClear(clear) => self.cleared(clear),
             // A source that dies mid-drag leaves nothing to end the hover.
             Event::DestroyNotify(destroy) => self.ended(destroy.window),
             _ => {}
@@ -1062,6 +1761,106 @@ impl Events<'_> {
             Err(_) => return,
         };
         self.shared.dispatch(out);
+    }
+
+    /// A target answered the position in flight: the newest position goes
+    /// after it, or the release decides the drop.
+    fn status(&mut self, data: [u32; 5]) {
+        let Ok(mut out) = self.shared.out.lock() else { return };
+        let Some(drag) = out.as_mut() else { return };
+        // A status of a target the drag is not over any more is stale.
+        if !drag.is_target(data[0]) {
+            return;
+        }
+        let steps = drag.statused(status_accepted(data));
+        let end = self.wire.apply_steps(drag, &steps);
+        if end {
+            let time = drag.time;
+            *out = None;
+            self.wire.give_up_selection(time);
+        }
+    }
+
+    /// The target finished with the drop: the drag out is over and the
+    /// selection is given up.
+    fn finished(&mut self, window: u32) {
+        let Ok(mut out) = self.shared.out.lock() else { return };
+        let Some(drag) = out.as_ref() else { return };
+        if !drag.is_target(window) {
+            return;
+        }
+        let time = drag.time;
+        *out = None;
+        drop(out);
+        self.wire.give_up_selection(time);
+        self.wire.flush();
+    }
+
+    /// The server told the time the drag out starts at: owning `XdndSelection`
+    /// with it is the thread's next step.
+    fn property(&mut self, notify: xproto::PropertyNotifyEvent) {
+        if notify.window != self.wire.source || notify.atom != self.wire.atoms.LUMEN_TIME {
+            return;
+        }
+        if let Ok(mut out) = self.shared.out.lock()
+            && let Some(drag) = out.as_mut().filter(|drag| !drag.ready)
+        {
+            drag.time = notify.time;
+            drag.ready = true;
+            drag.waiting = false;
+        }
+    }
+
+    /// Another app took `XdndSelection` from our source window: whatever was
+    /// left of the drag out is over.
+    fn cleared(&mut self, clear: xproto::SelectionClearEvent) {
+        if clear.selection != self.wire.atoms.XdndSelection || clear.owner != self.wire.source {
+            return;
+        }
+        if let Ok(mut out) = self.shared.out.lock() {
+            *out = None;
+        }
+    }
+
+    /// Another app asks for the data of the drag out: the payload is written to
+    /// its property and `SelectionNotify` sent, off the X thread (a portal
+    /// kind waits for the session bus, and a slow request must not stop the
+    /// pointer being followed). `TARGETS` answers the list of every target;
+    /// a target never offered, or a payload past what one request may carry,
+    /// is refused with no property.
+    fn request(&mut self, request: xproto::SelectionRequestEvent) {
+        if request.selection != self.wire.atoms.XdndSelection {
+            return;
+        }
+        let (paths, transfer) = {
+            let Ok(out) = self.shared.out.lock() else { return };
+            let Some(drag) = out.as_ref().filter(|drag| drag.owned) else { return };
+            (drag.paths.clone(), drag.transfer.clone())
+        };
+        let shared = self.shared.clone();
+        // A client that names no property (an old one) is answered in its target.
+        let property = if request.property == 0 { request.target } else { request.property };
+        let writer = std::thread::Builder::new().name("lumen-x11-dnd-serve".into()).spawn(move || {
+            let Some(wire) = shared.wire.get() else { return };
+            let targets = wire.atoms.TARGETS;
+            if request.target == targets {
+                let reply = targets_reply(&wire.kinds, targets);
+                let _ = wire.conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &reply);
+                wire.notify(request.requestor, request.selection, request.target, property, request.time);
+            } else if let Some(kind) = wire.kind_of(request.target)
+                && let Some(payload) = crate::wayland_dnd::payload_for(kind, &paths, &transfer)
+                && fits(payload.len(), wire.max_request)
+            {
+                let _ = wire.conn.change_property8(PropMode::REPLACE, request.requestor, property, request.target, &payload);
+                wire.notify(request.requestor, request.selection, request.target, property, request.time);
+            } else {
+                wire.notify(request.requestor, request.selection, request.target, x11rb::NONE, request.time);
+            }
+            wire.flush();
+        });
+        if let Err(err) = writer {
+            eprintln!("[lumen] answering the dragged files failed: {err}");
+        }
     }
 }
 
@@ -1522,6 +2321,316 @@ mod tests {
         drags.dropped(0x400001);
         let out = drags.answered(id, None, false);
         assert!(out.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None }), "{out:?}");
+    }
+
+    fn target(window: u32) -> Target {
+        Target { window, dest: window, version: 5 }
+    }
+
+    fn spot(at: (i32, i32), action: Mode) -> Spot {
+        Spot { at, action }
+    }
+
+    fn out(paths: &[&str]) -> DragOut {
+        let mut out = DragOut::new(paths.iter().map(PathBuf::from).collect());
+        out.ready = true;
+        out.owned = true;
+        out
+    }
+
+    fn fake_atoms() -> Atoms {
+        Atoms {
+            XdndAware: 1,
+            XdndEnter: 2,
+            XdndPosition: 3,
+            XdndStatus: 4,
+            XdndLeave: 5,
+            XdndDrop: 6,
+            XdndFinished: 7,
+            XdndTypeList: 8,
+            XdndActionList: 9,
+            XdndSelection: 10,
+            XdndProxy: 11,
+            XdndActionCopy: 12,
+            XdndActionMove: 13,
+            INCR: 14,
+            TARGETS: 15,
+            UTF8_STRING: 16,
+            TEXT_PLAIN: 17,
+            TEXT_PLAIN_UTF8: 18,
+            PORTAL_FILE_TRANSFER: 19,
+            PORTAL_FILES: 20,
+            LUMEN_TIME: 21,
+            URI_LIST: 22,
+            LUMEN_DND: 23,
+        }
+    }
+
+    #[test]
+    fn the_target_is_the_deepest_window_under_the_pointer_that_takes_a_drop() {
+        let frame = |window, aware, proxy| Link { window, aware, proxy };
+        assert_eq!(target_in(&[]), None, "nothing under the pointer");
+        assert_eq!(target_in(&[frame(1, None, None)]), None, "the root's child has no XdndAware");
+        assert_eq!(
+            target_in(&[frame(1, None, None), frame(2, Some(5), None)]),
+            Some(Target { window: 2, dest: 2, version: 5 }),
+            "the window manager's frame has none, its client does"
+        );
+        assert_eq!(
+            target_in(&[frame(1, None, None), frame(2, Some(3), None), frame(3, Some(5), None)]),
+            Some(Target { window: 3, dest: 3, version: 5 }),
+            "the deepest one wins"
+        );
+        assert_eq!(
+            target_in(&[frame(1, None, None), frame(2, Some(5), Some(9))]),
+            Some(Target { window: 2, dest: 9, version: 5 }),
+            "messages go to its proxy"
+        );
+    }
+
+    #[test]
+    fn the_version_spoken_is_ours_or_the_targets_whichever_is_lower() {
+        let target = |aware: u32| Target { window: 2, dest: 2, version: aware.min(VERSION) };
+        assert_eq!(target_in(&[Link { window: 2, aware: Some(3), proxy: None }]), Some(target(3)));
+        assert_eq!(target_in(&[Link { window: 2, aware: Some(7), proxy: None }]), Some(target(5)));
+    }
+
+    #[test]
+    fn an_enter_names_our_window_and_puts_up_to_three_types_inline() {
+        assert_eq!(enter_words(0x600001, target(0x400001), &[11, 12]), [0x600001, 5 << 24, 11, 12, 0], "the empty slot is no type");
+        assert_eq!(enter_words(0x600001, Target { version: 3, ..target(0x400001) }, &[11, 12, 13]), [0x600001, 3 << 24, 11, 12, 13]);
+        assert_eq!(enter_words(0x600001, target(0x400001), &[11, 12, 13, 14]), [0x600001, 5 << 24 | 1, 11, 12, 13], "more are in XdndTypeList");
+    }
+
+    #[test]
+    fn a_position_packs_the_root_pointer_and_names_the_suggested_action() {
+        assert_eq!(pack((100, 50)), 100 << 16 | 50);
+        assert_eq!(unpack(pack((65535, 65535))), (-1, -1), "two's complement");
+        assert_eq!(unpack(pack((-4, 5))), (-4, 5));
+        assert_eq!(position_words(0x600001, (100, 50), 99, 72), [0x600001, 0, 100 << 16 | 50, 99, 72]);
+    }
+
+    #[test]
+    fn a_leave_and_a_drop_carry_only_the_source_and_a_time() {
+        assert_eq!(leave_words(0x600001), [0x600001, 0, 0, 0, 0]);
+        assert_eq!(drop_words(0x600001, 99), [0x600001, 0, 99, 0, 0]);
+    }
+
+    #[test]
+    fn a_status_is_accepted_by_its_first_bit() {
+        assert!(status_accepted([0x600002, 3, 0, 0, 72]));
+        assert!(!status_accepted([0x600002, 2, 0, 0, 0]), "not accepted");
+    }
+
+    #[test]
+    fn the_suggested_action_is_a_copy_unless_shift_is_held() {
+        let shift = u16::from(KeyButMask::SHIFT);
+        let control = u16::from(KeyButMask::CONTROL);
+        assert_eq!(out_action(0), Mode::Copy);
+        assert_eq!(out_action(shift), Mode::Move);
+        assert_eq!(out_action(control), Mode::Copy, "Ctrl asks the same copy");
+        assert_eq!(out_action(shift | control), Mode::Copy, "Ctrl wins");
+        assert_eq!(out_action(u16::from(KeyButMask::BUTTON1)), Mode::Copy);
+    }
+
+    #[test]
+    fn the_primary_button_held_in_the_mask_is_the_drag_still_down() {
+        assert!(!button_held(0));
+        assert!(button_held(u16::from(KeyButMask::BUTTON1)));
+        assert!(!button_held(u16::from(KeyButMask::BUTTON3)), "another button is not this drag");
+        assert!(button_held(u16::from(KeyButMask::BUTTON1 | KeyButMask::SHIFT)));
+    }
+
+    #[test]
+    fn one_position_is_in_flight_and_the_newest_waits_for_its_status() {
+        let mut out = out(&["/a"]);
+        let first = spot((10, 20), Mode::Copy);
+        assert_eq!(out.aimed(Some((target(2), first))), vec![Step::Enter(target(2)), Step::Position { dest: 2, spot: first }]);
+        assert_eq!(out.aimed(Some((target(2), spot((11, 20), Mode::Copy)))), Vec::new(), "one in flight");
+        let newest = spot((12, 20), Mode::Copy);
+        assert_eq!(out.aimed(Some((target(2), newest))), Vec::new());
+        assert_eq!(out.statused(true), vec![Step::Position { dest: 2, spot: newest }], "the newest after the status");
+        assert_eq!(out.statused(true), Vec::new(), "nothing new");
+        assert_eq!(out.aimed(Some((target(2), newest))), Vec::new(), "the same spot is not sent twice");
+        assert!(out.accepted);
+    }
+
+    #[test]
+    fn leaving_the_target_says_leave_and_moving_between_targets_enters_the_new_one() {
+        let mut out = out(&["/a"]);
+        let first = spot((1, 2), Mode::Copy);
+        out.aimed(Some((target(2), first)));
+        out.statused(true);
+        let next = spot((3, 4), Mode::Move);
+        assert_eq!(
+            out.aimed(Some((target(3), next))),
+            vec![Step::Leave(2), Step::Enter(target(3)), Step::Position { dest: 3, spot: next }],
+            "leave the one before, enter the new one"
+        );
+        assert!(!out.accepted, "the new target accepted nothing yet");
+        assert_eq!(out.aimed(None), vec![Step::Leave(3)], "over nothing, leave it");
+        assert_eq!(out.aimed(None), Vec::new(), "already gone");
+    }
+
+    #[test]
+    fn a_release_drops_only_where_the_last_status_accepted() {
+        let mut out = out(&["/a"]);
+        let at = spot((1, 2), Mode::Copy);
+        out.aimed(Some((target(2), at)));
+        out.statused(true);
+        assert_eq!(out.release(), vec![Step::Drop(2)], "accepted: it takes the files");
+        assert!(out.dropped);
+        assert_eq!(out.aimed(Some((target(3), at))), Vec::new(), "nothing moves once let go");
+        assert_eq!(out.release(), Vec::new(), "once is enough");
+
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), at)));
+        out.statused(false);
+        assert_eq!(out.release(), vec![Step::Leave(2), Step::End], "refused: a leave, no drop");
+        assert!(!out.dropped);
+
+        let mut out = self::out(&["/a"]);
+        assert_eq!(out.release(), vec![Step::End], "let go over no target");
+    }
+
+    #[test]
+    fn a_release_waits_for_the_status_of_the_position_in_flight() {
+        let mut out = out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        assert_eq!(out.release(), Vec::new(), "its status is still on its way");
+        assert_eq!(out.aimed(Some((target(2), spot((9, 9), Mode::Copy)))), Vec::new(), "no new position after the release");
+        assert_eq!(out.statused(true), vec![Step::Drop(2)], "accepted: the drop goes now");
+        assert!(out.dropped);
+
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        out.release();
+        assert_eq!(out.statused(false), vec![Step::Leave(2), Step::End], "refused: a leave, no drop");
+    }
+
+    #[test]
+    fn a_cancel_leaves_the_target_and_ends_the_drag() {
+        let mut out = out(&["/a"]);
+        assert_eq!(out.cancel(), vec![Step::End], "nothing to leave");
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        assert_eq!(out.cancel(), vec![Step::Leave(2), Step::End]);
+        assert_eq!(out.cancel(), vec![Step::End], "nothing left to leave");
+        // A drop that was sent is not left again: the target has the files.
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        out.statused(true);
+        out.release();
+        assert_eq!(out.cancel(), vec![Step::End], "no leave after a drop");
+    }
+
+    #[test]
+    fn a_drag_that_is_never_finished_ends_on_its_own() {
+        // Held, a drag is the user's, however long it takes.
+        let out = out(&["/a"]);
+        assert!(!out.overdue(Instant::now() + Duration::from_secs(600)), "a slow drag is not late");
+        // Let go where none accepted: it ends at once, nothing waits.
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        out.statused(false);
+        assert_eq!(out.release(), vec![Step::Leave(2), Step::End]);
+        // A drop whose `XdndFinished` never comes is given up on, not kept.
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        out.statused(true);
+        assert_eq!(out.release(), vec![Step::Drop(2)]);
+        let dropped = out.dropped_at.expect("the drop went");
+        assert!(!out.overdue(dropped));
+        assert!(!out.overdue(dropped + OUT_TIMEOUT - Duration::from_millis(1)));
+        assert!(out.overdue(dropped + OUT_TIMEOUT));
+        // A release whose position is never answered ends too.
+        let mut out = self::out(&["/a"]);
+        out.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        assert_eq!(out.release(), Vec::new(), "the status is still on its way");
+        let released = out.released_at.expect("the button is up");
+        assert!(!out.overdue(released + OUT_TIMEOUT - Duration::from_millis(1)));
+        assert!(out.overdue(released + OUT_TIMEOUT));
+    }
+
+    #[test]
+    fn a_status_of_another_target_is_not_this_drags() {
+        let mut out = out(&["/a"]);
+        assert!(!out.is_target(2), "no target yet");
+        out.aimed(Some((Target { window: 2, dest: 9, version: 5 }, spot((1, 2), Mode::Copy))));
+        assert!(out.is_target(2), "the target window");
+        assert!(out.is_target(9), "or the proxy that stands in for it");
+        assert!(!out.is_target(3), "another window");
+    }
+
+    #[test]
+    fn every_offered_kind_has_an_x11_target_and_the_text_has_the_iconv_aliases() {
+        assert_eq!(targets_for("text/uri-list"), &["text/uri-list"]);
+        assert_eq!(targets_for("application/vnd.portal.filetransfer"), &["application/vnd.portal.filetransfer"]);
+        assert_eq!(targets_for("application/vnd.portal.files"), &["application/vnd.portal.files"]);
+        assert_eq!(targets_for("text/plain;charset=utf-8"), &["text/plain;charset=utf-8", "UTF8_STRING"]);
+        assert_eq!(targets_for("text/plain"), &["text/plain", "STRING"]);
+        assert_eq!(targets_for("image/png"), &[] as &[&str], "a kind never offered is no target");
+        for kind in crate::wayland_dnd::OFFERED {
+            assert!(!targets_for(kind).is_empty(), "{kind} is offered but has no X11 target");
+        }
+    }
+
+    #[test]
+    fn a_drag_out_offers_one_atom_a_kind_and_the_aliases_after_it() {
+        let atoms = fake_atoms();
+        let offered = offers(&atoms);
+        let atoms_of = |found: &[(u32, &'static str)]| found.iter().map(|(atom, kind)| (*atom, *kind)).collect::<Vec<_>>();
+        assert_eq!(
+            atoms_of(&offered),
+            vec![
+                (atoms.URI_LIST, "text/uri-list"),
+                (atoms.PORTAL_FILE_TRANSFER, "application/vnd.portal.filetransfer"),
+                (atoms.PORTAL_FILES, "application/vnd.portal.files"),
+                (atoms.TEXT_PLAIN_UTF8, "text/plain;charset=utf-8"),
+                (atoms.UTF8_STRING, "text/plain;charset=utf-8"),
+                (atoms.TEXT_PLAIN, "text/plain"),
+                (u32::from(AtomEnum::STRING), "text/plain"),
+            ],
+            "the files first, then the portal kinds, then the text and its aliases"
+        );
+        assert_eq!(name_atom(&atoms, "TARGETS"), atoms.TARGETS);
+        assert_eq!(name_atom(&atoms, "STRING"), u32::from(AtomEnum::STRING));
+        assert_eq!(name_atom(&atoms, "nonsense"), 0);
+    }
+
+    #[test]
+    fn a_targets_request_answers_targets_itself_and_every_offered_target() {
+        let kinds = [(22, "text/uri-list"), (17, "text/plain")];
+        assert_eq!(targets_reply(&kinds, 15), vec![15, 22, 17], "TARGETS, then every target, once");
+        let twice = [(22, "text/uri-list"), (22, "text/uri-list")];
+        assert_eq!(targets_reply(&twice, 15), vec![15, 22]);
+    }
+
+    #[test]
+    fn a_payload_past_the_server_maximum_is_refused() {
+        assert!(fits(0, 4096));
+        assert!(fits(4096 - 24, 4096), "the request header fits too");
+        assert!(!fits(4096 - 23, 4096), "one byte past the maximum");
+        assert!(!fits(5000, 1024));
+    }
+
+    #[test]
+    fn an_escape_press_of_the_frame_is_remembered_to_cancel_a_drag_out() {
+        let mut receiver = Receiver::default();
+        let key = |key, pressed| egui::RawInput {
+            events: vec![egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..egui::RawInput::default()
+        };
+        receiver.escape(&key(egui::Key::A, true));
+        assert!(!receiver.escape, "another key is not the cancel");
+        receiver.escape(&key(egui::Key::Escape, false));
+        assert!(!receiver.escape, "the release alone is not the press");
+        receiver.escape(&key(egui::Key::Escape, true));
+        assert!(receiver.escape, "an Escape press is");
+        // It is taken by the frame, so a stray one never cancels a later drag.
+        let escape = std::mem::take(&mut receiver.escape);
+        assert!(escape);
+        assert!(!receiver.escape);
     }
 
     #[test]

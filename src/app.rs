@@ -4548,6 +4548,9 @@ impl eframe::App for LumenApp {
     /// The release of a drag handed to the compositor, which egui never sees.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         ui::dnd::end_hand_off(ctx, raw_input);
+        // Escape cancels a drag out before egui's widgets consume it to close a popup.
+        #[cfg(target_os = "linux")]
+        self.x11_dnd.escape(raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
