@@ -176,6 +176,11 @@ impl Scope {
         Self { generation, path: path.map(Path::to_path_buf), folders, trees, ..Self::default() }
     }
 
+    /// Whether what `folder` holds is watched.
+    fn watches(&self, folder: &Path) -> bool {
+        self.path.as_deref() == Some(folder) || self.folders.contains(folder) || self.trees.iter().any(|tree| folder.starts_with(tree))
+    }
+
     /// Whether a change at `path` is in a folder watched (or one of them).
     fn covers(&self, path: &Path) -> bool {
         let Some(watched) = self.path.as_deref() else { return false };
@@ -364,7 +369,21 @@ impl Watcher {
         self.generation += 1;
         let plan = path.map(|path| Plan::new(path, folders, !cfg!(windows))).unwrap_or_default();
         self.ordered = path.map(|_| plan.clone());
-        *lock(&self.scope) = Scope::new(self.generation, path, &plan);
+        let mut scope = lock(&self.scope);
+        *scope = Scope::new(self.generation, path, &plan);
+        if path.is_some() {
+            // Locked in the handler's order: news gathered from folders no
+            // longer watched (a late event from a flattened view left) are dropped.
+            let mut pending = lock(&self.pending);
+            let before = pending.folders.len();
+            pending.folders.retain(|folder| scope.watches(folder));
+            pending.touched.retain(|path| path.parent().is_some_and(|folder| scope.watches(folder)));
+            if before > 0 && pending.folders.is_empty() && !pending.all {
+                pending.touched.clear();
+                self.changed.store(false, Ordering::SeqCst);
+            }
+        }
+        drop(scope);
         if let Some(orders) = &self.orders {
             let _ = orders.send(Order { generation: self.generation, path: path.map(Path::to_path_buf), plan, keep });
         }
@@ -793,6 +812,29 @@ pub(crate) mod tests {
         assert!(!w.take_changed(), "the subfolder is no longer watched");
         std::fs::write(dir.join("y"), "").unwrap();
         assert!(eventually(|| w.take_changed()), "the folder still is");
+    }
+
+    #[test]
+    fn listing_the_folder_alone_again_drops_news_from_its_subfolders_not_yet_taken() {
+        let dir = fresh_fixture("watch-deep-off-news");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let (mut w, _woke) = watcher();
+        w.watch(&dir, &[dir.join("sub")]);
+        w.settle();
+        // A late event of a write in the subfolder (its finished write after its creation).
+        let late = Ok(notify::Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write))).add_path(dir.join("sub/x")));
+        assert!(note(&mut lock(&w.pending), &late, &lock(&w.scope)));
+        w.changed.store(true, Ordering::SeqCst);
+        w.watch(&dir, &[]);
+        assert!(!w.take_changed(), "news from a subfolder no longer watched do not count");
+        // News from the folder itself still do.
+        w.watch(&dir, &[dir.join("sub")]);
+        let own = Ok(notify::Event::new(EventKind::Create(notify::event::CreateKind::File)).add_path(dir.join("y")));
+        assert!(note(&mut lock(&w.pending), &own, &lock(&w.scope)));
+        assert!(note(&mut lock(&w.pending), &late, &lock(&w.scope)));
+        w.changed.store(true, Ordering::SeqCst);
+        w.watch(&dir, &[]);
+        assert_eq!(w.take_news(), Some(News::Folders { folders: HashSet::from([dir.clone()]), touched: HashSet::new() }));
     }
 
     /// Flattening does not enter links (`fs::flat::walk`), so what one
