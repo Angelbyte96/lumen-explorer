@@ -115,7 +115,8 @@ impl Linux {
 
     /// Whether the service file starts `target`.
     fn dbus_service_is(&self, target: &Path) -> bool {
-        let text = std::fs::read_to_string(self.dbus_service()).unwrap_or_default();
+        let file = self.dbus_service();
+        let text = if is_setups_service(&file) { std::fs::read_to_string(&file).unwrap_or_default() } else { String::new() };
         dbus_service_file(target).is_ok_and(|want| text == want)
     }
 
@@ -190,21 +191,45 @@ impl Linux {
     }
 
     /// Keeps the service file in the user's folder when it is not Setup's, so
-    /// Lumen's can take its place. It is never written over a copy kept before:
-    /// that one is another manager's file too, and both cannot be kept.
+    /// Lumen's can take its place: a file as a copy written beside the backup's
+    /// place and moved there (a failure leaves no partial backup), with its
+    /// mode; a link as a new link to the same place (its target is not read
+    /// or written). It is never put over a copy kept before: that one is
+    /// another manager's file too, and both cannot be kept.
     fn back_up_dbus_service(&self) -> Result<(), String> {
         let (file, backup) = (self.dbus_service(), self.dbus_backup());
-        let Ok(other) = std::fs::read(&file) else { return Ok(()) };
-        if other.starts_with(SERVICE_MARK.as_bytes()) || std::fs::read(&backup).is_ok_and(|kept| kept == other) {
-            return Ok(());
+        let Ok(meta) = file.symlink_metadata() else { return Ok(()) };
+        let failed = |err: std::io::Error| tr!("Cannot write {0}: {1}", backup.display(), err);
+        if !meta.file_type().is_symlink() {
+            match std::fs::read(&file) {
+                Ok(text) if text.starts_with(SERVICE_MARK.as_bytes()) => return Ok(()),
+                Ok(_) => {}
+                Err(_) => return Ok(()),
+            }
         }
-        let write = || -> std::io::Result<()> {
+        if backup.symlink_metadata().is_ok() {
+            return if same_entry(&file, &backup) { Ok(()) } else { Err(failed(std::io::ErrorKind::AlreadyExists.into())) };
+        }
+        if meta.file_type().is_symlink() {
+            // Creating a link fails when something is there: never a replacement.
+            return std::fs::read_link(&file).and_then(|to| std::os::unix::fs::symlink(to, &backup)).map_err(failed);
+        }
+        let mut tmp = backup.clone().into_os_string();
+        tmp.push(".lumen-tmp");
+        let tmp = PathBuf::from(tmp);
+        let copied = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).open(&backup)?;
-            copy.write_all(&other)?;
-            copy.set_permissions(std::fs::metadata(&file)?.permissions())
-        };
-        write().map_err(|err| tr!("Cannot write {0}: {1}", backup.display(), err))
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // Born with the file's mode: a private file's copy is never open to others.
+            let mut copy = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(meta.permissions().mode()).open(&tmp)?;
+            copy.write_all(&std::fs::read(&file)?)?;
+            copy.set_permissions(meta.permissions())?;
+            std::fs::rename(&tmp, &backup)
+        })();
+        copied.inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .map_err(failed)
     }
 
     /// On: Lumen's service file, over any other in the user's folder, which is
@@ -217,17 +242,18 @@ impl Linux {
             return Ok(());
         } else if on {
             self.back_up_dbus_service()?;
-            write_file(&file, &dbus_service_file(target)?)?;
+            write_service(&file, &dbus_service_file(target)?)?;
         } else {
-            let ours = std::fs::read_to_string(&file).is_ok_and(|text| text.starts_with(SERVICE_MARK));
+            let ours = is_setups_service(&file);
             let gone = file.symlink_metadata().is_err();
-            if !(ours || gone && backup.exists()) {
+            let kept = backup.symlink_metadata().is_ok();
+            if !(ours || gone && kept) {
                 return Ok(());
             }
             if ours {
                 super::remove_file(&file).map_err(|err| tr!("Cannot remove {0}: {1}", file.display(), err))?;
             }
-            if backup.exists() {
+            if kept {
                 std::fs::rename(&backup, &file).map_err(|err| tr!("Cannot write {0}: {1}", file.display(), err))?;
             }
         }
@@ -454,6 +480,40 @@ pub fn with_folder_default(text: &str, app: Option<&str>) -> String {
     text
 }
 
+/// Whether `path` is a service file Setup wrote: a regular file (never a link,
+/// which is somebody's own) that starts with Setup's mark.
+fn is_setups_service(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| meta.is_file()) && std::fs::read_to_string(path).is_ok_and(|text| text.starts_with(SERVICE_MARK))
+}
+
+/// Whether two entries are the same thing: links to the same place, or files
+/// with the same bytes.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (a.symlink_metadata(), b.symlink_metadata()) else { return false };
+    match (ma.file_type().is_symlink(), mb.file_type().is_symlink()) {
+        (true, true) => matches!((std::fs::read_link(a), std::fs::read_link(b)), (Ok(x), Ok(y)) if x == y),
+        (false, false) => matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y),
+        _ => false,
+    }
+}
+
+/// Writes Lumen's service file at `path`. A link there is replaced, not
+/// followed: what it points to (a dotfiles repository, say) is not written.
+fn write_service(path: &Path, text: &str) -> Result<(), String> {
+    if !path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return write_file(path, text);
+    }
+    let mut tmp = path.to_path_buf().into_os_string();
+    tmp.push(".lumen-tmp");
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    written
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+        .map_err(|err| tr!("Cannot write {0}: {1}", path.display(), err))
+}
+
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
     super::write_atomic(path, text.as_bytes()).map_err(|err| tr!("Cannot write {0}: {1}", path.display(), err))
 }
@@ -653,6 +713,104 @@ mod tests {
         linux.apply(Switches::default()).unwrap();
         assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), OTHER);
         assert!(!home.join(BACKUP).exists());
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn is_symlink(path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    #[test]
+    fn a_failed_backup_leaves_no_partial_copy_and_the_next_try_works() {
+        let other = "[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/bin/nemo\n".repeat(50);
+        let (linux, home) = with_other_service("setup-linux-dbus-backup-fails", other.as_bytes());
+        let on = Switches { default: true, ..Switches::default() };
+        // The copy is written beside its place and moved there: with its
+        // temporary file unwritable, nothing may be left at the backup's path.
+        let tmp = home.join(format!("{BACKUP}.lumen-tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        assert!(linux.apply(on).is_err(), "no copy, so Lumen's file does not take the other's place");
+        assert!(!home.join(BACKUP).exists(), "no partial copy");
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), other, "the other file is untouched");
+        std::fs::remove_dir(&tmp).unwrap();
+        linux.apply(on).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(BACKUP)).unwrap(), other, "the retry is not wedged");
+        assert!(!tmp.exists(), "and leaves no temporary file");
+    }
+
+    #[test]
+    fn odd_bytes_and_a_private_mode_come_back_exactly_and_on_and_off_are_idempotent() {
+        let other: &[u8] = b"\xef\xbb\xbf[D-BUS Service]\r\nName=org.freedesktop.FileManager1\r\nExec=/usr/bin/nemo \xff\x00\x01 end";
+        let (linux, home) = with_other_service("setup-linux-dbus-odd-bytes", other);
+        std::fs::set_permissions(home.join(SERVICE), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let on = Switches { default: true, ..Switches::default() };
+        linux.apply(on).unwrap();
+        linux.apply(on).unwrap();
+        assert_eq!(std::fs::read(home.join(BACKUP)).unwrap(), other);
+        assert_eq!(mode_of(&home.join(BACKUP)), 0o600, "a private file's copy is private");
+        linux.apply(Switches::default()).unwrap();
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read(home.join(SERVICE)).unwrap(), other);
+        assert_eq!(mode_of(&home.join(SERVICE)), 0o600);
+        assert!(!home.join(BACKUP).exists());
+    }
+
+    #[test]
+    fn uninstall_gives_the_other_managers_service_file_back() {
+        let (linux, home) = with_other_service("setup-linux-dbus-uninstall", OTHER.as_bytes());
+        linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        linux.uninstall().unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), OTHER);
+        assert!(!home.join(BACKUP).exists());
+    }
+
+    /// A user's service file that is a link into a dotfiles folder; the link's
+    /// text (relative or the full path) is returned.
+    fn with_linked_service(name: &str, absolute: bool) -> (Linux, PathBuf, PathBuf, PathBuf) {
+        let (linux, home) = installed(name);
+        let real = home.join("dotfiles/nemo.service");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, OTHER).unwrap();
+        std::fs::create_dir_all(home.join(SERVICE).parent().unwrap()).unwrap();
+        let text = if absolute { real.clone() } else { PathBuf::from("../../../../dotfiles/nemo.service") };
+        std::os::unix::fs::symlink(&text, home.join(SERVICE)).unwrap();
+        assert_eq!(std::fs::read_to_string(home.join(SERVICE)).unwrap(), OTHER, "the link reaches the file");
+        (linux, home, real, text)
+    }
+
+    #[test]
+    fn a_linked_service_file_is_never_written_through_and_comes_back_as_the_link() {
+        for absolute in [false, true] {
+            let (linux, home, real, text) = with_linked_service("setup-linux-dbus-link", absolute);
+            let on = Switches { default: true, ..Switches::default() };
+            linux.apply(on).unwrap();
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), OTHER, "the link's target is not touched");
+            assert!(!is_symlink(&home.join(SERVICE)), "Lumen's file takes the link's place");
+            assert!(std::fs::read_to_string(home.join(SERVICE)).unwrap().starts_with(SERVICE_MARK));
+            assert_eq!(std::fs::read_link(home.join(BACKUP)).unwrap(), text, "the copy is the link itself");
+            linux.apply(on).unwrap();
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), OTHER, "on again changes nothing");
+            linux.apply(Switches::default()).unwrap();
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), OTHER, "off leaves the target alone too");
+            assert!(is_symlink(&home.join(SERVICE)), "off puts the link back");
+            assert_eq!(std::fs::read_link(home.join(SERVICE)).unwrap(), text, "to the same place");
+            assert!(home.join(BACKUP).symlink_metadata().is_err(), "and the copy is gone");
+        }
+    }
+
+    #[test]
+    fn a_dangling_link_is_kept_and_restored_too() {
+        let (linux, home) = installed("setup-linux-dbus-dangling");
+        std::fs::create_dir_all(home.join(SERVICE).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("nowhere.service", home.join(SERVICE)).unwrap();
+        linux.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        assert!(std::fs::read_to_string(home.join(SERVICE)).unwrap().starts_with(SERVICE_MARK));
+        linux.apply(Switches::default()).unwrap();
+        assert_eq!(std::fs::read_link(home.join(SERVICE)).unwrap(), Path::new("nowhere.service"));
     }
 
     #[test]

@@ -166,8 +166,21 @@ impl BusName for zbus::blocking::Connection {
     }
 
     fn reclaim(&self) -> bool {
-        self.request_name(NAME).is_ok()
+        took_name(self.request_name_with_flags(NAME, RECLAIM.into()))
     }
+}
+
+/// The one flag taking the name back asks with: no `ReplaceExisting` (a
+/// manager that holds the name keeps it, even if it allows replacing) and no
+/// queueing (the service does not wait for it).
+#[cfg(target_os = "linux")]
+const RECLAIM: zbus::fdo::RequestNameFlags = zbus::fdo::RequestNameFlags::DoNotQueue;
+
+/// Whether the bus made this service the owner of the name.
+#[cfg(target_os = "linux")]
+fn took_name(reply: zbus::Result<zbus::fdo::RequestNameReply>) -> bool {
+    use zbus::fdo::RequestNameReply::{AlreadyOwner, PrimaryOwner};
+    matches!(reply, Ok(PrimaryOwner | AlreadyOwner))
 }
 
 /// Returns when the service can leave without losing a call. A call can reach
@@ -366,6 +379,17 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn the_cap_counts_windows_after_repeated_folders_are_dropped() {
+        let mut list: Vec<String> = (0..9).flat_map(|i| [format!("file:///d{i}"), format!("file:///d{i}")]).collect();
+        let (started, skipped) = commands_of(show_folders(&list));
+        assert_eq!((started.len(), skipped), (8, 1), "18 URIs, 9 folders");
+        list.truncate(16);
+        let (started, skipped) = commands_of(show_folders(&list));
+        assert_eq!((started.len(), skipped), (8, 0), "16 URIs, 8 folders: nothing is skipped");
+    }
+
+    #[cfg(target_os = "linux")]
     fn commands_of(launches: Vec<Launch>) -> (Vec<std::process::Command>, usize) {
         commands(Path::new("/bin/lumen"), launches, "")
     }
@@ -389,6 +413,78 @@ mod tests {
         assert_eq!(token_of(&one[0], "XDG_ACTIVATION_TOKEN").as_deref(), Some("tok_42"));
         let (none, _) = commands(Path::new("/bin/lumen"), folders(2), "");
         assert!(none.iter().all(|c| c.get_envs().next().is_none()), "no id, no variables");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod bus {
+        use super::super::*;
+        use std::io::BufRead;
+
+        /// A private session bus, or `None` where there is no `dbus-daemon`.
+        struct Daemon(std::process::Child, String);
+
+        impl Daemon {
+            fn start() -> Option<Daemon> {
+                let mut child = std::process::Command::new("dbus-daemon")
+                    .args(["--session", "--nofork", "--print-address=1"])
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .ok()?;
+                let mut address = String::new();
+                std::io::BufReader::new(child.stdout.take()?).read_line(&mut address).ok()?;
+                Some(Daemon(child, address.trim().to_owned()))
+            }
+
+            fn connect(&self) -> zbus::blocking::Connection {
+                zbus::blocking::connection::Builder::address(self.1.as_str()).unwrap().build().unwrap()
+            }
+        }
+
+        impl Drop for Daemon {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        fn owner(connection: &zbus::blocking::Connection) -> Option<String> {
+            let bus = zbus::blocking::fdo::DBusProxy::new(connection).unwrap();
+            bus.get_name_owner(NAME.try_into().unwrap()).ok().map(|o| o.to_string())
+        }
+
+        #[test]
+        fn taking_the_name_back_never_replaces_another_manager_that_allows_it() {
+            let Some(daemon) = Daemon::start() else {
+                eprintln!("no dbus-daemon: skipped");
+                return;
+            };
+            // Another manager holds the name and, as zbus does by default, allows replacing it.
+            let other = zbus::blocking::connection::Builder::address(daemon.1.as_str()).unwrap().name(NAME).unwrap().build().unwrap();
+            let other_id = other.unique_name().unwrap().to_string();
+            let ours = daemon.connect();
+            assert!(!ours.reclaim(), "the name is not free");
+            assert_eq!(owner(&ours), Some(other_id), "the manager that had it keeps it");
+        }
+
+        #[test]
+        fn taking_the_name_back_works_when_it_is_free() {
+            let Some(daemon) = Daemon::start() else { return };
+            let ours = daemon.connect();
+            assert!(ours.reclaim());
+            assert_eq!(owner(&ours), ours.unique_name().map(|n| n.to_string()));
+            ours.release();
+            assert_eq!(owner(&ours), None);
+            assert!(ours.reclaim(), "it can be taken again after letting go");
+        }
+
+        #[test]
+        fn only_becoming_the_owner_counts_as_having_the_name() {
+            use zbus::fdo::RequestNameReply::*;
+            assert!(took_name(Ok(PrimaryOwner)) && took_name(Ok(AlreadyOwner)));
+            assert!(!took_name(Ok(Exists)) && !took_name(Ok(InQueue)));
+            assert!(!took_name(Err(zbus::Error::NameTaken)));
+            assert_eq!(RECLAIM, zbus::fdo::RequestNameFlags::DoNotQueue, "only that: it never replaces an owner, and never waits in line");
+        }
     }
 
     #[cfg(target_os = "linux")]
