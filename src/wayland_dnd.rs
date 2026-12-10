@@ -303,6 +303,10 @@ struct Shared {
     out: Mutex<Option<Out>>,
     /// The id of the last drag out.
     last_out: AtomicU64,
+    /// A drag out is going and the user can still cancel it: from `begin` until
+    /// the compositor says it was cancelled, finished or dropped. The frames read
+    /// it without the lock `out` holds, and Lumen's pointer never sees the release.
+    live: AtomicBool,
 }
 
 /// The objects a drag out is started with.
@@ -374,6 +378,7 @@ impl Shared {
         }
         wire.device.start_drag(Some(&source), &origin, None, serial);
         *out = Some(Out { id, source, serial, paths: Arc::new(paths), transfer: Arc::new(Transfer::new()) });
+        self.live.store(true, Ordering::Relaxed);
         drop(out);
         written(conn.flush())
     }
@@ -385,8 +390,17 @@ impl Shared {
             && let Some(out) = out.take()
         {
             out.source.destroy();
+            self.live.store(false, Ordering::Relaxed);
         }
         self.flush();
+    }
+
+    /// The drop of drag out `id` was performed: there is nothing left to cancel
+    /// (the receiving app may take long to say it finished, or never).
+    fn dropped(&self, id: u64) {
+        if self.out.lock().is_ok_and(|out| out.as_ref().is_some_and(|out| out.id == id)) {
+            self.live.store(false, Ordering::Relaxed);
+        }
     }
 
     /// A receiving app asked for `mime` of drag out `id` and gave `fd` to
@@ -544,6 +558,31 @@ impl Receiver {
         }
     }
 
+    /// Whether a drag out handed to the compositor can still be cancelled:
+    /// `None` when this is not a Wayland window (the answer is another
+    /// receiver's). Lumen's pointer never sees the release of such a drag, so
+    /// this is how the frames know it is over.
+    pub fn out_running(&self) -> Option<bool> {
+        let Setup::Running(worker) = &self.state else { return None };
+        Some(worker.shared.live.load(Ordering::Relaxed))
+    }
+
+    /// A receiver whose compositor holds a drag out, for the tests of the frames.
+    #[cfg(test)]
+    pub fn with_drag_out() -> Self {
+        let shared = Arc::new(test_shared(0));
+        shared.live.store(true, Ordering::Relaxed);
+        Receiver { state: Setup::Running(Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, releasing: false, out_failed: false }) }
+    }
+
+    /// The compositor ended the drag out of `with_drag_out`: cancelled, finished or dropped.
+    #[cfg(test)]
+    pub fn end_drag_out(&self) {
+        if let Setup::Running(worker) = &self.state {
+            worker.shared.live.store(false, Ordering::Relaxed);
+        }
+    }
+
     /// Stops the thread. Before the window goes: it must not touch the display
     /// once winit has closed it.
     pub fn stop(&mut self) {
@@ -575,6 +614,7 @@ impl Worker {
             grab: Mutex::new(Grab::default()),
             out: Mutex::new(None),
             last_out: AtomicU64::new(0),
+            live: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -970,6 +1010,7 @@ impl Dispatch<WlDataSource, SourceData> for State {
             // Another app took the files (or Lumen's own window did), or the
             // drag was cancelled (Escape, let go over nothing): either way it is over.
             wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => state.shared.end_source(data.id),
+            wl_data_source::Event::DndDropPerformed => state.shared.dropped(data.id),
             _ => {}
         }
     }
@@ -980,6 +1021,21 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 }
 
 delegate_noop!(State: WlDataDeviceManager);
+
+#[cfg(test)]
+fn test_shared(surface: usize) -> Shared {
+    Shared {
+        ctx: egui::Context::default(),
+        hover: Mutex::new(None),
+        conn: OnceLock::new(),
+        surface,
+        wire: OnceLock::new(),
+        grab: Mutex::new(Grab::default()),
+        out: Mutex::new(None),
+        last_out: AtomicU64::new(0),
+        live: AtomicBool::new(false),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1353,16 +1409,20 @@ mod tests {
     }
 
     fn shared(surface: usize) -> Shared {
-        Shared {
-            ctx: egui::Context::default(),
-            hover: Mutex::new(None),
-            conn: OnceLock::new(),
-            surface,
-            wire: OnceLock::new(),
-            grab: Mutex::new(Grab::default()),
-            out: Mutex::new(None),
-            last_out: AtomicU64::new(0),
-        }
+        test_shared(surface)
+    }
+
+    #[test]
+    fn no_drag_out_is_running_until_one_begins_and_only_on_wayland() {
+        assert_eq!(Receiver::default().out_running(), None, "not known to be a Wayland window");
+        let receiver = Receiver::with_drag_out();
+        assert_eq!(receiver.out_running(), Some(true));
+        receiver.end_drag_out();
+        assert_eq!(receiver.out_running(), Some(false));
+        let shared = shared(0x1000);
+        assert!(!shared.live.load(Ordering::Relaxed), "nothing begun");
+        shared.dropped(1);
+        assert!(!shared.live.load(Ordering::Relaxed), "a drop of a drag that is not there changes nothing");
     }
 
     #[test]

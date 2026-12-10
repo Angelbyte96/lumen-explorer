@@ -173,6 +173,18 @@ struct Out {
     escape_down: bool,
 }
 
+/// The receiver that has the drag out says it is over (cancelled, finished or
+/// dropped): Escape is the list's again, whether or not Lumen's pointer ever saw
+/// the button let go (on Wayland the compositor keeps it from Lumen). A held
+/// Escape that cancelled the drag stays the drag's until it is let go.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn drag_out_ended(ctx: &egui::Context) {
+    let out = ctx.data(|d| d.get_temp::<Out>(out_id()));
+    if let Some(out) = out.filter(|out| out.running) {
+        ctx.data_mut(|d| d.insert_temp(out_id(), Out { running: false, ..out }));
+    }
+}
+
 /// The raw input of a frame, before `end_hand_off` adds its own events: while a
 /// drag out handed off by `hand_off` runs, the Escape that cancels it (the
 /// receivers read it first, from the same raw input) is the drag's alone, so it
@@ -895,6 +907,21 @@ mod tests {
         hand_off(&ctx);
         let right = egui::Event::PointerButton { pos: pos2(5.0, 5.0), button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE };
         assert_eq!(kept(&ctx, vec![right.clone(), escape_event(true, false)]), [right]);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_drag_out_its_receiver_ended_leaves_escape_to_the_list_but_a_held_one_stays_the_drags() {
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        drag_out_ended(&ctx);
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1, "no button event came: still over");
+        // The Escape that cancelled it is held while the receiver reports the end.
+        hand_off(&ctx);
+        assert!(kept(&ctx, vec![escape_event(true, false)]).is_empty());
+        drag_out_ended(&ctx);
+        assert!(kept(&ctx, vec![escape_event(true, true), escape_event(false, false)]).is_empty());
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1);
     }
 
     #[test]
