@@ -37,17 +37,20 @@
 //! (`DestroyNotify`) or its file list never arriving (a timeout) forgets it.
 //!
 //! The wire is the thread's: the frames only change state (`Drags`, `DragOut`)
-//! and never call the X server for a drag out, and no lock is held across a
-//! call to the server, so a slow server stalls the thread and never a frame. A
+//! and never call the X server, for a drag out or for the answer to a drag in
+//! (queued for the thread, which a wake takes out of its wait), and no lock is
+//! held across a call to the server, so a slow server stalls the thread and
+//! never a frame. A
 //! request for the files of a drag out is always answered (refused when the drag
 //! is over or too many are being served), and when the thread ends, what the
-//! drags owed their sources is settled under the same lock the frames answer
-//! under (`Shared::close`).
+//! drags owed their sources, and the answers still queued, are settled under the
+//! same lock the frames answer under (`Shared::close`); a drag out the thread
+//! carried is left and let go of (`Shared::end_out`).
 //!
 //! The rules live in `Drags`, which speaks no X: the events move it, the frames
 //! draw it and answer for it, and each step says what the wire is to do.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1162,6 +1165,66 @@ impl Drop for Undone<'_> {
     }
 }
 
+/// What wakes the thread out of its wait for the display: a frame has work for
+/// it (a drag out that begins, an answer to a drag in) and must not wait for the
+/// slow tick. An eventfd, polled beside the connection: Linux only, like the
+/// rest of this module. With none (the call failed) the thread is still woken by
+/// its tick, as before.
+struct Wake(Mutex<Option<OwnedFd>>);
+
+impl Wake {
+    fn new() -> Wake {
+        // SAFETY: eventfd takes no pointers; the fd it returns is ours alone.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        // SAFETY: a non-negative fd just made and owned by nobody else.
+        Wake(Mutex::new((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })))
+    }
+
+    /// Makes the wait return now, or at once when it is next entered: the count
+    /// stays until `drain`, so a wake sent while the thread works is not lost.
+    fn notify(&self) {
+        let Ok(fd) = self.0.lock() else { return };
+        if let Some(fd) = fd.as_ref() {
+            let one = 1u64.to_ne_bytes();
+            // SAFETY: eight bytes from a live buffer, to an open eventfd. A full
+            // counter (EAGAIN) already says "woken".
+            unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        }
+    }
+
+    /// The fd to poll, or -1 (which `poll` skips) once closed or when none was made.
+    fn fd(&self) -> RawFd {
+        self.0.lock().ok().and_then(|fd| fd.as_ref().map(AsRawFd::as_raw_fd)).unwrap_or(-1)
+    }
+
+    /// Takes the wakes that came: the wait blocks again until the next one.
+    fn drain(&self) {
+        let Ok(fd) = self.0.lock() else { return };
+        if let Some(fd) = fd.as_ref() {
+            let mut count = [0u8; 8];
+            // SAFETY: eight bytes into a live buffer, from an open eventfd that
+            // never blocks.
+            unsafe { libc::read(fd.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+        }
+    }
+
+    /// The thread ended: the fd is closed, and a later `notify` finds none.
+    fn close(&self) {
+        if let Ok(mut fd) = self.0.lock() {
+            *fd = None;
+        }
+    }
+}
+
+/// Waits for the connection (`conn`) to have something to read, a wake (`wake`)
+/// or `tick`, whichever is first. Returns whether it was the wake.
+fn wait(conn: RawFd, wake: RawFd, tick: Duration) -> bool {
+    let mut fds = [libc::pollfd { fd: conn, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
+    // SAFETY: two valid pollfds, and a count of two.
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, tick.as_millis() as i32) };
+    fds[1].revents & libc::POLLIN != 0
+}
+
 /// What the thread and the frames share.
 struct Shared {
     ctx: egui::Context,
@@ -1178,6 +1241,16 @@ struct Shared {
     alive: AtomicBool,
     /// The threads serving requests for the data of a drag out right now.
     serving: Arc<AtomicUsize>,
+    /// Wakes the thread out of its wait: see `Wake`.
+    wake: Wake,
+    /// What the frames decided for the drags in, for the thread to send: a
+    /// frame never talks to the X server. Pushed under the `drags` lock, with
+    /// the decision; emptied by the thread (and by `close`, for the end).
+    answers: Mutex<Vec<Out>>,
+    /// A drag out could not be started: not tried again for this window. Set by
+    /// the thread when the server fails it, and by a frame when it cannot be
+    /// begun; read by the frames.
+    out_failed: AtomicBool,
 }
 
 impl Shared {
@@ -1190,7 +1263,20 @@ impl Shared {
             wire: OnceLock::new(),
             alive: AtomicBool::new(true),
             serving: Arc::new(AtomicUsize::new(0)),
+            wake: Wake::new(),
+            answers: Mutex::new(Vec::new()),
+            out_failed: AtomicBool::new(false),
         }
+    }
+
+    /// Dragging out is off for this window: the frames stop trying.
+    fn fail_out(&self) {
+        self.out_failed.store(true, Ordering::Release);
+        self.ctx.request_repaint();
+    }
+
+    fn out_failed(&self) -> bool {
+        self.out_failed.load(Ordering::Acquire)
     }
 
     /// The thread ends: the frames stop answering for it, and what the drags
@@ -1202,11 +1288,15 @@ impl Shared {
         let mut out = match self.drags.lock() {
             Ok(mut drags) => {
                 self.alive.store(false, Ordering::Release);
-                drags.forget()
+                // What the frames answered and the thread did not send yet goes
+                // first: it was decided before the drags were forgotten.
+                let mut out = self.take_answers();
+                out.extend(drags.forget());
+                out
             }
             Err(_) => {
                 self.alive.store(false, Ordering::Release);
-                Vec::new()
+                self.take_answers()
             }
         };
         // After the flip: a drag out that begins now sees it and is refused.
@@ -1219,14 +1309,47 @@ impl Shared {
         out
     }
 
-    /// What a frame decided for the drag `id` it saw: what the wire is to do.
-    /// Nothing once the thread ended.
-    fn answer_drag(&self, id: u64, verdict: Option<Mode>, took: bool) -> Vec<Out> {
-        let Ok(mut drags) = self.drags.lock() else { return Vec::new() };
+    /// What a frame decided for the drag `id` it saw: what the wire is to do,
+    /// queued for the thread (the wire is its, and a frame never talks to the X
+    /// server) and the thread woken to send it at once. Nothing once the thread
+    /// ended. Decided and queued under the `drags` lock, which `close` takes
+    /// to flip `alive` and to take the queue: an answer is queued before the
+    /// end, whole, and sent by it, or finds the thread gone and says nothing.
+    fn answer_drag(&self, id: u64, verdict: Option<Mode>, took: bool) {
+        let Ok(mut drags) = self.drags.lock() else { return };
         if !self.alive.load(Ordering::Acquire) {
-            return Vec::new();
+            return;
         }
-        drags.answered(id, verdict, took)
+        let out = drags.answered(id, verdict, took);
+        if out.is_empty() {
+            return;
+        }
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.extend(out);
+        }
+        drop(drags);
+        self.wake.notify();
+    }
+
+    /// The thread sends what the frames answered since it last looked.
+    fn send_answers(&self) {
+        let out = self.take_answers();
+        if !out.is_empty() {
+            self.dispatch(out);
+        }
+    }
+
+    /// The drag out is over because the thread ends: the target it is over (if
+    /// its drop was not sent) is left, and the selection given up if owned.
+    fn end_out(&self) -> Option<Settled> {
+        let mut out = self.out.lock().ok()?;
+        let steps = out.as_mut()?.cancel();
+        settle(&mut out, steps)
+    }
+
+    /// What the frames decided and the thread has not sent yet.
+    fn take_answers(&self) -> Vec<Out> {
+        self.answers.lock().map(|mut answers| std::mem::take(&mut *answers)).unwrap_or_default()
     }
 
     /// Whether a drag out is going: the pointer and the selection are its.
@@ -1256,6 +1379,8 @@ impl Shared {
             return false;
         }
         *out = Some(DragOut::new(paths));
+        // The thread starts it now, not at the end of its wait.
+        self.wake.notify();
         true
     }
 
@@ -1312,12 +1437,19 @@ struct End<'a>(&'a Shared);
 
 impl Drop for End<'_> {
     fn drop(&mut self) {
-        // What the drags owed goes out first, while the hidden windows exist.
+        // A drag out is left (its target would wait for a source that is gone) and
+        // its selection given up; what the drags owed goes out too, all while the
+        // hidden windows exist.
+        let left = self.0.end_out();
         let owed = self.0.close();
+        if let (Some(settled), Some(wire)) = (left, self.0.wire.get()) {
+            send(wire, settled);
+        }
         self.0.apply(owed);
         if let Some(wire) = self.0.wire.get() {
             wire.undo();
         }
+        self.0.wake.close();
     }
 }
 
@@ -1349,8 +1481,6 @@ struct Worker {
     /// The drag the frame that was just drawn saw, with its list read: `answer`
     /// speaks for that one only.
     seen: Option<u64>,
-    /// A drag out could not be started: not tried again for this window.
-    out_failed: bool,
 }
 
 impl Receiver {
@@ -1393,12 +1523,12 @@ impl Receiver {
     /// After a frame, with the action its target takes with no key held
     /// (`None`: no target takes the files) and whether a target took the drop
     /// that frame. Tells the source when that changed, which shows its cursor
-    /// of the action or the no-drop one; ends a drop that was let go.
+    /// of the action or the no-drop one; ends a drop that was let go. Only
+    /// decides: the thread sends it, woken at once.
     pub fn answer(&mut self, verdict: Option<Mode>, took: bool) {
         let Setup::Running(worker) = &mut self.state else { return };
         let Some(id) = worker.seen.take() else { return };
-        let out = worker.shared.answer_drag(id, verdict, took);
-        worker.shared.dispatch(out);
+        worker.shared.answer_drag(id, verdict, took);
     }
 
     /// After the list is drawn: when an entry carried inside Lumen is leaving
@@ -1418,7 +1548,7 @@ impl Receiver {
             }
             return false;
         }
-        if worker.out_failed {
+        if worker.shared.out_failed() {
             return false;
         }
         let Some(drag) = crate::ui::dnd::carried_inside(ctx) else { return false };
@@ -1437,7 +1567,7 @@ impl Receiver {
             false
         } else {
             eprintln!("[lumen] dragging files out is off: the drag could not be started");
-            worker.out_failed = true;
+            worker.shared.fail_out();
             false
         }
     }
@@ -1463,7 +1593,7 @@ impl Receiver {
     pub fn with_drag_out() -> Self {
         let shared = Arc::new(Shared::new(0, egui::Context::default()));
         assert!(shared.begin_state(vec![PathBuf::from("a.txt")]), "a live thread takes a drag out");
-        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None, out_failed: false };
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None };
         Receiver { state: Setup::Running(worker), escape: false }
     }
 
@@ -1483,6 +1613,8 @@ impl Receiver {
     pub fn stop(&mut self) {
         if let Setup::Running(worker) = std::mem::take(&mut self.state) {
             worker.stop.store(true, Ordering::Relaxed);
+            // Out of its wait now, not at the end of the tick.
+            worker.shared.wake.notify();
             if let Some(thread) = worker.thread {
                 let _ = thread.join();
             }
@@ -1500,7 +1632,7 @@ impl Worker {
             std::thread::Builder::new().name("lumen-x11-dnd".into()).spawn(move || run(shared, stop))
         };
         match thread {
-            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None, out_failed: false }),
+            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None }),
             Err(err) => {
                 eprintln!("[lumen] drag and drop from other apps is off: {err}");
                 Setup::Off
@@ -1733,6 +1865,8 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        // What the frames answered goes out first: a status must not wait.
+        shared.send_answers();
         let now = Instant::now();
         // A source that never answers the list conversion must not hold the
         // drag: past the limit its position is refused and the drag forgotten.
@@ -1744,13 +1878,15 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         // The drag out is followed here: winit keeps the pointer (its implicit
         // grab while the button is held), but only this thread asks the server
         // where it is, whether it was let go and which window is under it.
-        source_tick(&shared.out, wire, now);
+        if source_tick(&shared.out, wire, now) {
+            shared.fail_out();
+        }
         wire.flush();
         // A drag out is followed about every frame; otherwise the slow tick.
         let tick = if shared.out_running() { OUT_TICK } else { TICK };
-        let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd, and a count of one.
-        unsafe { libc::poll(&mut ready, 1, tick.as_millis() as i32) };
+        if wait(fd, shared.wake.fd(), tick) {
+            shared.wake.drain();
+        }
     }
 }
 
@@ -1820,21 +1956,26 @@ fn send(server: &impl Server, settled: Settled) {
 /// The lock of the drag is held for state only: what to do is decided under
 /// it, the server is called with it let go. Frames look at the drag every time
 /// they run, and none of them may wait for the X server.
-fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant) {
+///
+/// Returns whether the drag could not be started (the server gave no time, or
+/// the selection could not be owned): it is gone, and the caller marks dragging
+/// out as failed for the window, as a frame does when it cannot begin one.
+fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant) -> bool {
     let next = match out.lock() {
         Ok(mut out) => out.as_mut().map_or(Next::Nothing, |drag| drag.next(now)),
-        Err(_) => return,
+        Err(_) => return false,
     };
     let steps = match next {
-        Next::Nothing => return,
+        Next::Nothing => return false,
         Next::AskTime => {
             if !server.request_time() {
                 eprintln!("[lumen] dragging files out is off: the display gave no time");
                 if let Ok(mut out) = out.lock() {
                     *out = None;
                 }
+                return true;
             }
-            return;
+            return false;
         }
         Next::Own(time) => {
             if !server.start_source(time) {
@@ -1842,8 +1983,9 @@ fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant)
                 if let Ok(mut out) = out.lock() {
                     *out = None;
                 }
+                return true;
             }
-            return;
+            return false;
         }
         Next::Steps(steps) => steps,
         Next::Follow => {
@@ -1851,17 +1993,18 @@ fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant)
             let pointer = server.pointer();
             match out.lock() {
                 Ok(mut out) => out.as_mut().map_or(Vec::new(), |drag| drag.follow(pointer)),
-                Err(_) => return,
+                Err(_) => return false,
             }
         }
     };
     let settled = match out.lock() {
         Ok(mut out) => settle(&mut out, steps),
-        Err(_) => return,
+        Err(_) => return false,
     };
     if let Some(settled) = settled {
         send(server, settled);
     }
+    false
 }
 
 /// The events of the connection, turned into what the state decides and what
@@ -2928,6 +3071,8 @@ mod tests {
         out: &'a Mutex<Option<DragOut>>,
         pointer: Option<Pointer>,
         calls: std::cell::RefCell<Vec<&'static str>>,
+        /// The call the server fails, if any.
+        refuses: Option<&'static str>,
     }
 
     impl Lockless<'_> {
@@ -2940,11 +3085,11 @@ mod tests {
     impl Server for Lockless<'_> {
         fn request_time(&self) -> bool {
             self.reached("request_time");
-            true
+            self.refuses != Some("request_time")
         }
         fn start_source(&self, _time: u32) -> bool {
             self.reached("start_source");
-            true
+            self.refuses != Some("start_source")
         }
         fn pointer(&self) -> Option<Pointer> {
             self.reached("pointer");
@@ -2962,7 +3107,7 @@ mod tests {
     fn the_tick_of_a_drag_out_never_calls_the_server_with_the_lock_held() {
         let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
         let held = Pointer { at: (10, 20), mask: u16::from(KeyButMask::BUTTON1), target: Some(target(2)) };
-        let display = Lockless { out: &out, pointer: Some(held), calls: Default::default() };
+        let display = Lockless { out: &out, pointer: Some(held), calls: Default::default(), refuses: None };
         let now = Instant::now();
         source_tick(&out, &display, now);
         assert_eq!(*display.calls.borrow(), ["request_time"], "the time is asked of the server first");
@@ -2984,6 +3129,133 @@ mod tests {
         source_tick(&out, &display, now);
         assert!(out.lock().expect("the lock").is_none(), "the drag ended");
         assert!(display.calls.borrow().contains(&"give_up_selection"));
+    }
+
+    #[test]
+    fn a_drag_out_the_server_cannot_start_is_reported_failed_not_dropped_silently() {
+        for refused in ["request_time", "start_source"] {
+            let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+            let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: Some(refused) };
+            let now = Instant::now();
+            if refused == "start_source" {
+                let mut guard = out.lock().expect("the lock");
+                let drag = guard.as_mut().expect("the drag");
+                drag.time = 5;
+                drag.ready = true;
+                drag.waiting = false;
+            }
+            assert!(source_tick(&out, &display, now), "{refused}: the tick says the drag could not be started");
+            assert_eq!(display.calls.borrow().last(), Some(&refused));
+            assert!(out.lock().expect("the lock").is_none(), "{refused}: the drag is gone, and the frames are told why");
+        }
+        // A tick that does well says nothing of the kind.
+        let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+        let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: None };
+        assert!(!source_tick(&out, &display, Instant::now()));
+        assert!(!source_tick(&Mutex::new(None), &display, Instant::now()), "no drag, nothing failed");
+    }
+
+    /// A receiver whose thread has no connection: `carry_out` can get as far
+    /// as asking to begin.
+    fn unconnected(shared: Arc<Shared>) -> Receiver {
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None };
+        Receiver { state: Setup::Running(worker), escape: false }
+    }
+
+    /// One frame in which Lumen carries a drag held with Alt (so it is leaving),
+    /// with `carry_out` called in it: whether `carry_out` handed the drag off, and
+    /// whether it asked the frame to come again (an unconnected thread is waited for).
+    fn frame_that_carries_out(receiver: &mut Receiver) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        let alt = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..egui::Modifiers::NONE })],
+            screen_rect: Some(crate::ui::testing::SCREEN),
+            ..egui::RawInput::default()
+        };
+        ctx.run_ui(alt, |_| ()).drop_without_applying_deltas();
+        egui::DragAndDrop::set_payload(&ctx, Drag { paths: vec![PathBuf::from("/tmp/a")] });
+        let mut carried = false;
+        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..egui::RawInput::default() };
+        ctx.run_ui(input.clone(), |_| carried = receiver.carry_out(&ctx)).drop_without_applying_deltas();
+        // The causes of the pass that ran are read on the next one.
+        ctx.run_ui(input, |_| ()).drop_without_applying_deltas();
+        let again = ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("x11_dnd.rs"));
+        (carried, again)
+    }
+
+    #[test]
+    fn once_the_thread_reports_a_drag_out_failed_the_frames_do_not_begin_another() {
+        let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+        let mut receiver = unconnected(shared.clone());
+        let (carried, again) = frame_that_carries_out(&mut receiver);
+        assert!(!carried);
+        assert!(again, "not connected yet: the frame looks again soon");
+        shared.fail_out();
+        assert!(shared.out_failed());
+        let (carried, again) = frame_that_carries_out(&mut receiver);
+        assert!(!carried, "dragging out is off for this window");
+        assert!(!again, "and no frame waits to try it again");
+    }
+
+    /// Whether `fd` has something to read right now.
+    fn readable(fd: RawFd) -> bool {
+        let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, and a count of one.
+        unsafe { libc::poll(&mut ready, 1, 0) };
+        ready.revents & libc::POLLIN != 0
+    }
+
+    #[test]
+    fn a_drag_out_that_begins_wakes_the_thread_instead_of_waiting_for_its_tick() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(!readable(shared.wake.fd()), "nobody woke it yet");
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        assert!(readable(shared.wake.fd()), "the thread's wait ends at once");
+        // A drag out the thread refuses (it ended) wakes nobody.
+        let ended = Shared::new(0x600002, egui::Context::default());
+        ended.close();
+        assert!(!ended.begin_state(vec![PathBuf::from("/a")]));
+        assert!(!readable(ended.wake.fd()));
+    }
+
+    #[test]
+    fn the_wait_of_the_thread_returns_at_once_for_a_wake_and_after_the_tick_for_none() {
+        let (conn, wake) = (Wake::new(), Wake::new());
+        let started = Instant::now();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_millis(60)), "nothing came: the tick ended it");
+        assert!(started.elapsed() >= Duration::from_millis(50), "the whole tick was waited: {:?}", started.elapsed());
+        wake.notify();
+        let started = Instant::now();
+        assert!(wait(conn.fd(), wake.fd(), Duration::from_secs(5)), "the wake ended it");
+        assert!(started.elapsed() < Duration::from_secs(2), "at once, not at the tick: {:?}", started.elapsed());
+        // The wake stays until the thread takes it: one that came while it worked is not lost.
+        assert!(wait(conn.fd(), wake.fd(), Duration::from_secs(5)));
+        wake.drain();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_millis(20)), "taken: the wait blocks again");
+        // The connection ends the wait too, with no wake.
+        conn.notify();
+        let started = Instant::now();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(2), "an event of the display ends it at once: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_closed_wake_has_no_fd_and_notifying_it_is_harmless() {
+        let wake = Wake::new();
+        assert!(wake.fd() >= 0);
+        wake.close();
+        assert_eq!(wake.fd(), -1, "poll skips a negative fd");
+        wake.notify();
+        wake.drain();
+        assert!(!wait(-1, wake.fd(), Duration::from_millis(10)), "nothing to wait on but the tick");
+    }
+
+    #[test]
+    fn a_thread_that_ends_closes_its_wake() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.wake.fd() >= 0);
+        drop(End(&shared));
+        assert_eq!(shared.wake.fd(), -1);
     }
 
     #[test]
@@ -3015,17 +3287,66 @@ mod tests {
         }
         shared.cancel_out();
         assert!(shared.out_running(), "a frame only says so: the thread ends it");
-        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default() };
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
         source_tick(&shared.out, &display, Instant::now());
         assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave and the end go out, then the selection is given up");
         assert!(!shared.out_running());
     }
 
     #[test]
+    fn the_thread_ending_leaves_the_target_of_a_drag_out_and_gives_up_the_selection() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        {
+            let mut out = shared.out.lock().expect("the lock");
+            let drag = out.as_mut().expect("the drag");
+            drag.ready = true;
+            drag.owned = true;
+            drag.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        }
+        let settled = shared.end_out().expect("a drag out was going");
+        assert_eq!(settled.steps, vec![Step::Leave(2), Step::End], "the target is told the drag is gone");
+        assert!(!shared.out_running(), "cleared with the steps, before they are sent");
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
+        send(&display, settled);
+        assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave goes while the source window exists, then the selection is given up");
+        assert!(shared.end_out().is_none(), "nothing left to end");
+    }
+
+    #[test]
+    fn the_thread_ending_does_not_leave_a_target_that_has_the_drop_or_one_there_never_was() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let mut dropped = out(&["/a"]);
+        dropped.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        dropped.statused(true);
+        dropped.release();
+        assert!(dropped.dropped, "the drop went");
+        *shared.out.lock().expect("the lock") = Some(dropped);
+        assert_eq!(shared.end_out().expect("a drag out").steps, vec![Step::End], "a drop that was sent is not left again");
+        *shared.out.lock().expect("the lock") = Some(out(&["/a"]));
+        assert_eq!(shared.end_out().expect("a drag out").steps, vec![Step::End], "no target: nothing to leave");
+        // Not owned yet: only a selection that was taken is given up.
+        let mut unowned = DragOut::new(vec![PathBuf::from("/a")]);
+        unowned.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        *shared.out.lock().expect("the lock") = Some(unowned);
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
+        send(&display, shared.end_out().expect("a drag out"));
+        assert_eq!(*display.calls.borrow(), ["apply_steps"]);
+    }
+
+    #[test]
+    fn the_end_of_the_thread_clears_the_drag_out_whatever_it_could_send() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        drop(End(&shared));
+        assert!(!shared.out_running(), "no wire to send the leave with, but nobody follows the drag any more");
+    }
+
+    #[test]
     fn a_selection_never_owned_is_not_given_up() {
         let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
         out.lock().expect("the lock").as_mut().expect("the drag").cancelled = true;
-        let display = Lockless { out: &out, pointer: None, calls: Default::default() };
+        let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: None };
         source_tick(&out, &display, Instant::now());
         assert_eq!(*display.calls.borrow(), ["apply_steps"], "setting the owner to none would take another app's selection");
         assert!(out.lock().expect("the lock").is_none());
@@ -3089,16 +3410,56 @@ mod tests {
         );
         assert!(!shared.alive.load(Ordering::Acquire));
         assert!(shared.drags.lock().expect("the lock").hover().is_none(), "nothing is left for a frame to answer");
-        assert!(shared.answer_drag(id, Some(Mode::Move), true).is_empty(), "a frame that comes after the end answers nothing: no second Finished");
+        shared.answer_drag(id, Some(Mode::Move), true);
+        assert!(shared.take_answers().is_empty(), "a frame that comes after the end answers nothing: no second Finished");
+        assert!(!readable(shared.wake.fd()), "and wakes nobody");
+    }
+
+    #[test]
+    fn a_frame_queues_its_answer_for_the_thread_and_wakes_it_without_touching_the_wire() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let id = released(&shared);
+        assert!(!readable(shared.wake.fd()));
+        shared.answer_drag(id, Some(Mode::Move), true);
+        let answers = shared.take_answers();
+        assert!(answers.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) }), "{answers:?}");
+        assert!(shared.take_answers().is_empty(), "taken once");
+        assert!(readable(shared.wake.fd()), "the status must not wait for the tick");
+    }
+
+    #[test]
+    fn the_answer_of_the_receiver_is_queued_and_not_sent_by_the_frame() {
+        let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+        let id = released(&shared);
+        let mut receiver = unconnected(shared.clone());
+        let Setup::Running(worker) = &mut receiver.state else { unreachable!() };
+        worker.seen = Some(id);
+        receiver.answer(Some(Mode::Copy), true);
+        assert!(!shared.take_answers().is_empty(), "the frame only decided: the thread sends it");
+    }
+
+    #[test]
+    fn what_the_frames_queued_goes_out_before_what_the_end_owed() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        released(&shared);
+        // A status for the drag in flight, queued and not yet sent.
+        shared.answers.lock().expect("the lock").push(Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) });
+        let owed = shared.close();
+        assert_eq!(owed.first(), Some(&Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) }), "{owed:?}");
+        assert!(owed.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None }), "{owed:?}");
+        assert!(shared.take_answers().is_empty());
     }
 
     #[test]
     fn a_frame_that_answered_before_the_end_leaves_nothing_owed() {
         let shared = Shared::new(0x600002, egui::Context::default());
         let id = released(&shared);
-        let answered = shared.answer_drag(id, Some(Mode::Move), true);
-        assert!(answered.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) }), "{answered:?}");
-        assert!(shared.close().is_empty(), "it was answered once: the end does not finish it again");
+        shared.answer_drag(id, Some(Mode::Move), true);
+        // The thread has not sent it yet when it ends: the end sends it, once.
+        let owed = shared.close();
+        let finished = Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) };
+        assert_eq!(owed.iter().filter(|out| **out == finished).count(), 1, "answered once, finished once: {owed:?}");
+        assert!(shared.take_answers().is_empty(), "the end took what was queued");
     }
 
     #[test]
