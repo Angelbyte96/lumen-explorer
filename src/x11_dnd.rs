@@ -1451,6 +1451,32 @@ impl Receiver {
         }
     }
 
+    /// Whether a drag out is going: `None` while no X11 thread runs, so the
+    /// frames never end a drag another backend carries.
+    pub fn out_running(&self) -> Option<bool> {
+        let Setup::Running(worker) = &self.state else { return None };
+        Some(worker.shared.out_running())
+    }
+
+    /// A receiver whose thread carries a drag out, with no display.
+    #[cfg(test)]
+    pub fn with_drag_out() -> Self {
+        let shared = Arc::new(Shared::new(0, egui::Context::default()));
+        assert!(shared.begin_state(vec![PathBuf::from("a.txt")]), "a live thread takes a drag out");
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None, out_failed: false };
+        Receiver { state: Setup::Running(worker), escape: false }
+    }
+
+    /// The drag out of `with_drag_out` ended: dropped, finished or cancelled.
+    #[cfg(test)]
+    pub fn end_drag_out(&self) {
+        if let Setup::Running(worker) = &self.state
+            && let Ok(mut out) = worker.shared.out.lock()
+        {
+            *out = None;
+        }
+    }
+
     /// Stops the thread, which takes `XdndProxy` off winit's window and
     /// destroys its own. Before the window goes: it must not touch the display
     /// once winit has closed it.

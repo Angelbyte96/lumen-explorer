@@ -4565,7 +4565,7 @@ impl eframe::App for LumenApp {
         self.x11_dnd.escape(raw_input);
         // A drag the compositor holds ends without Lumen's pointer seeing the release.
         #[cfg(target_os = "linux")]
-        if self.wayland_dnd.out_running() == Some(false) {
+        if self.wayland_dnd.out_running() == Some(false) || self.x11_dnd.out_running() == Some(false) {
             ui::dnd::drag_out_ended(ctx);
         }
         // After the receiver read it, that Escape is the drag's alone: the list keeps its selection.
@@ -12339,6 +12339,33 @@ mod tests {
         hooked_frame(&ctx, &mut app, vec![]);
         hooked_frame(&ctx, &mut app, escape_keys());
         assert!(app.tab.view.selection().is_empty(), "no drag is running: Escape unselects as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_x11_drag_out_that_ended_without_a_button_event_leaves_escape_to_the_list() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-x11-ended");
+        app.x11_dnd = crate::x11_dnd::Receiver::with_drag_out();
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        // The X thread ended the drag out: Lumen's pointer saw no release.
+        app.x11_dnd.end_drag_out();
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        assert!(app.tab.view.selection().is_empty(), "no drag is running: Escape unselects as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn escape_while_the_x11_thread_still_carries_the_drag_out_keeps_the_selection() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-x11-running");
+        app.x11_dnd = crate::x11_dnd::Receiver::with_drag_out();
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        assert!(!app.tab.view.selection().is_empty(), "the Escape cancels the drag out alone");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
