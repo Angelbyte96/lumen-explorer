@@ -1178,6 +1178,10 @@ struct Shared {
     alive: AtomicBool,
     /// The threads serving requests for the data of a drag out right now.
     serving: Arc<AtomicUsize>,
+    /// A drag out could not be started: not tried again for this window. Set by
+    /// the thread when the server fails it, and by a frame when it cannot be
+    /// begun; read by the frames.
+    out_failed: AtomicBool,
 }
 
 impl Shared {
@@ -1190,7 +1194,18 @@ impl Shared {
             wire: OnceLock::new(),
             alive: AtomicBool::new(true),
             serving: Arc::new(AtomicUsize::new(0)),
+            out_failed: AtomicBool::new(false),
         }
+    }
+
+    /// Dragging out is off for this window: the frames stop trying.
+    fn fail_out(&self) {
+        self.out_failed.store(true, Ordering::Release);
+        self.ctx.request_repaint();
+    }
+
+    fn out_failed(&self) -> bool {
+        self.out_failed.load(Ordering::Acquire)
     }
 
     /// The thread ends: the frames stop answering for it, and what the drags
@@ -1349,8 +1364,6 @@ struct Worker {
     /// The drag the frame that was just drawn saw, with its list read: `answer`
     /// speaks for that one only.
     seen: Option<u64>,
-    /// A drag out could not be started: not tried again for this window.
-    out_failed: bool,
 }
 
 impl Receiver {
@@ -1418,7 +1431,7 @@ impl Receiver {
             }
             return false;
         }
-        if worker.out_failed {
+        if worker.shared.out_failed() {
             return false;
         }
         let Some(drag) = crate::ui::dnd::carried_inside(ctx) else { return false };
@@ -1437,7 +1450,7 @@ impl Receiver {
             false
         } else {
             eprintln!("[lumen] dragging files out is off: the drag could not be started");
-            worker.out_failed = true;
+            worker.shared.fail_out();
             false
         }
     }
@@ -1463,7 +1476,7 @@ impl Receiver {
     pub fn with_drag_out() -> Self {
         let shared = Arc::new(Shared::new(0, egui::Context::default()));
         assert!(shared.begin_state(vec![PathBuf::from("a.txt")]), "a live thread takes a drag out");
-        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None, out_failed: false };
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None };
         Receiver { state: Setup::Running(worker), escape: false }
     }
 
@@ -1500,7 +1513,7 @@ impl Worker {
             std::thread::Builder::new().name("lumen-x11-dnd".into()).spawn(move || run(shared, stop))
         };
         match thread {
-            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None, out_failed: false }),
+            Ok(thread) => Setup::Running(Worker { shared, stop, thread: Some(thread), seen: None }),
             Err(err) => {
                 eprintln!("[lumen] drag and drop from other apps is off: {err}");
                 Setup::Off
@@ -1744,7 +1757,9 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         // The drag out is followed here: winit keeps the pointer (its implicit
         // grab while the button is held), but only this thread asks the server
         // where it is, whether it was let go and which window is under it.
-        source_tick(&shared.out, wire, now);
+        if source_tick(&shared.out, wire, now) {
+            shared.fail_out();
+        }
         wire.flush();
         // A drag out is followed about every frame; otherwise the slow tick.
         let tick = if shared.out_running() { OUT_TICK } else { TICK };
@@ -1820,21 +1835,26 @@ fn send(server: &impl Server, settled: Settled) {
 /// The lock of the drag is held for state only: what to do is decided under
 /// it, the server is called with it let go. Frames look at the drag every time
 /// they run, and none of them may wait for the X server.
-fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant) {
+///
+/// Returns whether the drag could not be started (the server gave no time, or
+/// the selection could not be owned): it is gone, and the caller marks dragging
+/// out as failed for the window, as a frame does when it cannot begin one.
+fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant) -> bool {
     let next = match out.lock() {
         Ok(mut out) => out.as_mut().map_or(Next::Nothing, |drag| drag.next(now)),
-        Err(_) => return,
+        Err(_) => return false,
     };
     let steps = match next {
-        Next::Nothing => return,
+        Next::Nothing => return false,
         Next::AskTime => {
             if !server.request_time() {
                 eprintln!("[lumen] dragging files out is off: the display gave no time");
                 if let Ok(mut out) = out.lock() {
                     *out = None;
                 }
+                return true;
             }
-            return;
+            return false;
         }
         Next::Own(time) => {
             if !server.start_source(time) {
@@ -1842,8 +1862,9 @@ fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant)
                 if let Ok(mut out) = out.lock() {
                     *out = None;
                 }
+                return true;
             }
-            return;
+            return false;
         }
         Next::Steps(steps) => steps,
         Next::Follow => {
@@ -1851,17 +1872,18 @@ fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant)
             let pointer = server.pointer();
             match out.lock() {
                 Ok(mut out) => out.as_mut().map_or(Vec::new(), |drag| drag.follow(pointer)),
-                Err(_) => return,
+                Err(_) => return false,
             }
         }
     };
     let settled = match out.lock() {
         Ok(mut out) => settle(&mut out, steps),
-        Err(_) => return,
+        Err(_) => return false,
     };
     if let Some(settled) = settled {
         send(server, settled);
     }
+    false
 }
 
 /// The events of the connection, turned into what the state decides and what
@@ -2928,6 +2950,8 @@ mod tests {
         out: &'a Mutex<Option<DragOut>>,
         pointer: Option<Pointer>,
         calls: std::cell::RefCell<Vec<&'static str>>,
+        /// The call the server fails, if any.
+        refuses: Option<&'static str>,
     }
 
     impl Lockless<'_> {
@@ -2940,11 +2964,11 @@ mod tests {
     impl Server for Lockless<'_> {
         fn request_time(&self) -> bool {
             self.reached("request_time");
-            true
+            self.refuses != Some("request_time")
         }
         fn start_source(&self, _time: u32) -> bool {
             self.reached("start_source");
-            true
+            self.refuses != Some("start_source")
         }
         fn pointer(&self) -> Option<Pointer> {
             self.reached("pointer");
@@ -2962,7 +2986,7 @@ mod tests {
     fn the_tick_of_a_drag_out_never_calls_the_server_with_the_lock_held() {
         let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
         let held = Pointer { at: (10, 20), mask: u16::from(KeyButMask::BUTTON1), target: Some(target(2)) };
-        let display = Lockless { out: &out, pointer: Some(held), calls: Default::default() };
+        let display = Lockless { out: &out, pointer: Some(held), calls: Default::default(), refuses: None };
         let now = Instant::now();
         source_tick(&out, &display, now);
         assert_eq!(*display.calls.borrow(), ["request_time"], "the time is asked of the server first");
@@ -2984,6 +3008,72 @@ mod tests {
         source_tick(&out, &display, now);
         assert!(out.lock().expect("the lock").is_none(), "the drag ended");
         assert!(display.calls.borrow().contains(&"give_up_selection"));
+    }
+
+    #[test]
+    fn a_drag_out_the_server_cannot_start_is_reported_failed_not_dropped_silently() {
+        for refused in ["request_time", "start_source"] {
+            let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+            let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: Some(refused) };
+            let now = Instant::now();
+            if refused == "start_source" {
+                let mut guard = out.lock().expect("the lock");
+                let drag = guard.as_mut().expect("the drag");
+                drag.time = 5;
+                drag.ready = true;
+                drag.waiting = false;
+            }
+            assert!(source_tick(&out, &display, now), "{refused}: the tick says the drag could not be started");
+            assert_eq!(display.calls.borrow().last(), Some(&refused));
+            assert!(out.lock().expect("the lock").is_none(), "{refused}: the drag is gone, and the frames are told why");
+        }
+        // A tick that does well says nothing of the kind.
+        let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+        let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: None };
+        assert!(!source_tick(&out, &display, Instant::now()));
+        assert!(!source_tick(&Mutex::new(None), &display, Instant::now()), "no drag, nothing failed");
+    }
+
+    /// A receiver whose thread has no connection: `carry_out` can get as far
+    /// as asking to begin.
+    fn unconnected(shared: Arc<Shared>) -> Receiver {
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None };
+        Receiver { state: Setup::Running(worker), escape: false }
+    }
+
+    /// One frame in which Lumen carries a drag held with Alt (so it is leaving),
+    /// with `carry_out` called in it: whether `carry_out` handed the drag off, and
+    /// whether it asked the frame to come again (an unconnected thread is waited for).
+    fn frame_that_carries_out(receiver: &mut Receiver) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        let alt = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers { alt: true, ..egui::Modifiers::NONE })],
+            screen_rect: Some(crate::ui::testing::SCREEN),
+            ..egui::RawInput::default()
+        };
+        ctx.run_ui(alt, |_| ()).drop_without_applying_deltas();
+        egui::DragAndDrop::set_payload(&ctx, Drag { paths: vec![PathBuf::from("/tmp/a")] });
+        let mut carried = false;
+        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..egui::RawInput::default() };
+        ctx.run_ui(input.clone(), |_| carried = receiver.carry_out(&ctx)).drop_without_applying_deltas();
+        // The causes of the pass that ran are read on the next one.
+        ctx.run_ui(input, |_| ()).drop_without_applying_deltas();
+        let again = ctx.repaint_causes().iter().any(|cause| cause.file.ends_with("x11_dnd.rs"));
+        (carried, again)
+    }
+
+    #[test]
+    fn once_the_thread_reports_a_drag_out_failed_the_frames_do_not_begin_another() {
+        let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+        let mut receiver = unconnected(shared.clone());
+        let (carried, again) = frame_that_carries_out(&mut receiver);
+        assert!(!carried);
+        assert!(again, "not connected yet: the frame looks again soon");
+        shared.fail_out();
+        assert!(shared.out_failed());
+        let (carried, again) = frame_that_carries_out(&mut receiver);
+        assert!(!carried, "dragging out is off for this window");
+        assert!(!again, "and no frame waits to try it again");
     }
 
     #[test]
@@ -3015,7 +3105,7 @@ mod tests {
         }
         shared.cancel_out();
         assert!(shared.out_running(), "a frame only says so: the thread ends it");
-        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default() };
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
         source_tick(&shared.out, &display, Instant::now());
         assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave and the end go out, then the selection is given up");
         assert!(!shared.out_running());
@@ -3025,7 +3115,7 @@ mod tests {
     fn a_selection_never_owned_is_not_given_up() {
         let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
         out.lock().expect("the lock").as_mut().expect("the drag").cancelled = true;
-        let display = Lockless { out: &out, pointer: None, calls: Default::default() };
+        let display = Lockless { out: &out, pointer: None, calls: Default::default(), refuses: None };
         source_tick(&out, &display, Instant::now());
         assert_eq!(*display.calls.borrow(), ["apply_steps"], "setting the owner to none would take another app's selection");
         assert!(out.lock().expect("the lock").is_none());
