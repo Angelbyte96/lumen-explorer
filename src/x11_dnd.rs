@@ -47,7 +47,7 @@
 //! The rules live in `Drags`, which speaks no X: the events move it, the frames
 //! draw it and answer for it, and each step says what the wire is to do.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -1162,6 +1162,66 @@ impl Drop for Undone<'_> {
     }
 }
 
+/// What wakes the thread out of its wait for the display: a frame has work for
+/// it (a drag out that begins, an answer to a drag in) and must not wait for the
+/// slow tick. An eventfd, polled beside the connection: Linux only, like the
+/// rest of this module. With none (the call failed) the thread is still woken by
+/// its tick, as before.
+struct Wake(Mutex<Option<OwnedFd>>);
+
+impl Wake {
+    fn new() -> Wake {
+        // SAFETY: eventfd takes no pointers; the fd it returns is ours alone.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        // SAFETY: a non-negative fd just made and owned by nobody else.
+        Wake(Mutex::new((fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })))
+    }
+
+    /// Makes the wait return now, or at once when it is next entered: the count
+    /// stays until `drain`, so a wake sent while the thread works is not lost.
+    fn notify(&self) {
+        let Ok(fd) = self.0.lock() else { return };
+        if let Some(fd) = fd.as_ref() {
+            let one = 1u64.to_ne_bytes();
+            // SAFETY: eight bytes from a live buffer, to an open eventfd. A full
+            // counter (EAGAIN) already says "woken".
+            unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        }
+    }
+
+    /// The fd to poll, or -1 (which `poll` skips) once closed or when none was made.
+    fn fd(&self) -> RawFd {
+        self.0.lock().ok().and_then(|fd| fd.as_ref().map(AsRawFd::as_raw_fd)).unwrap_or(-1)
+    }
+
+    /// Takes the wakes that came: the wait blocks again until the next one.
+    fn drain(&self) {
+        let Ok(fd) = self.0.lock() else { return };
+        if let Some(fd) = fd.as_ref() {
+            let mut count = [0u8; 8];
+            // SAFETY: eight bytes into a live buffer, from an open eventfd that
+            // never blocks.
+            unsafe { libc::read(fd.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+        }
+    }
+
+    /// The thread ended: the fd is closed, and a later `notify` finds none.
+    fn close(&self) {
+        if let Ok(mut fd) = self.0.lock() {
+            *fd = None;
+        }
+    }
+}
+
+/// Waits for the connection (`conn`) to have something to read, a wake (`wake`)
+/// or `tick`, whichever is first. Returns whether it was the wake.
+fn wait(conn: RawFd, wake: RawFd, tick: Duration) -> bool {
+    let mut fds = [libc::pollfd { fd: conn, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
+    // SAFETY: two valid pollfds, and a count of two.
+    unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, tick.as_millis() as i32) };
+    fds[1].revents & libc::POLLIN != 0
+}
+
 /// What the thread and the frames share.
 struct Shared {
     ctx: egui::Context,
@@ -1178,6 +1238,8 @@ struct Shared {
     alive: AtomicBool,
     /// The threads serving requests for the data of a drag out right now.
     serving: Arc<AtomicUsize>,
+    /// Wakes the thread out of its wait: see `Wake`.
+    wake: Wake,
     /// A drag out could not be started: not tried again for this window. Set by
     /// the thread when the server fails it, and by a frame when it cannot be
     /// begun; read by the frames.
@@ -1194,6 +1256,7 @@ impl Shared {
             wire: OnceLock::new(),
             alive: AtomicBool::new(true),
             serving: Arc::new(AtomicUsize::new(0)),
+            wake: Wake::new(),
             out_failed: AtomicBool::new(false),
         }
     }
@@ -1271,6 +1334,8 @@ impl Shared {
             return false;
         }
         *out = Some(DragOut::new(paths));
+        // The thread starts it now, not at the end of its wait.
+        self.wake.notify();
         true
     }
 
@@ -1333,6 +1398,7 @@ impl Drop for End<'_> {
         if let Some(wire) = self.0.wire.get() {
             wire.undo();
         }
+        self.0.wake.close();
     }
 }
 
@@ -1496,6 +1562,8 @@ impl Receiver {
     pub fn stop(&mut self) {
         if let Setup::Running(worker) = std::mem::take(&mut self.state) {
             worker.stop.store(true, Ordering::Relaxed);
+            // Out of its wait now, not at the end of the tick.
+            worker.shared.wake.notify();
             if let Some(thread) = worker.thread {
                 let _ = thread.join();
             }
@@ -1763,9 +1831,9 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         wire.flush();
         // A drag out is followed about every frame; otherwise the slow tick.
         let tick = if shared.out_running() { OUT_TICK } else { TICK };
-        let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd, and a count of one.
-        unsafe { libc::poll(&mut ready, 1, tick.as_millis() as i32) };
+        if wait(fd, shared.wake.fd(), tick) {
+            shared.wake.drain();
+        }
     }
 }
 
@@ -3074,6 +3142,67 @@ mod tests {
         let (carried, again) = frame_that_carries_out(&mut receiver);
         assert!(!carried, "dragging out is off for this window");
         assert!(!again, "and no frame waits to try it again");
+    }
+
+    /// Whether `fd` has something to read right now.
+    fn readable(fd: RawFd) -> bool {
+        let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, and a count of one.
+        unsafe { libc::poll(&mut ready, 1, 0) };
+        ready.revents & libc::POLLIN != 0
+    }
+
+    #[test]
+    fn a_drag_out_that_begins_wakes_the_thread_instead_of_waiting_for_its_tick() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(!readable(shared.wake.fd()), "nobody woke it yet");
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        assert!(readable(shared.wake.fd()), "the thread's wait ends at once");
+        // A drag out the thread refuses (it ended) wakes nobody.
+        let ended = Shared::new(0x600002, egui::Context::default());
+        ended.close();
+        assert!(!ended.begin_state(vec![PathBuf::from("/a")]));
+        assert!(!readable(ended.wake.fd()));
+    }
+
+    #[test]
+    fn the_wait_of_the_thread_returns_at_once_for_a_wake_and_after_the_tick_for_none() {
+        let (conn, wake) = (Wake::new(), Wake::new());
+        let started = Instant::now();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_millis(60)), "nothing came: the tick ended it");
+        assert!(started.elapsed() >= Duration::from_millis(50), "the whole tick was waited: {:?}", started.elapsed());
+        wake.notify();
+        let started = Instant::now();
+        assert!(wait(conn.fd(), wake.fd(), Duration::from_secs(5)), "the wake ended it");
+        assert!(started.elapsed() < Duration::from_secs(2), "at once, not at the tick: {:?}", started.elapsed());
+        // The wake stays until the thread takes it: one that came while it worked is not lost.
+        assert!(wait(conn.fd(), wake.fd(), Duration::from_secs(5)));
+        wake.drain();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_millis(20)), "taken: the wait blocks again");
+        // The connection ends the wait too, with no wake.
+        conn.notify();
+        let started = Instant::now();
+        assert!(!wait(conn.fd(), wake.fd(), Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(2), "an event of the display ends it at once: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_closed_wake_has_no_fd_and_notifying_it_is_harmless() {
+        let wake = Wake::new();
+        assert!(wake.fd() >= 0);
+        wake.close();
+        assert_eq!(wake.fd(), -1, "poll skips a negative fd");
+        wake.notify();
+        wake.drain();
+        assert!(!wait(-1, wake.fd(), Duration::from_millis(10)), "nothing to wait on but the tick");
+    }
+
+    #[test]
+    fn a_thread_that_ends_closes_its_wake() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.wake.fd() >= 0);
+        drop(End(&shared));
+        assert_eq!(shared.wake.fd(), -1);
     }
 
     #[test]
