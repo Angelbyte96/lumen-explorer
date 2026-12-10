@@ -1339,6 +1339,14 @@ impl Shared {
         }
     }
 
+    /// The drag out is over because the thread ends: the target it is over (if
+    /// its drop was not sent) is left, and the selection given up if owned.
+    fn end_out(&self) -> Option<Settled> {
+        let mut out = self.out.lock().ok()?;
+        let steps = out.as_mut()?.cancel();
+        settle(&mut out, steps)
+    }
+
     /// What the frames decided and the thread has not sent yet.
     fn take_answers(&self) -> Vec<Out> {
         self.answers.lock().map(|mut answers| std::mem::take(&mut *answers)).unwrap_or_default()
@@ -1429,8 +1437,14 @@ struct End<'a>(&'a Shared);
 
 impl Drop for End<'_> {
     fn drop(&mut self) {
-        // What the drags owed goes out first, while the hidden windows exist.
+        // A drag out is left (its target would wait for a source that is gone) and
+        // its selection given up; what the drags owed goes out too, all while the
+        // hidden windows exist.
+        let left = self.0.end_out();
         let owed = self.0.close();
+        if let (Some(settled), Some(wire)) = (left, self.0.wire.get()) {
+            send(wire, settled);
+        }
         self.0.apply(owed);
         if let Some(wire) = self.0.wire.get() {
             wire.undo();
@@ -3277,6 +3291,55 @@ mod tests {
         source_tick(&shared.out, &display, Instant::now());
         assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave and the end go out, then the selection is given up");
         assert!(!shared.out_running());
+    }
+
+    #[test]
+    fn the_thread_ending_leaves_the_target_of_a_drag_out_and_gives_up_the_selection() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        {
+            let mut out = shared.out.lock().expect("the lock");
+            let drag = out.as_mut().expect("the drag");
+            drag.ready = true;
+            drag.owned = true;
+            drag.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        }
+        let settled = shared.end_out().expect("a drag out was going");
+        assert_eq!(settled.steps, vec![Step::Leave(2), Step::End], "the target is told the drag is gone");
+        assert!(!shared.out_running(), "cleared with the steps, before they are sent");
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
+        send(&display, settled);
+        assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave goes while the source window exists, then the selection is given up");
+        assert!(shared.end_out().is_none(), "nothing left to end");
+    }
+
+    #[test]
+    fn the_thread_ending_does_not_leave_a_target_that_has_the_drop_or_one_there_never_was() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let mut dropped = out(&["/a"]);
+        dropped.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        dropped.statused(true);
+        dropped.release();
+        assert!(dropped.dropped, "the drop went");
+        *shared.out.lock().expect("the lock") = Some(dropped);
+        assert_eq!(shared.end_out().expect("a drag out").steps, vec![Step::End], "a drop that was sent is not left again");
+        *shared.out.lock().expect("the lock") = Some(out(&["/a"]));
+        assert_eq!(shared.end_out().expect("a drag out").steps, vec![Step::End], "no target: nothing to leave");
+        // Not owned yet: only a selection that was taken is given up.
+        let mut unowned = DragOut::new(vec![PathBuf::from("/a")]);
+        unowned.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        *shared.out.lock().expect("the lock") = Some(unowned);
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
+        send(&display, shared.end_out().expect("a drag out"));
+        assert_eq!(*display.calls.borrow(), ["apply_steps"]);
+    }
+
+    #[test]
+    fn the_end_of_the_thread_clears_the_drag_out_whatever_it_could_send() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        drop(End(&shared));
+        assert!(!shared.out_running(), "no wire to send the leave with, but nobody follows the drag any more");
     }
 
     #[test]
