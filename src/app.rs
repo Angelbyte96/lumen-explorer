@@ -4560,10 +4560,17 @@ impl eframe::App for LumenApp {
 
     /// The release of a drag handed to the compositor, which egui never sees.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        ui::dnd::end_hand_off(ctx, raw_input);
         // Escape cancels a drag out before egui's widgets consume it to close a popup.
         #[cfg(target_os = "linux")]
         self.x11_dnd.escape(raw_input);
+        // A drag the compositor holds ends without Lumen's pointer seeing the release.
+        #[cfg(target_os = "linux")]
+        if self.wayland_dnd.out_running() == Some(false) {
+            ui::dnd::drag_out_ended(ctx);
+        }
+        // After the receiver read it, that Escape is the drag's alone: the list keeps its selection.
+        ui::dnd::keep_escape_for_drag_out(ctx, raw_input);
+        ui::dnd::end_hand_off(ctx, raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -12225,5 +12232,113 @@ mod tests {
         assert!(auto.height() > wide.height() * 0.9 && auto.width() < wide.width() * 0.9, "Auto on a wider room: right, {auto:?}");
         let auto = panel(tall, InspectorLayout::Auto);
         assert!(auto.width() > tall.width() * 0.9 && auto.height() < tall.height() * 0.9, "Auto on a taller room: below, {auto:?}");
+    }
+
+    /// A frame the way eframe runs it, `raw_input_hook` included: the texts drawn, with where.
+    fn hooked_frame(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput { events, screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn collect(shape: &egui::epaint::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => texts.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+                _ => {}
+            }
+        }
+        output.shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+        texts
+    }
+
+    fn primary(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// `a.txt` selected by a click on its name, and where its row's Date text (an area
+    /// that is neither the icon nor the name) is drawn.
+    fn selected_a_with_its_date_area(name: &str) -> (egui::Context, LumenApp, PathBuf, egui::Pos2) {
+        let (ctx, mut app, dir) = app_in(name);
+        for _ in 0..3 {
+            hooked_frame(&ctx, &mut app, vec![]);
+        }
+        let texts = hooked_frame(&ctx, &mut app, vec![]);
+        let name_at = texts.iter().find(|(t, _)| t == "a.txt").expect("a.txt is drawn").1;
+        let date = texts.iter().find(|(t, r)| t.starts_with("20") && r.center().y == name_at.center().y).expect("the row's Date is drawn").1;
+        hooked_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(name_at.center())]);
+        hooked_frame(&ctx, &mut app, vec![primary(name_at.center(), true)]);
+        hooked_frame(&ctx, &mut app, vec![primary(name_at.center(), false)]);
+        assert_eq!(app.tab.view.selection().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.txt"], "the click picked it");
+        (ctx, app, dir, date.center())
+    }
+
+    /// Escape, press and release, as the keyboard sends it.
+    fn escape_keys() -> Vec<egui::Event> {
+        key_press(egui::Key::Escape, egui::Modifiers::NONE)
+    }
+
+    #[test]
+    fn escape_that_cancels_a_drag_out_keeps_the_selection() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-drag-out-keeps");
+        // The drag left for another app (X11, Wayland): egui's payload is gone, the other app has it.
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        hooked_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.tab.view.selection().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.txt"], "Escape cancelled the drag, not the selection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_drag_after_an_escape_that_cancelled_a_drag_out_drags_from_the_date_area() {
+        let (ctx, mut app, dir, date) = selected_a_with_its_date_area("app-escape-drag-out-next");
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(date)]);
+        hooked_frame(&ctx, &mut app, vec![primary(date, true)]);
+        hooked_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(date + egui::vec2(30.0, 40.0))]);
+        hooked_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(date + egui::vec2(60.0, 80.0))]);
+        let drag = egui::DragAndDrop::payload::<crate::drag::Drag>(&ctx).expect("the entries are dragged, not a band");
+        assert_eq!(drag.paths, [dir.join("a.txt")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_with_no_drag_out_still_unselects_through_the_hook() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-no-drag-out");
+        hooked_frame(&ctx, &mut app, escape_keys());
+        assert!(app.tab.view.selection().is_empty(), "nothing is dragged: Escape unselects as before");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn escape_while_the_compositor_still_holds_the_drag_out_keeps_the_selection() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-wayland-held");
+        app.wayland_dnd = crate::wayland_dnd::Receiver::with_drag_out();
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        assert_eq!(app.tab.view.selection().len(), 1, "the compositor's drag is cancelled by it, not the selection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drag_out_the_compositor_ended_without_a_button_event_leaves_escape_to_the_list() {
+        let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-wayland-ended");
+        app.wayland_dnd = crate::wayland_dnd::Receiver::with_drag_out();
+        ui::dnd::hand_off(&ctx);
+        hooked_frame(&ctx, &mut app, vec![]);
+        // Dropped, finished or cancelled by the compositor: Lumen's pointer saw no release.
+        app.wayland_dnd.end_drag_out();
+        hooked_frame(&ctx, &mut app, vec![]);
+        hooked_frame(&ctx, &mut app, escape_keys());
+        assert!(app.tab.view.selection().is_empty(), "no drag is running: Escape unselects as before");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
