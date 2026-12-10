@@ -37,12 +37,15 @@
 //! (`DestroyNotify`) or its file list never arriving (a timeout) forgets it.
 //!
 //! The wire is the thread's: the frames only change state (`Drags`, `DragOut`)
-//! and never call the X server for a drag out, and no lock is held across a
-//! call to the server, so a slow server stalls the thread and never a frame. A
+//! and never call the X server, for a drag out or for the answer to a drag in
+//! (queued for the thread, which a wake takes out of its wait), and no lock is
+//! held across a call to the server, so a slow server stalls the thread and
+//! never a frame. A
 //! request for the files of a drag out is always answered (refused when the drag
 //! is over or too many are being served), and when the thread ends, what the
-//! drags owed their sources is settled under the same lock the frames answer
-//! under (`Shared::close`).
+//! drags owed their sources, and the answers still queued, are settled under the
+//! same lock the frames answer under (`Shared::close`); a drag out the thread
+//! carried is left and let go of (`Shared::end_out`).
 //!
 //! The rules live in `Drags`, which speaks no X: the events move it, the frames
 //! draw it and answer for it, and each step says what the wire is to do.
@@ -1240,6 +1243,10 @@ struct Shared {
     serving: Arc<AtomicUsize>,
     /// Wakes the thread out of its wait: see `Wake`.
     wake: Wake,
+    /// What the frames decided for the drags in, for the thread to send: a
+    /// frame never talks to the X server. Pushed under the `drags` lock, with
+    /// the decision; emptied by the thread (and by `close`, for the end).
+    answers: Mutex<Vec<Out>>,
     /// A drag out could not be started: not tried again for this window. Set by
     /// the thread when the server fails it, and by a frame when it cannot be
     /// begun; read by the frames.
@@ -1257,6 +1264,7 @@ impl Shared {
             alive: AtomicBool::new(true),
             serving: Arc::new(AtomicUsize::new(0)),
             wake: Wake::new(),
+            answers: Mutex::new(Vec::new()),
             out_failed: AtomicBool::new(false),
         }
     }
@@ -1280,11 +1288,15 @@ impl Shared {
         let mut out = match self.drags.lock() {
             Ok(mut drags) => {
                 self.alive.store(false, Ordering::Release);
-                drags.forget()
+                // What the frames answered and the thread did not send yet goes
+                // first: it was decided before the drags were forgotten.
+                let mut out = self.take_answers();
+                out.extend(drags.forget());
+                out
             }
             Err(_) => {
                 self.alive.store(false, Ordering::Release);
-                Vec::new()
+                self.take_answers()
             }
         };
         // After the flip: a drag out that begins now sees it and is refused.
@@ -1297,14 +1309,39 @@ impl Shared {
         out
     }
 
-    /// What a frame decided for the drag `id` it saw: what the wire is to do.
-    /// Nothing once the thread ended.
-    fn answer_drag(&self, id: u64, verdict: Option<Mode>, took: bool) -> Vec<Out> {
-        let Ok(mut drags) = self.drags.lock() else { return Vec::new() };
+    /// What a frame decided for the drag `id` it saw: what the wire is to do,
+    /// queued for the thread (the wire is its, and a frame never talks to the X
+    /// server) and the thread woken to send it at once. Nothing once the thread
+    /// ended. Decided and queued under the `drags` lock, which `close` takes
+    /// to flip `alive` and to take the queue: an answer is queued before the
+    /// end, whole, and sent by it, or finds the thread gone and says nothing.
+    fn answer_drag(&self, id: u64, verdict: Option<Mode>, took: bool) {
+        let Ok(mut drags) = self.drags.lock() else { return };
         if !self.alive.load(Ordering::Acquire) {
-            return Vec::new();
+            return;
         }
-        drags.answered(id, verdict, took)
+        let out = drags.answered(id, verdict, took);
+        if out.is_empty() {
+            return;
+        }
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.extend(out);
+        }
+        drop(drags);
+        self.wake.notify();
+    }
+
+    /// The thread sends what the frames answered since it last looked.
+    fn send_answers(&self) {
+        let out = self.take_answers();
+        if !out.is_empty() {
+            self.dispatch(out);
+        }
+    }
+
+    /// What the frames decided and the thread has not sent yet.
+    fn take_answers(&self) -> Vec<Out> {
+        self.answers.lock().map(|mut answers| std::mem::take(&mut *answers)).unwrap_or_default()
     }
 
     /// Whether a drag out is going: the pointer and the selection are its.
@@ -1472,12 +1509,12 @@ impl Receiver {
     /// After a frame, with the action its target takes with no key held
     /// (`None`: no target takes the files) and whether a target took the drop
     /// that frame. Tells the source when that changed, which shows its cursor
-    /// of the action or the no-drop one; ends a drop that was let go.
+    /// of the action or the no-drop one; ends a drop that was let go. Only
+    /// decides: the thread sends it, woken at once.
     pub fn answer(&mut self, verdict: Option<Mode>, took: bool) {
         let Setup::Running(worker) = &mut self.state else { return };
         let Some(id) = worker.seen.take() else { return };
-        let out = worker.shared.answer_drag(id, verdict, took);
-        worker.shared.dispatch(out);
+        worker.shared.answer_drag(id, verdict, took);
     }
 
     /// After the list is drawn: when an entry carried inside Lumen is leaving
@@ -1814,6 +1851,8 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        // What the frames answered goes out first: a status must not wait.
+        shared.send_answers();
         let now = Instant::now();
         // A source that never answers the list conversion must not hold the
         // drag: past the limit its position is refused and the drag forgotten.
@@ -3308,16 +3347,56 @@ mod tests {
         );
         assert!(!shared.alive.load(Ordering::Acquire));
         assert!(shared.drags.lock().expect("the lock").hover().is_none(), "nothing is left for a frame to answer");
-        assert!(shared.answer_drag(id, Some(Mode::Move), true).is_empty(), "a frame that comes after the end answers nothing: no second Finished");
+        shared.answer_drag(id, Some(Mode::Move), true);
+        assert!(shared.take_answers().is_empty(), "a frame that comes after the end answers nothing: no second Finished");
+        assert!(!readable(shared.wake.fd()), "and wakes nobody");
+    }
+
+    #[test]
+    fn a_frame_queues_its_answer_for_the_thread_and_wakes_it_without_touching_the_wire() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let id = released(&shared);
+        assert!(!readable(shared.wake.fd()));
+        shared.answer_drag(id, Some(Mode::Move), true);
+        let answers = shared.take_answers();
+        assert!(answers.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) }), "{answers:?}");
+        assert!(shared.take_answers().is_empty(), "taken once");
+        assert!(readable(shared.wake.fd()), "the status must not wait for the tick");
+    }
+
+    #[test]
+    fn the_answer_of_the_receiver_is_queued_and_not_sent_by_the_frame() {
+        let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+        let id = released(&shared);
+        let mut receiver = unconnected(shared.clone());
+        let Setup::Running(worker) = &mut receiver.state else { unreachable!() };
+        worker.seen = Some(id);
+        receiver.answer(Some(Mode::Copy), true);
+        assert!(!shared.take_answers().is_empty(), "the frame only decided: the thread sends it");
+    }
+
+    #[test]
+    fn what_the_frames_queued_goes_out_before_what_the_end_owed() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        released(&shared);
+        // A status for the drag in flight, queued and not yet sent.
+        shared.answers.lock().expect("the lock").push(Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) });
+        let owed = shared.close();
+        assert_eq!(owed.first(), Some(&Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Copy) }), "{owed:?}");
+        assert!(owed.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None }), "{owed:?}");
+        assert!(shared.take_answers().is_empty());
     }
 
     #[test]
     fn a_frame_that_answered_before_the_end_leaves_nothing_owed() {
         let shared = Shared::new(0x600002, egui::Context::default());
         let id = released(&shared);
-        let answered = shared.answer_drag(id, Some(Mode::Move), true);
-        assert!(answered.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) }), "{answered:?}");
-        assert!(shared.close().is_empty(), "it was answered once: the end does not finish it again");
+        shared.answer_drag(id, Some(Mode::Move), true);
+        // The thread has not sent it yet when it ends: the end sends it, once.
+        let owed = shared.close();
+        let finished = Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) };
+        assert_eq!(owed.iter().filter(|out| **out == finished).count(), 1, "answered once, finished once: {owed:?}");
+        assert!(shared.take_answers().is_empty(), "the end took what was queued");
     }
 
     #[test]
