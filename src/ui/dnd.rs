@@ -153,7 +153,62 @@ pub fn hand_off(ctx: &egui::Context) {
     DragAndDrop::clear_payload(ctx);
     let (at, modifiers) = ctx.input(|i| (i.pointer.latest_pos().or(i.pointer.interact_pos()), i.modifiers));
     ctx.data_mut(|d| d.insert_temp(handed_off_id(), HandedOff { at: at.unwrap_or_default(), modifiers }));
+    // Windows' drag is modal (its loop eats Escape): nothing of it runs in the frames.
+    ctx.data_mut(|d| d.insert_temp(out_id(), Out { running: !cfg!(windows), escape_down: false }));
     ctx.request_repaint();
+}
+
+fn out_id() -> egui::Id {
+    egui::Id::new("lumen_drag_out")
+}
+
+/// What the frames know of a drag out that was handed off, for Escape.
+#[derive(Clone, Copy, Default)]
+struct Out {
+    /// The drag runs in the other app's hands (or the compositor's): Escape
+    /// during it is that drag's cancel.
+    running: bool,
+    /// The Escape that cancelled it is still held: its repeats and release are
+    /// the drag's too.
+    escape_down: bool,
+}
+
+/// The raw input of a frame, before `end_hand_off` adds its own events: while a
+/// drag out handed off by `hand_off` runs, the Escape that cancels it (the
+/// receivers read it first, from the same raw input) is the drag's alone, so it
+/// is taken out of the frame. The list would read it as "unselect" and the next
+/// drag from a row's Date or Size would start a band. Escape with no drag out
+/// running is left alone. The drag ends with the button: a press or a release
+/// of it is the end.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub fn keep_escape_for_drag_out(ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    let before = ctx.data(|d| d.get_temp::<Out>(out_id())).unwrap_or_default();
+    if !before.running && !before.escape_down {
+        return;
+    }
+    let mut out = before;
+    raw_input.events.retain(|event| match event {
+        egui::Event::PointerButton { button: egui::PointerButton::Primary, .. } => {
+            out.running = false;
+            true
+        }
+        egui::Event::Key { key: egui::Key::Escape, pressed, repeat, .. } => {
+            if !out.running && !out.escape_down {
+                return true;
+            }
+            if *pressed && !*repeat && out.running {
+                out.running = false;
+                out.escape_down = true;
+            } else if !*pressed {
+                out.escape_down = false;
+            }
+            false
+        }
+        _ => true,
+    });
+    if out.running != before.running || out.escape_down != before.escape_down {
+        ctx.data_mut(|d| d.insert_temp(out_id(), out));
+    }
 }
 
 /// First thing of a frame: if the drag was handed off, the release and the
@@ -789,6 +844,75 @@ mod tests {
         let mut raw = egui::RawInput::default();
         end_hand_off(&ctx, &mut raw);
         assert!(raw.events.is_empty());
+    }
+
+    fn escape_event(pressed: bool, repeat: bool) -> egui::Event {
+        egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// What `keep_escape_for_drag_out` leaves of `events`.
+    fn kept(ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::Event> {
+        let mut raw = egui::RawInput { events, ..Default::default() };
+        keep_escape_for_drag_out(ctx, &mut raw);
+        raw.events
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn the_escape_of_a_drag_out_never_reaches_the_frame_and_the_next_one_does() {
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        let other = egui::Event::Text("a".into());
+        let moved = egui::Event::PointerMoved(pos2(5.0, 5.0));
+        assert_eq!(kept(&ctx, vec![moved.clone(), escape_event(true, false), other.clone(), escape_event(false, false)]), [moved, other], "only the Escape goes");
+        // The drag is over: Escape is the list's again.
+        assert_eq!(kept(&ctx, vec![escape_event(true, false), escape_event(false, false)]).len(), 2);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_held_escape_of_a_drag_out_stays_the_drags_until_it_is_let_go() {
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        assert!(kept(&ctx, vec![escape_event(true, false)]).is_empty());
+        assert!(kept(&ctx, vec![escape_event(true, true), escape_event(true, true)]).is_empty(), "the key repeat");
+        assert!(kept(&ctx, vec![escape_event(false, false)]).is_empty(), "the release");
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1, "the next press is the list's");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn the_drag_out_ends_with_the_button_and_then_escape_is_the_lists() {
+        let button = |pressed| egui::Event::PointerButton { pos: pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for end in [button(false), button(true)] {
+            let ctx = egui::Context::default();
+            hand_off(&ctx);
+            assert_eq!(kept(&ctx, vec![end.clone()]), [end], "the button's own event stays");
+            assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1);
+        }
+        // Another button is not the end.
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        let right = egui::Event::PointerButton { pos: pos2(5.0, 5.0), button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE };
+        assert_eq!(kept(&ctx, vec![right.clone(), escape_event(true, false)]), [right]);
+    }
+
+    #[test]
+    fn escape_with_no_drag_out_is_left_alone() {
+        let ctx = egui::Context::default();
+        let events = vec![escape_event(true, false), escape_event(true, true), escape_event(false, false)];
+        assert_eq!(kept(&ctx, events.clone()), events);
+        // A drag still carried inside Lumen is egui's: it takes that Escape itself.
+        egui::DragAndDrop::set_payload(&ctx, Drag { paths: vec![PathBuf::from("a.txt")] });
+        assert_eq!(kept(&ctx, events.clone()), events);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_modal_drag_leaves_escape_to_the_frames() {
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1);
     }
 
     #[test]
