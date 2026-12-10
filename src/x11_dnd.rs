@@ -36,12 +36,20 @@
 //! that is not let go must end on its own anyway: the source's window dying
 //! (`DestroyNotify`) or its file list never arriving (a timeout) forgets it.
 //!
+//! The wire is the thread's: the frames only change state (`Drags`, `DragOut`)
+//! and never call the X server for a drag out, and no lock is held across a
+//! call to the server, so a slow server stalls the thread and never a frame. A
+//! request for the files of a drag out is always answered (refused when the drag
+//! is over or too many are being served), and when the thread ends, what the
+//! drags owed their sources is settled under the same lock the frames answer
+//! under (`Shared::close`).
+//!
 //! The rules live in `Drags`, which speaks no X: the events move it, the frames
 //! draw it and answer for it, and each step says what the wire is to do.
 
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -186,15 +194,19 @@ fn agreed(verdict: Option<Mode>, keys: Keys, allowed: Allowed) -> Option<Mode> {
 /// offers it, whatever the mode, because Lumen has already made the copy or the
 /// move itself and the source must delete nothing. A source that deletes its
 /// originals on `Move` would do it now, while the batch Lumen runs after this
-/// frame is still going (a cross-disk copy could lose the file). A source that
-/// offers no copy is answered with its move only when that is what Lumen did:
-/// nothing else is invented.
+/// frame is still going (a cross-disk copy could lose the file, and a move
+/// that fails half way would lose what the source then deletes).
+///
+/// A source that offers no copy (move only) is told nothing was performed:
+/// XDND has no "the target moved it itself", so `XdndFinished` never says
+/// `Move` for a drop Lumen runs, and the source is never free to delete before
+/// Lumen's batch has ended. Waiting for the batch to end and then saying `Move`
+/// would still delete whatever the batch failed to move. This is what
+/// `windows_drop` does for a move (`DROPEFFECT_NONE`, "Performed DropEffect"
+/// none): the files are Lumen's to move.
 fn finished_action(done: Option<Mode>, allowed: Allowed) -> Option<Mode> {
-    let mode = done?;
-    if allowed.copy {
-        return Some(Mode::Copy);
-    }
-    (mode == Mode::Move && allowed.mov).then_some(Mode::Move)
+    done?;
+    allowed.copy.then_some(Mode::Copy)
 }
 
 /// The action an `XdndPosition` suggests: the source's own keys, usually.
@@ -772,6 +784,25 @@ struct DragOut {
     released: bool,
     /// The drop was sent: waiting for `XdndFinished` (or the deadline).
     dropped: bool,
+    /// A frame asked to cancel (Escape): the thread, which owns the wire, ends
+    /// the drag at its next tick.
+    cancelled: bool,
+}
+
+/// What the tick of a drag out is to do next. Decided under the lock of the
+/// drag, done with it let go: the server is never called with a lock held, or a
+/// slow server would stall every frame that looks at the drag.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Nothing,
+    /// Ask the server for the time the drag starts with.
+    AskTime,
+    /// Own the selection at this time.
+    Own(u32),
+    /// Look at the pointer, then `follow` it.
+    Follow,
+    /// Send these steps.
+    Steps(Vec<Step>),
 }
 
 impl DragOut {
@@ -792,7 +823,55 @@ impl DragOut {
             accepted: false,
             released: false,
             dropped: false,
+            cancelled: false,
         }
+    }
+
+    /// What the tick does next: state only, nothing here calls the server.
+    fn next(&mut self, now: Instant) -> Next {
+        if self.cancelled {
+            return Next::Steps(self.cancel());
+        }
+        if !self.ready {
+            if self.waiting {
+                return Next::Nothing;
+            }
+            self.waiting = true;
+            return Next::AskTime;
+        }
+        if !self.owned {
+            // Taken now: a request can only come once the thread owns it.
+            self.owned = true;
+            return Next::Own(self.time);
+        }
+        if self.overdue(now) {
+            // Past the limit the drag ends, dropping what is still told: a drop
+            // that was sent is not left again.
+            return Next::Steps(if self.dropped { vec![Step::End] } else { self.cancel() });
+        }
+        if self.released || self.dropped {
+            // Either the status of the position in flight still decides, or the
+            // target has the files and only its `XdndFinished` (or the limit) ends it.
+            return Next::Nothing;
+        }
+        Next::Follow
+    }
+
+    /// The pointer a tick looked at, with the lock let go in between: where the
+    /// drag is aimed, and the drop or leave when the button is up. `None`: the
+    /// server could not say.
+    fn follow(&mut self, pointer: Option<Pointer>) -> Vec<Step> {
+        if self.cancelled {
+            return self.cancel();
+        }
+        let Some(pointer) = pointer else { return Vec::new() };
+        // The position of this tick goes first: a target entered on the tick of
+        // the release must have a status to decide the drop with.
+        let mut steps = self.aimed(pointer.target.map(|target| (target, Spot { at: pointer.at, action: out_action(pointer.mask) })));
+        if !button_held(pointer.mask) {
+            steps.extend(self.release());
+        }
+        steps
     }
 
     /// The target under the pointer is `at` (with the keys held), or `None`:
@@ -985,6 +1064,57 @@ fn fits(payload: usize, maximum: usize) -> bool {
     payload.saturating_add(24) <= maximum
 }
 
+/// How many requests for the data of a drag out are served at once: a browser
+/// asks a few targets in a row, and a misbehaving client must not be able to
+/// ask for a thread each.
+const MAX_SERVING: usize = 4;
+
+/// A place among the threads serving requests: given back when it is dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    /// A place, unless `most` are taken.
+    fn take(serving: &Arc<AtomicUsize>, most: usize) -> Option<Slot> {
+        let mut taken = serving.load(Ordering::Acquire);
+        loop {
+            if taken >= most {
+                return None;
+            }
+            match serving.compare_exchange_weak(taken, taken + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Slot(serving.clone())),
+                Err(now) => taken = now,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What a request for the data of the drag out is answered with.
+enum Reply {
+    /// A `SelectionNotify` with no property: the requestor is told no.
+    Refuse,
+    /// The data of the drag out.
+    Serve { paths: Arc<Vec<PathBuf>>, transfer: Arc<Transfer> },
+}
+
+/// What to answer a `SelectionRequest` for `selection` with, given the drag out
+/// that is going, if any: every request gets an answer, as ICCCM has it, so
+/// one that comes after the drag out was cleared is refused, not left waiting.
+fn reply_to(selection: u32, xdnd_selection: u32, drag: Option<&DragOut>) -> Reply {
+    if selection != xdnd_selection {
+        return Reply::Refuse;
+    }
+    match drag.filter(|drag| drag.owned) {
+        Some(drag) => Reply::Serve { paths: drag.paths.clone(), transfer: drag.transfer.clone() },
+        None => Reply::Refuse,
+    }
+}
+
 /// The X side: the connection and what it made.
 struct Wire {
     conn: RustConnection,
@@ -1043,8 +1173,11 @@ struct Shared {
     /// Set by the thread once connected.
     wire: OnceLock<Wire>,
     /// Whether the thread still serves the wire: a frame must not answer through
-    /// a connection nobody reads.
+    /// a connection nobody reads. Only flipped under the `drags` lock (`close`),
+    /// and read under it where a frame acts on it.
     alive: AtomicBool,
+    /// The threads serving requests for the data of a drag out right now.
+    serving: Arc<AtomicUsize>,
 }
 
 impl Shared {
@@ -1056,7 +1189,44 @@ impl Shared {
             out: Mutex::new(None),
             wire: OnceLock::new(),
             alive: AtomicBool::new(true),
+            serving: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// The thread ends: the frames stop answering for it, and what the drags
+    /// owed their sources is returned for the wire to send (a source whose drop
+    /// was let go waits for its `XdndFinished`). The flip and the settling are
+    /// one step under the `drags` lock, which every frame's answer takes: a
+    /// frame answers before it, whole, or finds the thread gone and says nothing.
+    fn close(&self) -> Vec<Out> {
+        let mut out = match self.drags.lock() {
+            Ok(mut drags) => {
+                self.alive.store(false, Ordering::Release);
+                drags.forget()
+            }
+            Err(_) => {
+                self.alive.store(false, Ordering::Release);
+                Vec::new()
+            }
+        };
+        // After the flip: a drag out that begins now sees it and is refused.
+        if let Ok(mut drag) = self.out.lock() {
+            *drag = None;
+        }
+        if !out.is_empty() {
+            out.push(Out::Repaint);
+        }
+        out
+    }
+
+    /// What a frame decided for the drag `id` it saw: what the wire is to do.
+    /// Nothing once the thread ended.
+    fn answer_drag(&self, id: u64, verdict: Option<Mode>, took: bool) -> Vec<Out> {
+        let Ok(mut drags) = self.drags.lock() else { return Vec::new() };
+        if !self.alive.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        drags.answered(id, verdict, took)
     }
 
     /// Whether a drag out is going: the pointer and the selection are its.
@@ -1064,40 +1234,38 @@ impl Shared {
         self.out.lock().is_ok_and(|out| out.is_some())
     }
 
-    /// Hands `paths` to another app: asks the server for the time the
-    /// selection is taken at, which the thread finishes when it arrives. The
-    /// frames hand egui's own drag off only once this took.
+    /// Hands `paths` to another app, once the thread has connected: the thread
+    /// asks the server for the time the selection is taken at when it next
+    /// looks. The frames hand egui's own drag off only once this took.
     fn begin_out(&self, paths: Vec<PathBuf>) -> bool {
-        let Some(wire) = self.wire.get() else { return false };
-        let Ok(mut out) = self.out.lock() else { return false };
-        let mut drag = DragOut::new(paths);
-        drag.waiting = true;
-        *out = Some(drag);
-        if !wire.request_time() {
-            *out = None;
+        if self.wire.get().is_none() {
             return false;
         }
-        // The property change must reach the server: its PropertyNotify wakes
-        // the thread, which owns the selection next.
-        wire.flush();
-        drop(out);
-        self.ctx.request_repaint();
+        let began = self.begin_state(paths);
+        if began {
+            self.ctx.request_repaint();
+        }
+        began
+    }
+
+    /// The state of a drag out that begins: false when the thread ended, since
+    /// nobody would follow it.
+    fn begin_state(&self, paths: Vec<PathBuf>) -> bool {
+        let Ok(mut out) = self.out.lock() else { return false };
+        if !self.alive.load(Ordering::Acquire) {
+            return false;
+        }
+        *out = Some(DragOut::new(paths));
         true
     }
 
-    /// Escape during a drag out: leave the target, if any, and give up the
-    /// selection. A dropped drag is not left again.
+    /// Escape during a drag out: the thread leaves the target, if any, and gives
+    /// up the selection at its next tick (a dropped drag is not left again). A
+    /// frame only says so: the wire is the thread's.
     fn cancel_out(&self) {
-        let Some(wire) = self.wire.get() else { return };
         let Ok(mut out) = self.out.lock() else { return };
-        let Some(drag) = out.as_mut() else { return };
-        let steps = drag.cancel();
-        let end = wire.apply_steps(drag, &steps);
-        let time = drag.time;
-        if end {
-            *out = None;
-            wire.give_up_selection(time);
-            wire.flush();
+        if let Some(drag) = out.as_mut() {
+            drag.cancelled = true;
         }
     }
 
@@ -1144,7 +1312,9 @@ struct End<'a>(&'a Shared);
 
 impl Drop for End<'_> {
     fn drop(&mut self) {
-        self.0.alive.store(false, Ordering::Relaxed);
+        // What the drags owed goes out first, while the hidden windows exist.
+        let owed = self.0.close();
+        self.0.apply(owed);
         if let Some(wire) = self.0.wire.get() {
             wire.undo();
         }
@@ -1206,12 +1376,12 @@ impl Receiver {
             }
         }
         let Setup::Running(worker) = &mut self.state else { return None };
-        // A thread that ended answers nothing: its drag is nobody's to draw.
-        if !worker.shared.alive.load(Ordering::Relaxed) {
-            return None;
-        }
         let ppp = ctx.pixels_per_point();
         let drags = worker.shared.drags.lock().ok()?;
+        // A thread that ended answers nothing: its drag is nobody's to draw.
+        if !worker.shared.alive.load(Ordering::Acquire) {
+            return None;
+        }
         let hover = drags.hover();
         // What this frame saw, and all `answer` may speak for: a list that
         // arrives between this frame and its answer must not make it refuse a
@@ -1226,15 +1396,8 @@ impl Receiver {
     /// of the action or the no-drop one; ends a drop that was let go.
     pub fn answer(&mut self, verdict: Option<Mode>, took: bool) {
         let Setup::Running(worker) = &mut self.state else { return };
-        let seen = worker.seen.take();
-        if !worker.shared.alive.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(id) = seen else { return };
-        let out = match worker.shared.drags.lock() {
-            Ok(mut drags) => drags.answered(id, verdict, took),
-            Err(_) => return,
-        };
+        let Some(id) = worker.seen.take() else { return };
+        let out = worker.shared.answer_drag(id, verdict, took);
         worker.shared.dispatch(out);
     }
 
@@ -1246,7 +1409,7 @@ impl Receiver {
     pub fn carry_out(&mut self, ctx: &egui::Context) -> bool {
         let escape = std::mem::take(&mut self.escape);
         let Setup::Running(worker) = &mut self.state else { return false };
-        if !worker.shared.alive.load(Ordering::Relaxed) {
+        if !worker.shared.alive.load(Ordering::Acquire) {
             return false;
         }
         if worker.shared.out_running() {
@@ -1273,7 +1436,7 @@ impl Receiver {
             ctx.request_repaint_after(TICK);
             false
         } else {
-            eprintln!("[lumen] dragging files out is off: the selection could not be asked for");
+            eprintln!("[lumen] dragging files out is off: the drag could not be started");
             worker.out_failed = true;
             false
         }
@@ -1285,6 +1448,32 @@ impl Receiver {
     pub fn escape(&mut self, raw_input: &egui::RawInput) {
         if raw_input.events.iter().any(|event| matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })) {
             self.escape = true;
+        }
+    }
+
+    /// Whether a drag out is going: `None` while no X11 thread runs, so the
+    /// frames never end a drag another backend carries.
+    pub fn out_running(&self) -> Option<bool> {
+        let Setup::Running(worker) = &self.state else { return None };
+        Some(worker.shared.out_running())
+    }
+
+    /// A receiver whose thread carries a drag out, with no display.
+    #[cfg(test)]
+    pub fn with_drag_out() -> Self {
+        let shared = Arc::new(Shared::new(0, egui::Context::default()));
+        assert!(shared.begin_state(vec![PathBuf::from("a.txt")]), "a live thread takes a drag out");
+        let worker = Worker { shared, stop: Arc::new(AtomicBool::new(false)), thread: None, seen: None, out_failed: false };
+        Receiver { state: Setup::Running(worker), escape: false }
+    }
+
+    /// The drag out of `with_drag_out` ended: dropped, finished or cancelled.
+    #[cfg(test)]
+    pub fn end_drag_out(&self) {
+        if let Setup::Running(worker) = &self.state
+            && let Ok(mut out) = worker.shared.out.lock()
+        {
+            *out = None;
         }
     }
 
@@ -1437,6 +1626,7 @@ impl Wire {
     /// Gives the selection up: the window is no longer its owner.
     fn give_up_selection(&self, time: u32) {
         let _ = self.conn.set_selection_owner(x11rb::NONE, self.atoms.XdndSelection, time);
+        self.flush();
     }
 
     /// The kind whose payload answers an offered target.
@@ -1444,27 +1634,23 @@ impl Wire {
         self.kinds.iter().find(|(atom, _)| *atom == target).map(|(_, kind)| *kind)
     }
 
-    /// Sends the steps a drag out decided, in order. Returns whether the drag
-    /// is over.
-    fn apply_steps(&self, drag: &DragOut, steps: &[Step]) -> bool {
+    /// Sends the steps a drag out decided, in order: requests with no reply, so
+    /// no round trip; the flush after them is the only call that can wait.
+    fn apply_steps(&self, time: u32, steps: &[Step]) {
         for step in steps {
             match step {
                 Step::Leave(dest) => self.send(*dest, self.atoms.XdndLeave, leave_words(self.source)),
                 Step::Enter(target) => self.send(target.dest, self.atoms.XdndEnter, enter_words(self.source, *target, &self.types)),
                 Step::Position { dest, spot } => {
                     let action = self.actions().atom(spot.action);
-                    self.send(*dest, self.atoms.XdndPosition, position_words(self.source, spot.at, drag.time, action));
+                    self.send(*dest, self.atoms.XdndPosition, position_words(self.source, spot.at, time, action));
                 }
-                Step::Drop(dest) => self.send(*dest, self.atoms.XdndDrop, drop_words(self.source, drag.time)),
-                Step::End => {
-                    // What came before (a leave) must go out with the end.
-                    self.flush();
-                    return true;
-                }
+                Step::Drop(dest) => self.send(*dest, self.atoms.XdndDrop, drop_words(self.source, time)),
+                // What came before (a leave) must go out with the end.
+                Step::End => break,
             }
         }
         self.flush();
-        false
     }
 
     /// Where the pointer is, whether the button that started the drag is still
@@ -1558,7 +1744,7 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         // The drag out is followed here: winit keeps the pointer (its implicit
         // grab while the button is held), but only this thread asks the server
         // where it is, whether it was let go and which window is under it.
-        source_tick(shared.as_ref(), wire, now);
+        source_tick(&shared.out, wire, now);
         wire.flush();
         // A drag out is followed about every frame; otherwise the slow tick.
         let tick = if shared.out_running() { OUT_TICK } else { TICK };
@@ -1568,54 +1754,113 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
     }
 }
 
+/// The X calls the drag out makes: a seam, so that its tick runs with no display.
+trait Server {
+    fn request_time(&self) -> bool;
+    fn start_source(&self, time: u32) -> bool;
+    fn pointer(&self) -> Option<Pointer>;
+    /// Sends the steps, in order.
+    fn apply_steps(&self, time: u32, steps: &[Step]);
+    fn give_up_selection(&self, time: u32);
+}
+
+impl Server for Wire {
+    fn request_time(&self) -> bool {
+        Wire::request_time(self)
+    }
+    fn start_source(&self, time: u32) -> bool {
+        Wire::start_source(self, time)
+    }
+    fn pointer(&self) -> Option<Pointer> {
+        Wire::pointer(self)
+    }
+    fn apply_steps(&self, time: u32, steps: &[Step]) {
+        Wire::apply_steps(self, time, steps)
+    }
+    fn give_up_selection(&self, time: u32) {
+        Wire::give_up_selection(self, time)
+    }
+}
+
+/// Steps a drag out decided, with what sending them needs once the lock of the
+/// drag is let go.
+struct Settled {
+    steps: Vec<Step>,
+    time: u32,
+    /// The drag is over: the selection is given up after the steps.
+    end: bool,
+    /// The selection was taken: only then is there one to give up (giving up
+    /// one never owned would take another app's).
+    owned: bool,
+}
+
+/// Takes `steps` from the drag `out` holds: when they end it, the drag is
+/// cleared at once, so that nothing sees it half over while they are sent.
+fn settle(out: &mut Option<DragOut>, steps: Vec<Step>) -> Option<Settled> {
+    let drag = out.as_ref()?;
+    let settled = Settled { end: steps.contains(&Step::End), time: drag.time, owned: drag.owned, steps };
+    if settled.end {
+        *out = None;
+    }
+    Some(settled)
+}
+
+/// Sends what `settle` took, with no lock held.
+fn send(server: &impl Server, settled: Settled) {
+    server.apply_steps(settled.time, &settled.steps);
+    if settled.end && settled.owned {
+        server.give_up_selection(settled.time);
+    }
+}
+
 /// Drives the drag out of Lumen, when there is one: asks the server for the
 /// time it starts with, then follows the pointer until the button is up, a
 /// status accepts or refuses, and the drop is finished.
-fn source_tick(shared: &Shared, wire: &Wire, now: Instant) {
-    let Ok(mut out) = shared.out.lock() else { return };
-    let Some(drag) = out.as_mut() else { return };
-    if !drag.ready {
-        if !drag.waiting {
-            drag.waiting = wire.request_time();
-            if !drag.waiting {
+///
+/// The lock of the drag is held for state only: what to do is decided under
+/// it, the server is called with it let go. Frames look at the drag every time
+/// they run, and none of them may wait for the X server.
+fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant) {
+    let next = match out.lock() {
+        Ok(mut out) => out.as_mut().map_or(Next::Nothing, |drag| drag.next(now)),
+        Err(_) => return,
+    };
+    let steps = match next {
+        Next::Nothing => return,
+        Next::AskTime => {
+            if !server.request_time() {
                 eprintln!("[lumen] dragging files out is off: the display gave no time");
-                *out = None;
+                if let Ok(mut out) = out.lock() {
+                    *out = None;
+                }
             }
-        }
-        return;
-    }
-    if !drag.owned {
-        if !wire.start_source(drag.time) {
-            eprintln!("[lumen] dragging files out is off: the selection could not be owned");
-            *out = None;
             return;
         }
-        drag.owned = true;
-    }
-    let steps = if drag.overdue(now) {
-        // Past the limit the drag ends, dropping what is still told: a drop
-        // that was sent is not left again.
-        if drag.dropped { vec![Step::End] } else { drag.cancel() }
-    } else if drag.released || drag.dropped {
-        // Either the status of the position in flight still decides, or the
-        // target has the files and only its `XdndFinished` (or the limit) ends it.
-        Vec::new()
-    } else if let Some(pointer) = wire.pointer() {
-        // The position of this tick goes first: a target entered on the tick of
-        // the release must have a status to decide the drop with.
-        let mut steps = drag.aimed(pointer.target.map(|target| (target, Spot { at: pointer.at, action: out_action(pointer.mask) })));
-        if !button_held(pointer.mask) {
-            steps.extend(drag.release());
+        Next::Own(time) => {
+            if !server.start_source(time) {
+                eprintln!("[lumen] dragging files out is off: the selection could not be owned");
+                if let Ok(mut out) = out.lock() {
+                    *out = None;
+                }
+            }
+            return;
         }
-        steps
-    } else {
-        Vec::new()
+        Next::Steps(steps) => steps,
+        Next::Follow => {
+            // The round trips to the server, with nothing held.
+            let pointer = server.pointer();
+            match out.lock() {
+                Ok(mut out) => out.as_mut().map_or(Vec::new(), |drag| drag.follow(pointer)),
+                Err(_) => return,
+            }
+        }
     };
-    let end = wire.apply_steps(drag, &steps);
-    if end {
-        let time = drag.time;
-        *out = None;
-        wire.give_up_selection(time);
+    let settled = match out.lock() {
+        Ok(mut out) => settle(&mut out, steps),
+        Err(_) => return,
+    };
+    if let Some(settled) = settled {
+        send(server, settled);
     }
 }
 
@@ -1766,34 +2011,35 @@ impl Events<'_> {
     /// A target answered the position in flight: the newest position goes
     /// after it, or the release decides the drop.
     fn status(&mut self, data: [u32; 5]) {
-        let Ok(mut out) = self.shared.out.lock() else { return };
-        let Some(drag) = out.as_mut() else { return };
-        // A status of a target the drag is not over any more is stale.
-        if !drag.is_target(data[0]) {
-            return;
-        }
-        let steps = drag.statused(status_accepted(data));
-        let end = self.wire.apply_steps(drag, &steps);
-        if end {
-            let time = drag.time;
-            *out = None;
-            self.wire.give_up_selection(time);
+        let settled = {
+            let Ok(mut out) = self.shared.out.lock() else { return };
+            let Some(drag) = out.as_mut() else { return };
+            // A status of a target the drag is not over any more is stale.
+            if !drag.is_target(data[0]) {
+                return;
+            }
+            let steps = drag.statused(status_accepted(data));
+            settle(&mut out, steps)
+        };
+        if let Some(settled) = settled {
+            send(self.wire, settled);
         }
     }
 
     /// The target finished with the drop: the drag out is over and the
     /// selection is given up.
     fn finished(&mut self, window: u32) {
-        let Ok(mut out) = self.shared.out.lock() else { return };
-        let Some(drag) = out.as_ref() else { return };
-        if !drag.is_target(window) {
-            return;
+        let settled = {
+            let Ok(mut out) = self.shared.out.lock() else { return };
+            let Some(drag) = out.as_ref() else { return };
+            if !drag.is_target(window) {
+                return;
+            }
+            settle(&mut out, vec![Step::End])
+        };
+        if let Some(settled) = settled {
+            send(self.wire, settled);
         }
-        let time = drag.time;
-        *out = None;
-        drop(out);
-        self.wire.give_up_selection(time);
-        self.wire.flush();
     }
 
     /// The server told the time the drag out starts at: owning `XdndSelection`
@@ -1827,20 +2073,26 @@ impl Events<'_> {
     /// kind waits for the session bus, and a slow request must not stop the
     /// pointer being followed). `TARGETS` answers the list of every target;
     /// a target never offered, or a payload past what one request may carry,
-    /// is refused with no property.
+    /// is refused with no property, and so is any request that comes when no
+    /// drag out is going (it ended, or this is not our selection) or when
+    /// `MAX_SERVING` requests are being served: a requestor is never left
+    /// waiting, and never given a thread of its own without bound.
     fn request(&mut self, request: xproto::SelectionRequestEvent) {
-        if request.selection != self.wire.atoms.XdndSelection {
-            return;
-        }
-        let (paths, transfer) = {
-            let Ok(out) = self.shared.out.lock() else { return };
-            let Some(drag) = out.as_ref().filter(|drag| drag.owned) else { return };
-            (drag.paths.clone(), drag.transfer.clone())
+        let reply = {
+            let out = self.shared.out.lock();
+            reply_to(request.selection, self.wire.atoms.XdndSelection, out.as_ref().ok().and_then(|out| out.as_ref()))
         };
+        let (paths, transfer) = match reply {
+            Reply::Refuse => return self.refuse(&request),
+            Reply::Serve { paths, transfer } => (paths, transfer),
+        };
+        let Some(slot) = Slot::take(&self.shared.serving, MAX_SERVING) else { return self.refuse(&request) };
         let shared = self.shared.clone();
         // A client that names no property (an old one) is answered in its target.
         let property = if request.property == 0 { request.target } else { request.property };
         let writer = std::thread::Builder::new().name("lumen-x11-dnd-serve".into()).spawn(move || {
+            // The place is given back when this thread is done, however it ends.
+            let _slot = slot;
             let Some(wire) = shared.wire.get() else { return };
             let targets = wire.atoms.TARGETS;
             if request.target == targets {
@@ -1860,7 +2112,14 @@ impl Events<'_> {
         });
         if let Err(err) = writer {
             eprintln!("[lumen] answering the dragged files failed: {err}");
+            self.refuse(&request);
         }
+    }
+
+    /// Tells a requestor no: a `SelectionNotify` with no property.
+    fn refuse(&self, request: &xproto::SelectionRequestEvent) {
+        self.wire.notify(request.requestor, request.selection, request.target, x11rb::NONE, request.time);
+        self.wire.flush();
     }
 }
 
@@ -1999,7 +2258,37 @@ mod tests {
         assert_eq!(finished_action(None, Allowed::BOTH), None, "a drop nothing took");
         let move_only = Allowed { copy: false, mov: true };
         assert_eq!(finished_action(Some(Mode::Copy), move_only), None, "a copy is not offered");
-        assert_eq!(finished_action(Some(Mode::Move), move_only), Some(Mode::Move), "its own move, and what the drop did");
+        assert_eq!(
+            finished_action(Some(Mode::Move), move_only),
+            None,
+            "a move-only source is never told a move finished: it would delete its files while Lumen's batch is still running"
+        );
+    }
+
+    #[test]
+    fn a_move_only_source_is_finished_as_not_performed_and_deletes_nothing() {
+        let move_only = Allowed { copy: false, mov: true };
+        let mut drags = Drags::default();
+        drags.enter(Instant::now(), 0x600002, &enter(0x400001), true, Some(move_only));
+        drags.position(Instant::now(), 0x400001, Some((1, 2)), Some(0), Suggested::Other, 99);
+        drags.list(Some(vec![PathBuf::from("/a")]));
+        let id = drags.hover().expect("the drag").id;
+        assert_eq!(
+            drags.answered(id, Some(Mode::Move), false),
+            vec![Out::Status { window: 0x600002, source: 0x400001, action: Some(Mode::Move) }],
+            "the move it offers is accepted while hovering"
+        );
+        drags.dropped(0x400001);
+        let out = drags.answered(id, Some(Mode::Move), true);
+        assert_eq!(
+            out,
+            vec![
+                Out::Watch { window: 0x400001, on: false },
+                Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None },
+            ],
+            "Lumen moves the files itself: the source is told the drop was not performed, never a move"
+        );
+        assert_eq!(finished_words(0x600002, None, ACTIONS), [0x600002, 0, 0, 0, 0], "not accepted, no action: nothing for the source to delete");
     }
 
     #[test]
@@ -2631,6 +2920,193 @@ mod tests {
         let escape = std::mem::take(&mut receiver.escape);
         assert!(escape);
         assert!(!receiver.escape);
+    }
+
+    /// A display that is never reached while the drag out's lock is held: every
+    /// call looks at the lock, as a frame waiting for it would.
+    struct Lockless<'a> {
+        out: &'a Mutex<Option<DragOut>>,
+        pointer: Option<Pointer>,
+        calls: std::cell::RefCell<Vec<&'static str>>,
+    }
+
+    impl Lockless<'_> {
+        fn reached(&self, call: &'static str) {
+            self.calls.borrow_mut().push(call);
+            assert!(self.out.try_lock().is_ok(), "{call}: the X server was called with the lock of the drag out held: a frame would wait for it");
+        }
+    }
+
+    impl Server for Lockless<'_> {
+        fn request_time(&self) -> bool {
+            self.reached("request_time");
+            true
+        }
+        fn start_source(&self, _time: u32) -> bool {
+            self.reached("start_source");
+            true
+        }
+        fn pointer(&self) -> Option<Pointer> {
+            self.reached("pointer");
+            self.pointer
+        }
+        fn apply_steps(&self, _time: u32, _steps: &[Step]) {
+            self.reached("apply_steps");
+        }
+        fn give_up_selection(&self, _time: u32) {
+            self.reached("give_up_selection");
+        }
+    }
+
+    #[test]
+    fn the_tick_of_a_drag_out_never_calls_the_server_with_the_lock_held() {
+        let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+        let held = Pointer { at: (10, 20), mask: u16::from(KeyButMask::BUTTON1), target: Some(target(2)) };
+        let display = Lockless { out: &out, pointer: Some(held), calls: Default::default() };
+        let now = Instant::now();
+        source_tick(&out, &display, now);
+        assert_eq!(*display.calls.borrow(), ["request_time"], "the time is asked of the server first");
+        {
+            let mut guard = out.lock().expect("the lock");
+            let drag = guard.as_mut().expect("the drag");
+            drag.time = 5;
+            drag.ready = true;
+            drag.waiting = false;
+        }
+        source_tick(&out, &display, now);
+        assert_eq!(display.calls.borrow().last(), Some(&"start_source"), "then the selection is owned");
+        source_tick(&out, &display, now);
+        assert!(display.calls.borrow().contains(&"pointer"), "then the pointer is followed");
+        assert!(display.calls.borrow().contains(&"apply_steps"), "and what it decided is sent");
+        // The release ends the drag: the selection is given up, still unlocked.
+        let released = Pointer { mask: 0, target: None, ..held };
+        let display = Lockless { pointer: Some(released), ..display };
+        source_tick(&out, &display, now);
+        assert!(out.lock().expect("the lock").is_none(), "the drag ended");
+        assert!(display.calls.borrow().contains(&"give_up_selection"));
+    }
+
+    #[test]
+    fn a_drag_out_asks_for_its_time_then_owns_the_selection_once_each() {
+        let now = Instant::now();
+        let mut drag = DragOut::new(vec![PathBuf::from("/a")]);
+        assert_eq!(drag.next(now), Next::AskTime);
+        assert_eq!(drag.next(now), Next::Nothing, "asked: the answer is on its way");
+        drag.time = 7;
+        drag.ready = true;
+        drag.waiting = false;
+        assert_eq!(drag.next(now), Next::Own(7));
+        assert_eq!(drag.next(now), Next::Follow, "owned: the pointer is followed");
+        drag.released = true;
+        assert_eq!(drag.next(now), Next::Nothing, "let go: only a status or the deadline moves it");
+        assert_eq!(drag.next(now + OUT_TIMEOUT + Duration::from_secs(1)), Next::Nothing, "the deadline counts from the release");
+    }
+
+    #[test]
+    fn escape_from_a_frame_ends_the_drag_at_the_next_tick_without_a_frame_touching_the_wire() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        {
+            let mut out = shared.out.lock().expect("the lock");
+            let drag = out.as_mut().expect("the drag");
+            drag.ready = true;
+            drag.owned = true;
+            drag.aimed(Some((target(2), spot((1, 2), Mode::Copy))));
+        }
+        shared.cancel_out();
+        assert!(shared.out_running(), "a frame only says so: the thread ends it");
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default() };
+        source_tick(&shared.out, &display, Instant::now());
+        assert_eq!(*display.calls.borrow(), ["apply_steps", "give_up_selection"], "the leave and the end go out, then the selection is given up");
+        assert!(!shared.out_running());
+    }
+
+    #[test]
+    fn a_selection_never_owned_is_not_given_up() {
+        let out = Mutex::new(Some(DragOut::new(vec![PathBuf::from("/a")])));
+        out.lock().expect("the lock").as_mut().expect("the drag").cancelled = true;
+        let display = Lockless { out: &out, pointer: None, calls: Default::default() };
+        source_tick(&out, &display, Instant::now());
+        assert_eq!(*display.calls.borrow(), ["apply_steps"], "setting the owner to none would take another app's selection");
+        assert!(out.lock().expect("the lock").is_none());
+    }
+
+    #[test]
+    fn a_status_or_a_finish_settles_the_drag_with_the_lock_let_go_before_the_wire() {
+        let mut slot = Some(out(&["/a"]));
+        let settled = settle(&mut slot, vec![Step::Drop(2)]).expect("a drag");
+        assert!(!settled.end && slot.is_some(), "a drop is not the end: the target still has to finish");
+        assert_eq!((settled.time, settled.owned), (0, true));
+        let settled = settle(&mut slot, vec![Step::Leave(2), Step::End]).expect("a drag");
+        assert!(settled.end && settled.owned);
+        assert!(slot.is_none(), "cleared with the steps, before they are sent");
+        assert!(settle(&mut slot, vec![Step::End]).is_none(), "nothing to settle once it is gone");
+    }
+
+    #[test]
+    fn a_request_after_the_drag_out_was_cleared_is_refused_not_ignored() {
+        const XDND: u32 = 10;
+        assert!(matches!(reply_to(XDND, XDND, None), Reply::Refuse), "no drag out any more: the requestor is told no");
+        let mut drag = out(&["/a"]);
+        assert!(matches!(reply_to(XDND, XDND, Some(&drag)), Reply::Serve { .. }), "while it goes it is served");
+        drag.owned = false;
+        assert!(matches!(reply_to(XDND, XDND, Some(&drag)), Reply::Refuse), "not owned yet: nothing to serve");
+        assert!(matches!(reply_to(XDND + 1, XDND, None), Reply::Refuse), "another selection is not ours either: told no, not left waiting");
+    }
+
+    #[test]
+    fn requests_are_served_by_a_bounded_number_of_threads() {
+        let serving = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<Slot> = (0..MAX_SERVING).map(|_| Slot::take(&serving, MAX_SERVING).expect("a free place")).collect();
+        assert_eq!(serving.load(Ordering::Acquire), MAX_SERVING);
+        assert!(Slot::take(&serving, MAX_SERVING).is_none(), "past the limit the request is refused, not given a thread of its own");
+        assert_eq!(serving.load(Ordering::Acquire), MAX_SERVING, "a refused request holds no place");
+        drop(slots);
+        assert_eq!(serving.load(Ordering::Acquire), 0, "every place is given back when its thread is done");
+        assert!(Slot::take(&serving, MAX_SERVING).is_some());
+    }
+
+    /// A released drop of a source, waiting for the frame that decides it.
+    fn released(shared: &Shared) -> u64 {
+        let mut drags = shared.drags.lock().expect("the lock");
+        drags.enter(Instant::now(), 0x600002, &enter(0x400001), true, None);
+        let hover = drags.hover.as_mut().expect("the drag entered");
+        hover.list = read(&["/a"]);
+        hover.accepted = true;
+        let (id, source) = (hover.id, hover.source);
+        drags.dropped(source);
+        id
+    }
+
+    #[test]
+    fn the_thread_ending_answers_the_drop_it_owed_and_the_frames_after_it_answer_nothing() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let id = released(&shared);
+        assert_eq!(
+            shared.close(),
+            vec![Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: None }, Out::Watch { window: 0x400001, on: false }, Out::Repaint],
+            "a source whose drop was let go is told it was not taken, or it waits for its XdndFinished"
+        );
+        assert!(!shared.alive.load(Ordering::Acquire));
+        assert!(shared.drags.lock().expect("the lock").hover().is_none(), "nothing is left for a frame to answer");
+        assert!(shared.answer_drag(id, Some(Mode::Move), true).is_empty(), "a frame that comes after the end answers nothing: no second Finished");
+    }
+
+    #[test]
+    fn a_frame_that_answered_before_the_end_leaves_nothing_owed() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        let id = released(&shared);
+        let answered = shared.answer_drag(id, Some(Mode::Move), true);
+        assert!(answered.contains(&Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) }), "{answered:?}");
+        assert!(shared.close().is_empty(), "it was answered once: the end does not finish it again");
+    }
+
+    #[test]
+    fn a_drag_out_cannot_begin_on_a_thread_that_ended() {
+        let shared = Shared::new(0x600002, egui::Context::default());
+        shared.close();
+        assert!(!shared.begin_state(vec![PathBuf::from("/a")]), "nobody would follow it");
+        assert!(!shared.out_running());
     }
 
     #[test]

@@ -7,9 +7,12 @@
 #   scripts/test-x11-dnd.sh [path/to/lumen]      (default: target/debug/lumen)
 #
 # Drops into Lumen (a file lands in the folder on screen, Ctrl copies, a
-# copy-only source is copied from, the toolbar and the Trash refuse), drags out
-# of Lumen (a file lands on the peer and stays here, Escape gives the peer
-# nothing) and a clean close.
+# copy-only source is copied from, a move-only source is moved from and asked
+# to delete nothing, the toolbar and the Trash refuse), drags out of Lumen (a file lands
+# on the peer and stays here, Escape gives the peer nothing, and the next drag
+# in the same session still works; a drop over nothing, on a target that takes
+# only text and on one that refuses leaves the file untouched, byte for byte)
+# and a clean close.
 #
 # Needs Xvfb, xdotool, python3 with GTK 3 (python3-gi, gir1.2-gtk-3.0) and an
 # OpenGL driver Xvfb can use (Mesa). Exits non-zero when a case fails.
@@ -151,16 +154,17 @@ drag_in() {
     began=$(head -n1 "$out" 2>/dev/null || true)
 }
 
-# drag_out NAME drop|escape: the peer's target waits right of Lumen's window
-# (which must be shrunk first); the file NAME is dragged from Lumen's list and
-# let go over it, or Escape cancels before the release. Leaves the target's
+# drag_out NAME drop|escape [text-only|refuse]: the peer's target waits right of
+# Lumen's window (which must be shrunk first); the file NAME is dragged from
+# Lumen's list and let go over it, or Escape cancels before the release. The
+# target takes files, or only text, or refuses everything. Leaves the target's
 # report in $lines.
 drag_out() {
-    local name=$1 how=$2
-    local out="$work/out-$name-$how"
+    local name=$1 how=$2 kind=${3:-}
+    local out="$work/out-$name-$how-$kind"
     local peer_pid
     rm -f "$out"
-    python3 "$peer" target "$out" 700 100 >"$work/peer-target.log" 2>&1 &
+    python3 "$peer" target "$out" 700 100 $kind >"$work/peer-target.log" 2>&1 &
     peer_pid=$!
     pids+=("$peer_pid")
     wait_peer_ready "$work/peer-target.log" "$peer_pid"
@@ -190,6 +194,25 @@ drag_out() {
     lines=$(cat "$out" 2>/dev/null || true)
 }
 
+# drag_out_to_nothing NAME: the file NAME is dragged out of Lumen's window to
+# an empty part of the screen, where no window takes a drop, and let go there.
+drag_out_to_nothing() {
+    xdotool windowfocus "$lumen_id"
+    sleep 0.2
+    xdotool mousemove 300 105 mousedown 1
+    for step in 340 380 420 460 500 550 590; do
+        xdotool mousemove "$step" 150
+        sleep 0.1
+    done
+    for step in 700 800 900 1000 1100; do
+        xdotool mousemove "$step" 400
+        sleep 0.1
+    done
+    sleep 0.3
+    xdotool mouseup 1
+    sleep 1
+}
+
 mkdir -p "$work/from" "$work/here/sub"
 start_lumen "$work/here"
 
@@ -215,6 +238,15 @@ drag_in shift.txt 400 300 shift copy-only
     && pass "Shift does not move from a source that only copies" \
     || fail "copy-only Shift drop: began '$began', peer said '$said', here: $(ls "$work/here"), from: $(ls "$work/from")"
 
+# A source that only moves: Lumen runs the move itself and the source asks for
+# no deletion. (GTK 3 takes any XdndFinished as success and tells the app
+# nothing of its action, so what the source is told on the wire, "not
+# performed" and never "move", is pinned by the unit tests of x11_dnd.rs.)
+drag_in mover.txt 400 300 none move-only
+[[ $began == began && -f $work/here/mover.txt ]] && ! grep -qx delete "$work/said-mover.txt" \
+    && pass "a source that only moves has its file moved by Lumen and is asked to delete nothing" \
+    || fail "move-only drop: began '$began', peer said '$said' ($(tr '\n' ' ' <"$work/said-mover.txt")), here: $(ls "$work/here"), from: $(ls "$work/from")"
+
 drag_in bar.txt 400 45 none
 [[ $began == began && $said == none && ! -e $work/here/bar.txt && -f $work/from/bar.txt ]] \
     && pass "the toolbar takes no drop" \
@@ -235,6 +267,7 @@ fi
 # fits beside it (there is no window manager to place the windows).
 mkdir -p "$work/out"
 echo "out" >"$work/out/out.txt"
+out_hash=$(sha256sum <"$work/out/out.txt")
 start_lumen "$work/out"
 lumen_id=$(xdotool search --onlyvisible --pid "$lumen_pid" | head -n1)
 if [[ -n $lumen_id ]]; then
@@ -257,6 +290,59 @@ if [[ $lines == *over* ]] && [[ $lines != *file://* ]] && [[ -f $work/out/out.tx
     pass "Escape during a drag out gives the other app nothing, and Lumen keeps the file"
 else
     fail "drag out with Escape: peer target said '$lines', Lumen: $(ls "$work/out")"
+fi
+
+# The same session, after the Escape: the drag that follows still lands. A click
+# on the name selects the row first, so this probes the drag out itself and not
+# what Escape does to the list's selection.
+xdotool mousemove 260 105 click 1
+sleep 0.3
+drag_out out.txt drop
+if [[ $lines == *over* ]] && [[ $lines == *"file://$work/out/out.txt"* ]] && [[ -f $work/out/out.txt ]]; then
+    pass "another drag out after an Escape, in the same session, lands on the other app"
+else
+    fail "drag out after Escape: peer target said '$lines', Lumen: $(ls "$work/out")"
+fi
+
+# A target that takes only text is given the path as text, not a file list.
+drag_out out.txt drop text-only
+if [[ $lines == *over* ]] && [[ $lines == *"text $work/out/out.txt"* ]] && [[ $lines != *file://* ]] && [[ -f $work/out/out.txt ]]; then
+    pass "a target that only takes text is given the path as text, and Lumen keeps the file"
+else
+    fail "drag out to a text-only target: peer target said '$lines', Lumen: $(ls "$work/out")"
+fi
+
+# A target that refuses: nothing is dropped, nothing is lost.
+drag_out out.txt drop refuse
+if [[ $lines == *over* ]] && [[ $lines != *drop* ]] && [[ $lines != *file://* ]] && [[ -f $work/out/out.txt ]]; then
+    pass "a target that refuses the drag out gets no drop, and Lumen keeps the file"
+else
+    fail "drag out to a refusing target: peer target said '$lines', Lumen: $(ls "$work/out")"
+fi
+
+# Let go over nothing: no window takes it, Lumen keeps the file and goes on.
+drag_out_to_nothing out.txt
+if [[ -f $work/out/out.txt ]] && kill -0 "$lumen_pid" 2>/dev/null; then
+    pass "a drag out let go over nothing leaves the file where it is, and Lumen goes on"
+else
+    fail "drag out over nothing: Lumen alive: $(kill -0 "$lumen_pid" 2>/dev/null && echo yes || echo no), Lumen: $(ls "$work/out")"
+fi
+
+# And the session still works after it.
+xdotool mousemove 260 105 click 1
+sleep 0.3
+drag_out out.txt drop
+if [[ $lines == *"file://$work/out/out.txt"* ]]; then
+    pass "a drag out after one let go over nothing still lands on the other app"
+else
+    fail "drag out after one over nothing: peer target said '$lines', Lumen: $(ls "$work/out")"
+fi
+
+# Whatever the targets did, the file is byte for byte what it was.
+if [[ $(sha256sum <"$work/out/out.txt") == "$out_hash" ]]; then
+    pass "the file dragged out is unchanged, byte for byte, after every drag"
+else
+    fail "the file dragged out changed: $(cat "$work/out/out.txt")"
 fi
 stop_lumen
 

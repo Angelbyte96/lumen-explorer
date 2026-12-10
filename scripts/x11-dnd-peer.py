@@ -4,18 +4,24 @@
 GTK carries its own XDND implementation, the one Nautilus and most Linux apps
 use, so scripts/test-x11-dnd.sh drives a drag between it and Lumen under Xvfb.
 
-    x11-dnd-peer.py target OUT X Y
+    x11-dnd-peer.py target OUT X Y [text-only|refuse]
         A 300x300 window at X,Y that takes files (text/uri-list). Writes "over"
         to OUT when a drag moves over it (so a case that expects nothing can
         tell the drag arrived), then "<action> <uri>" for each file of the drop
-        and quits.
-    x11-dnd-peer.py source FILE X Y OUT [copy-only]
+        and quits. With text-only it takes plain text and nothing else, as a
+        terminal or an editor does, and writes "<action> text <the text>". With
+        refuse it takes no drop: every position is answered with no action and
+        a drop is declined (it writes "over", and "drop" if one reaches it).
+    x11-dnd-peer.py source FILE X Y OUT [copy-only|move-only]
         A 300x300 window at X,Y that drags FILE out as a text/uri-list. Writes
-        "began" to OUT when the drag begins, then "<action>" (what the target
-        did, or "none") when it ends and quits. With copy-only the drag offers a
-        copy and nothing else (its XdndActionList is COPY alone), as a browser's
-        download or a read-only place does: a target must not move the file, nor
-        answer a move.
+        "began" to OUT when the drag begins, "delete" if the target finished
+        with a move (GTK then asks the source to delete its files), then
+        "<action>" (what the target did, or "none") when it ends and quits.
+        With copy-only the drag offers a copy and nothing else (its
+        XdndActionList is COPY alone), as a browser's download or a read-only
+        place does: a target must not move the file, nor answer a move. With
+        move-only it offers a move and nothing else: it must never be told a
+        move finished, or it would delete files Lumen is still moving.
     x11-dnd-peer.py close
         Asks every top-level window that names an XdndProxy (Lumen's) to close,
         as a window manager's close button does (WM_DELETE_WINDOW), so Lumen
@@ -69,11 +75,18 @@ def note(out, text):
         f.write(text + "\n")
 
 
-def target(out, x, y):
+def target(out, x, y, mode=""):
     win = window(x, y, "dnd-peer-target")
     area = Gtk.EventBox()
-    area.drag_dest_set(Gtk.DestDefaults.ALL, [URI_LIST], ACTIONS)
     moved = []
+    if mode == "refuse":
+        return refuse(win, area, out, moved)
+    if mode == "text-only":
+        # Plain text and no file list: what a terminal or an editor offers.
+        area.drag_dest_set(Gtk.DestDefaults.ALL, [], ACTIONS)
+        area.drag_dest_add_text_targets()
+    else:
+        area.drag_dest_set(Gtk.DestDefaults.ALL, [URI_LIST], ACTIONS)
 
     def motion(_widget, _context, _x, _y, _time):
         # The drag arrived: a case that expects no drop still knows it did.
@@ -83,8 +96,14 @@ def target(out, x, y):
         return True
 
     def received(_widget, context, _x, _y, data, _info, time):
-        uris = data.get_uris() or []
         action = action_name(context.get_selected_action())
+        if mode == "text-only":
+            text = data.get_text() or ""
+            note(out, f"{action} text {text}")
+            Gtk.drag_finish(context, bool(text), False, time)
+            GLib.timeout_add(200, Gtk.main_quit)
+            return
+        uris = data.get_uris() or []
         for uri in uris:
             note(out, f"{action} {uri}")
         Gtk.drag_finish(context, bool(uris), False, time)
@@ -96,10 +115,32 @@ def target(out, x, y):
     win.show_all()
 
 
-def source(path, x, y, out, copy_only):
+def refuse(win, area, out, moved):
+    """A target that takes no drop: every position is answered with no action
+    and a drop is declined."""
+    area.drag_dest_set(0, [URI_LIST], ACTIONS)
+
+    def motion(_widget, context, _x, _y, time):
+        if not moved:
+            moved.append(True)
+            note(out, "over")
+        Gdk.drag_status(context, 0, time)
+        return True
+
+    def dropped(_widget, _context, _x, _y, _time):
+        note(out, "drop")
+        return False
+
+    area.connect("drag-motion", motion)
+    area.connect("drag-drop", dropped)
+    win.add(area)
+    win.show_all()
+
+
+def source(path, x, y, out, mode):
     win = window(x, y, "dnd-peer-source")
     area = Gtk.EventBox()
-    actions = Gdk.DragAction.COPY if copy_only else ACTIONS
+    actions = {"copy-only": Gdk.DragAction.COPY, "move-only": Gdk.DragAction.MOVE}.get(mode, ACTIONS)
     area.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [URI_LIST], actions)
     uri = "file://" + urllib.parse.quote(path)
 
@@ -128,7 +169,12 @@ def source(path, x, y, out, copy_only):
         note(out, action)
         GLib.timeout_add(200, Gtk.main_quit)
 
+    def deleted(_widget, _context):
+        # The target finished with a move: the source is told to delete its files.
+        note(out, "delete")
+
     area.connect("drag-data-get", get)
+    area.connect("drag-data-delete", deleted)
     area.connect("drag-begin", began)
     area.connect("drag-failed", failed)
     area.connect("drag-end", ended)
@@ -271,10 +317,10 @@ def main(argv):
         return close()
     if argv[1:2] == ["wait-lumen"]:
         return wait_lumen_command(argv[2:])
-    if len(argv) == 5 and argv[1] == "target":
-        target(argv[2], int(argv[3]), int(argv[4]))
+    if len(argv) in (5, 6) and argv[1] == "target":
+        target(argv[2], int(argv[3]), int(argv[4]), argv[5] if len(argv) == 6 else "")
     elif len(argv) in (6, 7) and argv[1] == "source":
-        source(argv[2], int(argv[3]), int(argv[4]), argv[5], len(argv) == 7 and argv[6] == "copy-only")
+        source(argv[2], int(argv[3]), int(argv[4]), argv[5], argv[6] if len(argv) == 7 else "")
     else:
         sys.exit(__doc__)
     Gtk.main()
