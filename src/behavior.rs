@@ -119,6 +119,12 @@ pub struct Behavior {
     /// and the system attribute (Explorer's protected ones) are listed, with
     /// the hidden files; off, they are left out even with Ctrl+H.
     pub show_system: bool,
+    /// "Display Compact Paths": inside the home folder the crumbs start at it,
+    /// named after it; off, every path is shown from the root.
+    pub compact_paths: bool,
+    /// "Display Path Breadcrumbs": after going up, the crumb bar keeps the
+    /// subfolders visited below the current folder, dimmed and clickable.
+    pub path_breadcrumbs: bool,
 }
 
 impl Default for Behavior {
@@ -132,6 +138,8 @@ impl Default for Behavior {
             language: Language::default(),
             show_extensions: true,
             show_system: false,
+            compact_paths: true,
+            path_breadcrumbs: true,
         }
     }
 }

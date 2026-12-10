@@ -56,6 +56,8 @@ enum Opt {
     CharKey,
     Startup,
     NewTab,
+    CompactPaths,
+    Breadcrumbs,
     Extensions,
     /// Windows only: the protected (hidden and system) entries.
     SystemFiles,
@@ -84,7 +86,7 @@ enum Control {
 }
 
 /// The behavior rows, after the color schemes and the appearance options.
-const BEHAVIOR: [Opt; 7] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::Extensions, Opt::SystemFiles];
+const BEHAVIOR: [Opt; 9] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::CompactPaths, Opt::Breadcrumbs, Opt::Extensions, Opt::SystemFiles];
 
 impl Opt {
     fn label(self) -> &'static str {
@@ -108,6 +110,8 @@ impl Opt {
             Opt::CharKey => tr!("Character Key Action"),
             Opt::Startup => tr!("Load On Startup"),
             Opt::NewTab => tr!("New Tab Show"),
+            Opt::CompactPaths => tr!("Display Compact Paths"),
+            Opt::Breadcrumbs => tr!("Display Path Breadcrumbs"),
             Opt::Extensions => tr!("Show File Extension"),
             Opt::SystemFiles => tr!("Show System Files"),
         }
@@ -134,6 +138,8 @@ impl Opt {
             Opt::CharKey => &["key", "letter", "type", "filter", "hotkey", "jump", "tecla", "letra", "escribir", "filtro", "atajo", "saltar"],
             Opt::Startup => &["start", "startup", "launch", "session", "open", "inicio", "iniciar", "sesión", "abrir"],
             Opt::NewTab => &["tab", "open", "root", "home", "pestaña", "abrir", "raíz", "personal"],
+            Opt::CompactPaths => &["path", "address", "compact", "short", "trim", "home", "ruta", "dirección", "compacta", "corta", "recortar"],
+            Opt::Breadcrumbs => &["path", "address", "breadcrumb", "crumb", "visited", "subfolder", "ruta", "dirección", "migas", "visitadas", "subcarpeta"],
             Opt::Extensions => &["extension", "file", "name", "type", "extensión", "archivo", "nombre", "tipo"],
             Opt::SystemFiles => &["system", "protected", "os", "windows", "sistema", "protegido", "oculto"],
         }
@@ -160,6 +166,8 @@ impl Opt {
             Opt::CharKey => tr!("Determines the action when you press raw character keys without modifiers."),
             Opt::Startup => tr!("Previous session or location to load on startup."),
             Opt::NewTab => tr!("Location to open in a new tab."),
+            Opt::CompactPaths => tr!("Trim paths from the first recognized folder."),
+            Opt::Breadcrumbs => tr!("Show previously visited subfolders in the address bar."),
             Opt::Extensions => tr!("Toggle the visibility of file extensions."),
             Opt::SystemFiles => tr!("Toggle the visibility of system files."),
         }
@@ -174,6 +182,8 @@ impl Opt {
             Opt::Tooltips => Some(prefs.appearance.tooltips),
             Opt::Overscroll => Some(prefs.behavior.overscroll),
             Opt::ReverseScroll => Some(prefs.behavior.reverse_scroll),
+            Opt::CompactPaths => Some(prefs.behavior.compact_paths),
+            Opt::Breadcrumbs => Some(prefs.behavior.path_breadcrumbs),
             Opt::Extensions => Some(prefs.behavior.show_extensions),
             Opt::SystemFiles => Some(prefs.behavior.show_system),
             _ => None,
@@ -188,6 +198,8 @@ impl Opt {
             Opt::Tooltips => prefs.appearance.tooltips = !prefs.appearance.tooltips,
             Opt::Overscroll => prefs.behavior.overscroll = !prefs.behavior.overscroll,
             Opt::ReverseScroll => prefs.behavior.reverse_scroll = !prefs.behavior.reverse_scroll,
+            Opt::CompactPaths => prefs.behavior.compact_paths = !prefs.behavior.compact_paths,
+            Opt::Breadcrumbs => prefs.behavior.path_breadcrumbs = !prefs.behavior.path_breadcrumbs,
             Opt::Extensions => prefs.behavior.show_extensions = !prefs.behavior.show_extensions,
             Opt::SystemFiles => prefs.behavior.show_system = !prefs.behavior.show_system,
             _ => {}
@@ -213,6 +225,7 @@ impl Opt {
                 all.into_iter().map(Choice::Startup).collect()
             }
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
+            Opt::CompactPaths | Opt::Breadcrumbs => Vec::new(),
             Opt::Font | Opt::InspectorFont => Vec::new(),
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
         }
@@ -302,6 +315,7 @@ impl Opt {
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
             Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
+            Opt::CompactPaths | Opt::Breadcrumbs => None,
             Opt::Font | Opt::InspectorFont => None,
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
         }
@@ -351,6 +365,8 @@ impl Opt {
             Opt::Startup => behavior.startup = default.behavior.startup,
             Opt::NewTab => behavior.new_tab = default.behavior.new_tab,
             Opt::Language => behavior.language = default.behavior.language,
+            Opt::CompactPaths => behavior.compact_paths = default.behavior.compact_paths,
+            Opt::Breadcrumbs => behavior.path_breadcrumbs = default.behavior.path_breadcrumbs,
             Opt::Extensions => behavior.show_extensions = default.behavior.show_extensions,
             Opt::SystemFiles => behavior.show_system = default.behavior.show_system,
         }
@@ -1392,7 +1408,7 @@ mod tests {
             // No fade: the window shows at full strength at once.
             ctx.all_styles_mut(|s| s.animation_time = 0.0);
             // Every switch off, so a solid accent could only be the picked row's.
-            let mut off = Behavior { show_extensions: false, ..Behavior::default() };
+            let mut off = Behavior { show_extensions: false, compact_paths: false, path_breadcrumbs: false, ..Behavior::default() };
             // Every appearance switch off too: their pills are the accent when on.
             let mut look = Appearance { animations: false, round_corners: false, tooltips: false, ..Appearance::default() };
             let mut draw = |events| run_on(&ctx, SCREEN, events, |ui| options.show(ui.ctx(), &mut schemes, &mut look, &mut off, Path::new("/"), false)).1;
@@ -1537,16 +1553,16 @@ mod tests {
         assert_eq!(schemes.scheme, Scheme::Regulus);
         assert!(options.is_open(), "the arrows and Enter never closed it");
         // Back on the rows with Color Scheme picked: Up goes to the switch, then Language, Up again wraps to
-        // the last row (Show File Extension) and once more reaches New Tab Show.
+        // the last row (Show File Extension), and past the two path switches reaches New Tab Show.
         key_back(&ctx, &mut options, &mut schemes);
-        for _ in 0..4 {
+        for _ in 0..6 {
             step(&ctx, &mut options, &mut schemes, key(Key::ArrowUp));
         }
         let list = step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert!(painted(&list, "Root") && painted(&list, "Current"), "wrapped to New Tab Show, before the last row");
-        // Back, and down past the last row wraps to Language, then the switch.
+        // Back, and down past the two path switches and the last row wraps to Language, then the switch.
         key_back(&ctx, &mut options, &mut schemes);
-        for _ in 0..3 {
+        for _ in 0..5 {
             step(&ctx, &mut options, &mut schemes, key(Key::ArrowDown));
         }
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
@@ -2291,6 +2307,29 @@ mod tests {
         assert_eq!(window.behavior, Behavior::default());
         assert!(!painted(&rows, RESET));
         assert_eq!(window.schemes, Schemes::default(), "the schemes are left alone");
+    }
+
+    #[test]
+    fn the_path_switches_start_on_flip_and_reset() {
+        let mut window = Window::opened(Behavior::default());
+        assert!(window.behavior.compact_paths && window.behavior.path_breadcrumbs, "both start on");
+        window.click_on("Display Compact Paths");
+        assert!(!window.behavior.compact_paths && window.behavior.path_breadcrumbs);
+        let rows = window.click_on("Display Path Breadcrumbs");
+        assert!(!window.behavior.compact_paths && !window.behavior.path_breadcrumbs);
+        assert!(painted(&rows, "Trim paths from the first recognized folder."));
+        assert!(painted(&rows, "Show previously visited subfolders in the address bar."));
+        assert_eq!(rows.iter().filter(|(t, _)| t == RESET).count(), 2, "both changed rows can be reset");
+        window.click_on(RESET);
+        let rows = window.click_on(RESET);
+        assert_eq!(window.behavior, Behavior::default());
+        assert!(!painted(&rows, RESET));
+        for search in ["path", "ruta", "breadcrumb", "migas"] {
+            assert!(listed(&Prefs::default(), search, false).contains(&Opt::Breadcrumbs), "{search}");
+        }
+        for search in ["compact", "compacta"] {
+            assert!(listed(&Prefs::default(), search, false).contains(&Opt::CompactPaths), "{search}");
+        }
     }
 
     #[test]
