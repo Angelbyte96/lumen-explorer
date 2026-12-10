@@ -654,9 +654,11 @@ impl OfferData {
         self.mimes.lock().is_ok_and(|mimes| mimes.iter().any(|m| m == mime))
     }
 
-    /// Copy or move was chosen (a version 1 or 2 offer has no actions to choose).
-    fn accepted(&self, offer: &WlDataOffer) -> bool {
-        offer.version() < 3 || self.action.lock().is_ok_and(|action| action.is_some_and(|a| a.intersects(DndAction::Copy | DndAction::Move)))
+    /// The action the compositor settled on. Read in one go, so that what the
+    /// drag looks like and whether its drop can be finished come from one
+    /// action.
+    fn action(&self) -> Option<DndAction> {
+        self.action.lock().ok().and_then(|action| *action)
     }
 }
 
@@ -666,7 +668,13 @@ fn agreed(offer: &WlDataOffer) -> Option<DndAction> {
     if offer.version() < 3 {
         return Some(DndAction::Copy);
     }
-    offer.data::<OfferData>().and_then(|data| data.action.lock().ok().and_then(|action| *action))
+    offer.data::<OfferData>().and_then(OfferData::action)
+}
+
+/// Whether the action agreed is one a target can take: copy or move. A version
+/// 1 or 2 offer takes every drop (`agreed` says copy for it).
+fn taken_action(action: Option<DndAction>) -> bool {
+    action.is_some_and(|action| action.intersects(DndAction::Copy | DndAction::Move))
 }
 
 /// The thread: binds the seat's data device, then lives in the queue until told to stop.
@@ -777,7 +785,7 @@ impl State {
     /// target takes them. Not if no action was agreed (nothing was accepted).
     fn dropped(&mut self) {
         let Ok(mut hover) = self.shared.hover.lock() else { return };
-        let accepted = hover.as_ref().is_some_and(|hover| hover.offer.data::<OfferData>().is_some_and(|data| data.accepted(&hover.offer)));
+        let accepted = hover.as_ref().is_some_and(|hover| taken_action(agreed(&hover.offer)));
         if accepted {
             if let Some(hover) = hover.as_mut() {
                 hover.track.released = true;
@@ -834,8 +842,11 @@ fn send_verdict(hover: &Hover, verdict: Option<Mode>) {
 /// The drop is over for the dragging app: finished when a target took it as a
 /// copy, else cancelled by destroying the offer (see `finishes`).
 fn end_drop(hover: &Hover, took: bool) {
-    let settled = hover.offer.version() >= 3 && hover.offer.data::<OfferData>().is_some_and(|data| data.accepted(&hover.offer));
-    if finishes(took, settled, agreed(&hover.offer)) {
+    // The action is read once: it is both what the offer settled on and what
+    // Lumen does with the files.
+    let action = agreed(&hover.offer);
+    let settled = hover.offer.version() >= 3 && taken_action(action);
+    if finishes(took, settled, action) {
         hover.offer.finish();
     }
     hover.offer.destroy();
@@ -859,7 +870,7 @@ fn end_drop(hover: &Hover, took: bool) {
 /// Apart from that `finish` is a protocol error, which ends the connection,
 /// before an action was agreed (the offer settled on none, or on ask).
 fn finishes(took: bool, settled: bool, action: Option<DndAction>) -> bool {
-    took && settled && !action.is_some_and(|action| action.contains(DndAction::Move))
+    took && settled && action == Some(DndAction::Copy)
 }
 
 /// What Lumen does with dropped files: a move only when the compositor
@@ -1118,6 +1129,34 @@ mod tests {
     fn a_taken_copy_is_finished_but_a_move_lumen_performs_never_is() {
         assert!(finishes(true, true, Some(DndAction::Copy)), "the copy is made: the source has nothing to delete");
         assert!(!finishes(true, true, Some(DndAction::Move)), "a source told a move finished deletes its files while Lumen's batch still runs");
+    }
+
+    #[test]
+    fn a_settled_drop_with_no_agreed_action_is_never_finished() {
+        for action in [None, Some(DndAction::Ask), Some(DndAction::empty())] {
+            assert!(!finishes(true, true, action), "{action:?}: finishing before an action was agreed is a protocol error");
+        }
+    }
+
+    #[test]
+    fn every_finish_is_a_taken_copy() {
+        let actions = [None, Some(DndAction::Copy), Some(DndAction::Move), Some(DndAction::Copy | DndAction::Move), Some(DndAction::Ask), Some(DndAction::empty())];
+        for action in actions {
+            for took in [false, true] {
+                for settled in [false, true] {
+                    // The compositor only settles on an action a target takes (see `taken_action`).
+                    if settled && !taken_action(action) {
+                        continue;
+                    }
+                    let finished = finishes(took, settled, action);
+                    assert_eq!(finished, took && settled && action == Some(DndAction::Copy), "{action:?}, took {took}, settled {settled}");
+                    if finished {
+                        assert_eq!(action, Some(DndAction::Copy), "{action:?}: only an agreed copy is finished");
+                        assert_eq!(mode_of(action), Mode::Copy, "{action:?}: a finished drop is always a copy");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
