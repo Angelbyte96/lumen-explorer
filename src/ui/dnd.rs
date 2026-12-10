@@ -208,6 +208,13 @@ pub fn keep_escape_for_drag_out(ctx: &egui::Context, raw_input: &mut egui::RawIn
             if !out.running && !out.escape_down {
                 return true;
             }
+            // A fresh press with no drag running: the release of the one that
+            // cancelled the drag was lost (focus moved with the key down), so
+            // this press and what follows are the list's.
+            if *pressed && !*repeat && !out.running {
+                out.escape_down = false;
+                return true;
+            }
             if *pressed && !*repeat && out.running {
                 out.running = false;
                 out.escape_down = true;
@@ -890,6 +897,19 @@ mod tests {
         assert!(kept(&ctx, vec![escape_event(true, true), escape_event(true, true)]).is_empty(), "the key repeat");
         assert!(kept(&ctx, vec![escape_event(false, false)]).is_empty(), "the release");
         assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1, "the next press is the list's");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_fresh_escape_after_a_lost_release_is_the_lists() {
+        let ctx = egui::Context::default();
+        hand_off(&ctx);
+        assert!(kept(&ctx, vec![escape_event(true, false)]).is_empty(), "the press that cancels the drag");
+        assert!(kept(&ctx, vec![escape_event(true, true)]).is_empty(), "its repeat");
+        // Its release never came (focus moved with the key down): a new press is not a repeat.
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1, "a fresh press is the list's");
+        assert_eq!(kept(&ctx, vec![escape_event(false, false)]).len(), 1, "and so is its release");
+        assert_eq!(kept(&ctx, vec![escape_event(true, false)]).len(), 1);
     }
 
     #[test]
