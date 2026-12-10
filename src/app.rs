@@ -12279,6 +12279,8 @@ mod tests {
         key_press(egui::Key::Escape, egui::Modifiers::NONE)
     }
 
+    // Windows' system drag is modal: its frames never see the cancelling Escape.
+    #[cfg(not(windows))]
     #[test]
     fn escape_that_cancels_a_drag_out_keeps_the_selection() {
         let (ctx, mut app, dir, _) = selected_a_with_its_date_area("app-escape-drag-out-keeps");
@@ -12291,6 +12293,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Windows' system drag is modal: its frames never see the cancelling Escape.
+    #[cfg(not(windows))]
     #[test]
     fn the_drag_after_an_escape_that_cancelled_a_drag_out_drags_from_the_date_area() {
         let (ctx, mut app, dir, date) = selected_a_with_its_date_area("app-escape-drag-out-next");
