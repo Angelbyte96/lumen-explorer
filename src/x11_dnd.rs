@@ -1878,9 +1878,7 @@ fn run(shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         // The drag out is followed here: winit keeps the pointer (its implicit
         // grab while the button is held), but only this thread asks the server
         // where it is, whether it was let go and which window is under it.
-        if source_tick(&shared.out, wire, now) {
-            shared.fail_out();
-        }
+        tick_out(&shared, wire, now);
         wire.flush();
         // A drag out is followed about every frame; otherwise the slow tick.
         let tick = if shared.out_running() { OUT_TICK } else { TICK };
@@ -2005,6 +2003,15 @@ fn source_tick(out: &Mutex<Option<DragOut>>, server: &impl Server, now: Instant)
         send(server, settled);
     }
     false
+}
+
+/// What the thread does of the drag out at each of its looks: follows it, and
+/// tells the frames dragging out is off for the window when the server could
+/// not start it, as a frame that cannot begin one does.
+fn tick_out(shared: &Shared, server: &impl Server, now: Instant) {
+    if source_tick(&shared.out, server, now) {
+        shared.fail_out();
+    }
 }
 
 /// The events of the connection, turned into what the state decides and what
@@ -3155,6 +3162,40 @@ mod tests {
         assert!(!source_tick(&Mutex::new(None), &display, Instant::now()), "no drag, nothing failed");
     }
 
+    #[test]
+    fn the_tick_of_the_thread_turns_a_drag_out_the_server_cannot_start_into_a_failure() {
+        for refused in ["request_time", "start_source"] {
+            let shared = Shared::new(0x600002, egui::Context::default());
+            assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+            if refused == "start_source" {
+                // The time the server was asked for arrived: owning the selection is next.
+                let mut guard = shared.out.lock().expect("the lock");
+                let drag = guard.as_mut().expect("the drag");
+                drag.time = 5;
+                drag.ready = true;
+                drag.waiting = false;
+            }
+            let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: Some(refused) };
+            assert!(!shared.out_failed(), "nothing failed yet");
+            tick_out(&shared, &display, Instant::now());
+            assert_eq!(display.calls.borrow().last(), Some(&refused));
+            assert!(shared.out_failed(), "{refused}: the thread says so, and the frames stop trying to drag out");
+        }
+        // A look that does well leaves dragging out on for the window.
+        let shared = Shared::new(0x600002, egui::Context::default());
+        assert!(shared.begin_state(vec![PathBuf::from("/a")]));
+        let display = Lockless { out: &shared.out, pointer: None, calls: Default::default(), refuses: None };
+        tick_out(&shared, &display, Instant::now());
+        assert_eq!(*display.calls.borrow(), ["request_time"], "the drag was started");
+        assert!(!shared.out_failed(), "it started: nothing failed");
+        // And no drag at all is no failure either.
+        let idle = Shared::new(0x600002, egui::Context::default());
+        let display = Lockless { out: &idle.out, pointer: None, calls: Default::default(), refuses: None };
+        tick_out(&idle, &display, Instant::now());
+        assert!(display.calls.borrow().is_empty());
+        assert!(!idle.out_failed());
+    }
+
     /// A receiver whose thread has no connection: `carry_out` can get as far
     /// as asking to begin.
     fn unconnected(shared: Arc<Shared>) -> Receiver {
@@ -3460,6 +3501,124 @@ mod tests {
         let finished = Out::Finished { window: 0x600002, source: 0x400001, version: 5, action: Some(Mode::Copy) };
         assert_eq!(owed.iter().filter(|out| **out == finished).count(), 1, "answered once, finished once: {owed:?}");
         assert!(shared.take_answers().is_empty(), "the end took what was queued");
+    }
+
+    #[test]
+    fn concurrent_frames_answering_while_the_thread_ends_send_exactly_one_finished() {
+        for round in 0..300 {
+            let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+            let id = released(&shared);
+            let (done, answered) = std::sync::mpsc::channel();
+            let frames: Vec<JoinHandle<()>> = (0..4)
+                .map(|_| {
+                    let (shared, done) = (shared.clone(), done.clone());
+                    std::thread::spawn(move || {
+                        // Both kinds of answer: the drop taken, and one nothing takes.
+                        shared.answer_drag(id, Some(Mode::Move), true);
+                        shared.answer_drag(id, None, false);
+                        let _ = done.send(());
+                    })
+                })
+                .collect();
+            // The thread ends while the frames answer: what it owes goes out once.
+            let mut out = shared.close();
+            for _ in 0..frames.len() {
+                answered.recv_timeout(Duration::from_secs(10)).expect("the frames answered while the thread ended: no deadlock");
+            }
+            for frame in frames {
+                frame.join().expect("no frame panicked holding a lock");
+            }
+            out.extend(shared.take_answers());
+            let finished = out.iter().filter(|out| matches!(out, Out::Finished { .. })).count();
+            assert_eq!(finished, 1, "round {round}: the source is finished once, by the frame or by the end: {out:?}");
+        }
+    }
+
+    /// A server that answers at once and sends nothing anywhere: the thread's
+    /// side of a drag out with no display, counting what it was asked to send.
+    struct Quiet(AtomicUsize);
+
+    impl Server for Quiet {
+        fn request_time(&self) -> bool {
+            true
+        }
+        fn start_source(&self, _time: u32) -> bool {
+            true
+        }
+        fn pointer(&self) -> Option<Pointer> {
+            None
+        }
+        fn apply_steps(&self, _time: u32, _steps: &[Step]) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn give_up_selection(&self, _time: u32) {}
+    }
+
+    #[test]
+    fn frames_and_the_thread_never_deadlock_or_double_answer() {
+        let shared = Arc::new(Shared::new(0x600002, egui::Context::default()));
+        let id = released(&shared);
+        let quiet = Quiet(AtomicUsize::new(0));
+        let (done, worked) = std::sync::mpsc::channel();
+        let frames: Vec<JoinHandle<()>> = (0..3)
+            .map(|frame| {
+                let (shared, done) = (shared.clone(), done.clone());
+                std::thread::spawn(move || {
+                    for step in 0..2000 {
+                        match (step + frame) % 5 {
+                            0 => shared.answer_drag(id, Some(Mode::Copy), true),
+                            1 => shared.answer_drag(id, None, false),
+                            2 => {
+                                shared.begin_state(vec![PathBuf::from("/a")]);
+                            }
+                            3 => shared.cancel_out(),
+                            _ => assert!(!shared.out_failed(), "the server answers: nothing failed"),
+                        }
+                    }
+                    let _ = done.send(());
+                })
+            })
+            .collect();
+        // The thread's side of it, step by step, with no lock held across another.
+        let mut out = Vec::new();
+        for step in 0..2000 {
+            match step % 6 {
+                0 => out.extend(shared.take_answers()),
+                1 | 5 => tick_out(&shared, &quiet, Instant::now()),
+                2 => {
+                    if let Some(settled) = shared.end_out() {
+                        send(&quiet, settled);
+                    }
+                }
+                3 => {
+                    if let Ok(mut drags) = shared.drags.lock() {
+                        out.extend(drags.forget());
+                    }
+                }
+                _ => {
+                    shared.wake.notify();
+                    shared.wake.drain();
+                }
+            }
+        }
+        for _ in 0..frames.len() {
+            worked.recv_timeout(Duration::from_secs(10)).expect("the frames and the thread never waited on each other");
+        }
+        for frame in frames {
+            frame.join().expect("no frame panicked holding a lock");
+        }
+        // A drag out ended after the churn, so the steps of one are sent for certain.
+        assert!(shared.begin_state(vec![PathBuf::from("/b")]), "the thread has not ended yet");
+        if let Some(settled) = shared.end_out() {
+            send(&quiet, settled);
+        }
+        assert!(quiet.0.load(Ordering::Relaxed) >= 1, "the steps of a drag out go to the server, with no lock held");
+        out.extend(shared.close());
+        let finished = out.iter().filter(|out| matches!(out, Out::Finished { .. })).count();
+        assert_eq!(finished, 1, "the drop that was let go is finished once: {out:?}");
+        assert!(shared.drags.lock().is_ok(), "no frame panicked with the lock held");
+        assert!(shared.answers.lock().is_ok());
+        assert!(shared.out.lock().is_ok());
     }
 
     #[test]
