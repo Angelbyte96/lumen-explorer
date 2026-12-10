@@ -238,13 +238,15 @@ drag_in shift.txt 400 300 shift copy-only
     && pass "Shift does not move from a source that only copies" \
     || fail "copy-only Shift drop: began '$began', peer said '$said', here: $(ls "$work/here"), from: $(ls "$work/from")"
 
-# A source that only moves: Lumen runs the move itself and the source asks for
-# no deletion. (GTK 3 takes any XdndFinished as success and tells the app
-# nothing of its action, so what the source is told on the wire, "not
-# performed" and never "move", is pinned by the unit tests of x11_dnd.rs.)
+# A source that only moves: Lumen runs the move itself and the source deletes
+# nothing. This cannot tell what Lumen answered: GTK 3 takes any XdndFinished
+# as success and tells the app nothing of its action, so a Finished "move" and
+# a Finished with no action look the same here. What the source is told on the
+# wire, "not performed" and never "move", is pinned by the unit tests of
+# x11_dnd.rs.
 drag_in mover.txt 400 300 none move-only
 [[ $began == began && -f $work/here/mover.txt ]] && ! grep -qx delete "$work/said-mover.txt" \
-    && pass "a source that only moves has its file moved by Lumen and is asked to delete nothing" \
+    && pass "a source that only moves has its file moved by Lumen and deletes nothing (its Finished action: unit tests)" \
     || fail "move-only drop: began '$began', peer said '$said' ($(tr '\n' ' ' <"$work/said-mover.txt")), here: $(ls "$work/here"), from: $(ls "$work/from")"
 
 drag_in bar.txt 400 45 none
