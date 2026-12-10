@@ -831,15 +831,35 @@ fn send_verdict(hover: &Hover, verdict: Option<Mode>) {
     hover.offer.accept(hover.serial, accept.then(|| URI_LIST.into()));
 }
 
-/// The drop is over for the dragging app: finished when a target took it, else
-/// cancelled by destroying the offer. `finish` is a protocol error, which
-/// ends the connection, unless an action was agreed.
+/// The drop is over for the dragging app: finished when a target took it as a
+/// copy, else cancelled by destroying the offer (see `finishes`).
 fn end_drop(hover: &Hover, took: bool) {
     let settled = hover.offer.version() >= 3 && hover.offer.data::<OfferData>().is_some_and(|data| data.accepted(&hover.offer));
-    if took && settled {
+    if finishes(took, settled, agreed(&hover.offer)) {
         hover.offer.finish();
     }
     hover.offer.destroy();
+}
+
+/// Whether a drop is told to its source as finished: only a taken copy. Lumen
+/// has made the copy itself, or will, and the source deletes nothing.
+///
+/// An agreed move is never finished: `dnd_finished` tells the source "the
+/// action was move, delete what you transferred", while the batch Lumen runs
+/// after this frame is still going (a cross-disk move could lose the file, and
+/// a move that fails half way would lose what the source then deletes).
+/// Offering the source a copy instead would take `set_actions` on a dropped
+/// offer, which is a protocol error here (see `Receiver::answer`), and the
+/// offer's `source_actions` are not tracked to know it offers copy at all. So
+/// the offer is destroyed without `finish`, as a drop nobody took: the
+/// compositor cancels the source, which keeps its files, and they are Lumen's
+/// to move. This is what the X11 side does for a source that offers no copy
+/// (`finished_action`), and what Windows does for a move (`DROPEFFECT_NONE`).
+///
+/// Apart from that `finish` is a protocol error, which ends the connection,
+/// before an action was agreed (the offer settled on none, or on ask).
+fn finishes(took: bool, settled: bool, action: Option<DndAction>) -> bool {
+    took && settled && !action.is_some_and(|action| action.contains(DndAction::Move))
 }
 
 /// What Lumen does with dropped files: a move only when the compositor
@@ -1092,6 +1112,21 @@ mod tests {
         assert_eq!(answer_of(Some(Mode::Move)), (true, both, DndAction::Move));
         assert_eq!(answer_of(Some(Mode::Copy)), (true, both, DndAction::Copy));
         assert_eq!(answer_of(None), (false, DndAction::empty(), DndAction::empty()), "over nothing that takes it: no-drop");
+    }
+
+    #[test]
+    fn a_taken_copy_is_finished_but_a_move_lumen_performs_never_is() {
+        assert!(finishes(true, true, Some(DndAction::Copy)), "the copy is made: the source has nothing to delete");
+        assert!(!finishes(true, true, Some(DndAction::Move)), "a source told a move finished deletes its files while Lumen's batch still runs");
+    }
+
+    #[test]
+    fn a_drop_is_never_finished_unless_taken_and_settled() {
+        for action in [Some(DndAction::Copy), Some(DndAction::Move), Some(DndAction::Ask), Some(DndAction::empty()), None] {
+            assert!(!finishes(false, true, action), "nobody took it: {action:?}");
+            assert!(!finishes(true, false, action), "no action settled, finish is a protocol error: {action:?}");
+            assert!(!finishes(false, false, action), "{action:?}");
+        }
     }
 
     #[test]
