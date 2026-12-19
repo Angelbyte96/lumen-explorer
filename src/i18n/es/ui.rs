@@ -144,6 +144,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("to dismiss", "para cerrar"),
     // setup_view.rs
     ("Lumen is not code-signed yet, so Setup copies a PowerShell script instead of changing Windows itself.", "Lumen aún no está firmado digitalmente, así que la instalación copia un script de PowerShell en lugar de modificar Windows directamente."),
+    ("If Microsoft Defender quarantines Lumen, add its install folder as an exclusion: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸ Exclusions ▸ Add an exclusion ▸ Folder. Then restore Lumen from Protection history.", "Si Microsoft Defender pone Lumen en cuarentena, agrega su carpeta de instalación como exclusión: Seguridad de Windows ▸ Protección contra virus y amenazas ▸ Administrar la configuración ▸ Exclusiones ▸ Agregar una exclusión ▸ Carpeta. Después restaura Lumen desde el Historial de protección."),
     ("Script copied. Paste it into PowerShell (no admin rights needed), then reopen Lumen Setup.", "Script copiado. Pégalo en PowerShell (no se necesitan permisos de administrador) y vuelve a abrir Instalación de Lumen."),
     ("Changes applied.", "Cambios aplicados."),
     ("Lumen {0} is installed in {1}.", "Lumen {0} está instalado en {1}."),

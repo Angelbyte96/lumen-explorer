@@ -54,6 +54,13 @@ pub fn held_note() -> &'static str {
     tr!("Lumen is not code-signed yet, so Setup copies a PowerShell script instead of changing Windows itself.")
 }
 
+/// Under [`held_note`]: what to do when Defender quarantines Lumen anyway.
+/// Setup never adds the exclusion itself: a program that edits the antivirus
+/// is what Defender looks for, and it would need admin rights.
+pub fn defender_note() -> &'static str {
+    tr!("If Microsoft Defender quarantines Lumen, add its install folder as an exclusion: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸ Exclusions ▸ Add an exclusion ▸ Folder. Then restore Lumen from Protection history.")
+}
+
 /// The note after a script went to the clipboard.
 pub fn script_copied() -> &'static str {
     tr!("Script copied. Paste it into PowerShell (no admin rights needed), then reopen Lumen Setup.")
@@ -500,6 +507,8 @@ impl SetupScreen {
         let held = self.held;
         if held {
             ui.label(held_note());
+            ui.add_space(4.0);
+            ui.label(defender_note());
             ui.add_space(6.0);
         }
         match &self.origin {
@@ -1173,6 +1182,8 @@ mod tests {
             );
         }
         assert!(!shown.contains("Install this copy"), "{shown}");
+        // Not held: Setup changes the machine itself, no Defender advice.
+        assert!(!shown.split('|').any(|t| t == defender_note()), "{shown}");
     }
 
     #[test]
@@ -1347,7 +1358,7 @@ mod tests {
         screen.want.desktop_shortcut = true;
         let shown = texts(&mut screen);
         let over = format!("Copy script to install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"));
-        for line in ["Installed version ", "0.6.0", "Copy script", over.as_str(), "Uninstall", "Back", held_note()] {
+        for line in ["Installed version ", "0.6.0", "Copy script", over.as_str(), "Uninstall", "Back", held_note(), defender_note()] {
             assert!(shown.split('|').any(|t| t == line), "{line} missing from {shown}");
         }
         assert!(!shown.split('|').any(|t| t == "Modify"), "{shown}");
@@ -1380,7 +1391,7 @@ mod tests {
     fn held_not_installed_offers_to_copy_the_install_script() {
         let mut screen = SetupScreen::open(&not_installed_fake()).held(true);
         let shown = texts(&mut screen);
-        for line in ["Install Path:", "Copy install script", "Back", held_note()] {
+        for line in ["Install Path:", "Copy install script", "Back", held_note(), defender_note()] {
             assert!(shown.split('|').any(|t| t == line), "{line} missing from {shown}");
         }
         assert!(!shown.split('|').any(|t| t == "Install" || t == "Modify" || t == "Uninstall"), "{shown}");

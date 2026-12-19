@@ -67,6 +67,17 @@ afterwards to see the switches as the machine has them. Uninstall still works
 from Lumen itself. Windows SmartScreen may warn before the first run: More
 info ▸ Run anyway.
 
+If Defender still quarantines Lumen after the script ran, add the install
+folder (`%LOCALAPPDATA%\Lumen` unless you typed another) as an exclusion
+yourself: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸
+Exclusions ▸ Add an exclusion ▸ Folder. Then open Protection history, pick the
+detection and restore Lumen, and run the script again: Defender's cleanup also
+removes the shortcuts and the Settings ▸ Apps entry. A folder exclusion keeps
+covering later versions. Setup shows this advice but never adds the exclusion
+itself: a program that edits the antivirus is what Defender looks for, and it
+would need admin rights. Set as default (folders and Win+E) is the switch
+Defender is most likely to notice.
+
 Updating: started from a newer copy while another Lumen is installed, Setup
 offers **Install this copy (vX) over vY**. On Linux the button spins while it
 installs and turns into a check, "Installed: reopen Lumen": close Lumen and
