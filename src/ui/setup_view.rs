@@ -54,11 +54,12 @@ pub fn held_note() -> &'static str {
     tr!("Lumen is not code-signed yet, so Setup copies a PowerShell script instead of changing Windows itself.")
 }
 
-/// Under [`held_note`]: what to do when Defender quarantines Lumen anyway.
+/// Under [`held_note`]: how to keep Defender from quarantining Lumen. It is
+/// read before the script runs: once quarantined, Lumen cannot show it.
 /// Setup never adds the exclusion itself: a program that edits the antivirus
 /// is what Defender looks for, and it would need admin rights.
 pub fn defender_note() -> &'static str {
-    tr!("If Microsoft Defender quarantines Lumen, add its install folder as an exclusion: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸ Exclusions ▸ Add an exclusion ▸ Folder. Then restore Lumen from Protection history.")
+    tr!("Lumen is not signed, so Microsoft Defender may quarantine it a few minutes after the script runs. Right after running it, add the install folder as an exclusion: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸ Exclusions ▸ Add an exclusion ▸ Folder. If it was quarantined already, allow it in Protection history.")
 }
 
 /// The note after a script went to the clipboard.
