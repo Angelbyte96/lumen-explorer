@@ -27,6 +27,10 @@ LUMEN_LOG=1 cargo run          # print how long each folder listing takes
 cargo test                     # unit tests (fixtures live in ~/pruebas-explorador)
 ```
 
+Working from a remote session, `scripts/ui-sandbox.sh start` opens Lumen on a
+virtual screen that an agent can look at and use (Linux; see the script's
+header for what it needs).
+
 ## Lumen Setup
 
 Lumen installs itself for your user only: no admin rights on
