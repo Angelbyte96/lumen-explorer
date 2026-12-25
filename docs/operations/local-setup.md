@@ -63,6 +63,25 @@ cargo check --target x86_64-pc-windows-gnu --all-targets
 - `cargo test` termina en verde. Las pruebas crean sus carpetas de trabajo bajo `~/pruebas-explorador/test-fixtures` (`src/fs/ops.rs:fresh_fixture`, `src/fs/lister.rs`) y requieren que `HOME` esté definido; las pruebas de papelera usan la crate `trash` sobre esas carpetas y purgan lo que dejan (`purge_trashed_from`). Las pruebas de Setup en Windows usan una subclave propia de HKCU en lugar de la real (`src/setup/windows.rs`, campo `software`).
 - `scripts/test-install.sh <carpeta vacía>` comprueba `install-desktop.sh` sin tocar `~/.local`; `scripts/test-release-tag.sh` comprueba los scripts de tag.
 
+## Probar la interfaz en una sesión remota
+
+`scripts/ui-sandbox.sh` abre Lumen en una pantalla virtual para que un agente lo use como lo haría una persona. Es para cuando la persona trabaja **a distancia** y no puede abrir Lumen ella misma; delante de la computadora, basta `cargo run`. Solo en Linux.
+
+```sh
+sudo apt install xvfb openbox          # una sola vez
+scripts/ui-sandbox.sh start            # compila, abre Lumen con archivos de muestra y da el número de ventana
+scripts/ui-sandbox.sh shot             # captura; imprime la ruta de la imagen
+scripts/ui-sandbox.sh screen click <ventana> <x> <y>
+scripts/ui-sandbox.sh screen key <ventana> ctrl+shift+n
+scripts/ui-sandbox.sh stop             # cierra todo y borra la carpeta de prueba
+```
+
+- Usa `gentle-screen`, que viene con la aplicación Gentle Shell (`gentle-shell-gpui`). Si no la encuentra, indica su ruta en `LUMEN_GENTLE_SHELL`.
+- Lumen tiene ahí su propia carpeta personal, ajustes, papelera y D-Bus. No es una jaula: puede llegar a cualquier ruta a la que se navegue, así que las pruebas que borran o mueven se hacen solo en los archivos de muestra.
+- Al probar un cambio: `cargo test`, el cambio en la interfaz, lo que comparte código con él, y el resultado comprobado también en el disco, no solo en la captura.
+- No muestra los problemas propios de Wayland, de Windows ni de la tarjeta gráfica.
+- `scripts/test-ui-sandbox.sh` comprueba el propio script. No corre en CI, porque allí no está `gentle-screen`.
+
 ## Problemas frecuentes
 
 | Síntoma | Causa y arreglo | Fuente |
