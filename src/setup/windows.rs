@@ -3,8 +3,10 @@
 //!   `%APPDATA%\...\Start Menu\Programs\Lumen.lnk`          its Start menu entry
 //!   `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen`   its "Apps & features" entry
 //!   desktop shortcut   `Lumen.lnk` in the Desktop folder
-//!   set as default     `HKCU\Software\Classes\Directory\shell` and `Drive\shell` (default) = lumen,
-//!                      and Win+E through the CLSID File Explorer's shortcut key opens
+//!   set as default     `HKCU\Software\Classes\Directory\shell` and `Drive\shell` (default) = open,
+//!                      whose command is Lumen's; what another app had there is kept in
+//!                      `HKCU\Software\LumenSetup` until the switch goes off.
+//!                      And Win+E through the CLSID File Explorer's shortcut key opens
 //!   right-click        the verb "OpenInLumen" on folders, folder backgrounds and drives
 //!   add to PATH        the install folder in `HKCU\Environment` `Path`
 
@@ -18,6 +20,7 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+use windows_sys::Win32::UI::Shell::SHCopyKeyW;
 
 use crate::i18n::tr;
 
@@ -27,9 +30,18 @@ use super::{Origin, Record, Switches, System};
 const BINARY: &str = "lumen.exe";
 /// The shortcuts' name, in the Start menu and on the Desktop.
 const LINK: &str = "Lumen.lnk";
-/// The folder verb that opens Lumen when a folder is double-clicked. Hidden
-/// from the right-click menu: that one is `RIGHT_CLICK`'s.
-const DEFAULT_VERB: &str = "lumen";
+/// The classes a folder opens through: folders and drives.
+const FOLDERS: [&str; 2] = ["Directory", "Drive"];
+/// The folder verb that opens Lumen when a folder is double-clicked: the
+/// shell's own, so the right-click menu gets no entry of Lumen's from it.
+const DEFAULT_VERB: &str = "open";
+/// The default verb up to 0.23.2, hidden with `ProgrammaticAccessOnly`. The
+/// shell skips a hidden verb as the default, so another app's verb opened the
+/// folders of the Run dialog: Setup replaces it.
+const OLD_DEFAULT_VERB: &str = "lumen";
+/// The value that marks a folder class's saved verbs while its `open` is being
+/// swapped: a run stopped halfway left the saved ones as the good copy.
+const MOVING: &str = "Moving";
 /// The verb of the right-click entry.
 const RIGHT_CLICK_VERB: &str = "OpenInLumen";
 /// The text of the right-click entry.
@@ -58,9 +70,68 @@ const SCRIPT_HELPERS: &str = r#"    $ErrorActionPreference = 'Stop'
         $k = $hkcu.OpenSubKey($command)
         if ($k) { $v = $k.GetValue(''); $k.Close(); if ($v -ceq $value) { Remove-Key $key } }
     }
-    function Remove-Default([string]$key, [string]$verb) {
-        $k = $hkcu.OpenSubKey($key, $true)
-        if ($k) { if ($k.GetValue('') -eq $verb) { $k.DeleteValue('') }; $k.Close() }
+    function Get-Text([string]$key) {
+        $k = $hkcu.OpenSubKey($key)
+        if ($k) {
+            $v = $k.GetValue('', $null, 'DoNotExpandEnvironmentNames'); $k.Close()
+            if ($v -is [string]) { $v }
+        }
+    }
+    function Test-Moving([string]$key) {
+        $k = $hkcu.OpenSubKey($key)
+        if ($k) { $has = $k.GetValueNames() -contains 'Moving'; $k.Close(); $has } else { $false }
+    }
+    function Test-Key([string]$key) { $k = $hkcu.OpenSubKey($key); if ($k) { $k.Close(); $true } else { $false } }
+    function Copy-Key([string]$from, [string]$to) {
+        $a = $hkcu.OpenSubKey($from); $b = $hkcu.CreateSubKey($to)
+        foreach ($n in $a.GetValueNames()) { $b.SetValue($n, $a.GetValue($n, $null, 'DoNotExpandEnvironmentNames'), $a.GetValueKind($n)) }
+        foreach ($n in $a.GetSubKeyNames()) { Copy-Key "$from\$n" "$to\$n" }
+        $a.Close(); $b.Close()
+    }
+    function Copy-Default([string]$from, [string]$to) {
+        $a = $hkcu.OpenSubKey($from)
+        if ($a -and $a.GetValueNames() -contains '') {
+            $b = $hkcu.CreateSubKey($to)
+            $b.SetValue('', $a.GetValue('', $null, 'DoNotExpandEnvironmentNames'), $a.GetValueKind(''))
+        } else {
+            $b = $hkcu.OpenSubKey($to, $true)
+            if ($b) { $b.DeleteValue('', $false) }
+        }
+        if ($a) { $a.Close() }
+        if ($b) { $b.Close() }
+    }
+    function Test-LumenOpen([string]$shell) { (Get-Text "$shell\open\command") -like '"*\lumen.exe" "%1"' }
+    function Test-LumenDefault([string]$shell, [string]$saved) {
+        $verb = Get-Text $shell
+        ($verb -eq 'lumen') -or ($verb -eq 'OpenInLumen') -or (($verb -eq 'open') -and ((Test-LumenOpen $shell) -or ((Test-Key $saved) -and -not (Test-Key "$shell\open"))))
+    }
+    function Set-FolderDefault([string]$shell, [string]$saved, [string]$command) {
+        $opens = Test-LumenOpen $shell
+        $moving = Test-Moving $saved
+        if (-not (Test-LumenDefault $shell $saved)) { Copy-Default $shell $saved }
+        if (-not $opens) {
+            if (-not $moving) {
+                Remove-Key "$saved\open"
+                if (Test-Key "$shell\open") { Copy-Key "$shell\open" "$saved\open" }
+            }
+            Set-Text $saved 'Moving' ''
+            Remove-Key "$shell\open"
+        }
+        Set-Text "$shell\open\command" '' $command
+        Set-Text $shell '' 'open'
+        Remove-Key "$shell\lumen"
+        $k = $hkcu.CreateSubKey($saved); $k.DeleteValue('Moving', $false); $k.Close()
+    }
+    function Remove-FolderDefault([string]$shell, [string]$saved) {
+        $swap = (Test-LumenOpen $shell) -or (Test-Moving $saved)
+        if (Test-LumenDefault $shell $saved) { Copy-Default $saved $shell }
+        if ($swap) {
+            Set-Text $saved 'Moving' ''
+            Remove-Key "$shell\open"
+            if (Test-Key "$saved\open") { Copy-Key "$saved\open" "$shell\open" }
+        }
+        Remove-Key "$shell\lumen"
+        Remove-Key $saved
     }
     function Remove-File([string]$file) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
     function Set-Shortcut([string]$link, [string]$target) {
@@ -179,7 +250,37 @@ impl Windows {
     /// the folders' default, so the switch reads off, but Lumen's verbs and
     /// Win+E key are still there.
     fn default_leftovers(&self, target: &Path) -> bool {
-        ["Directory", "Drive"].iter().any(|kind| key_exists(&self.classes(&format!(r"{kind}\shell\{DEFAULT_VERB}")))) || self.win_e_is(target)
+        key_exists(&self.saved_root())
+            || FOLDERS.iter().map(|kind| self.shell(kind)).any(|shell| key_exists(&format!(r"{shell}\{OLD_DEFAULT_VERB}")) || opens_lumen(&shell))
+            || self.win_e_is(target)
+    }
+
+    /// Whether folders open in Lumen, but not as Setup writes it now: through
+    /// the hidden verb of an older Lumen, or a Lumen in another folder.
+    /// Only those of [`FOLDERS`]: another app may have taken the other one.
+    fn default_outdated(&self, target: &Path) -> Vec<&'static str> {
+        let Ok(exe) = quotable(target) else { return Vec::new() };
+        let outdated = |kind: &&str| {
+            let shell = self.shell(kind);
+            default_is_lumen(&shell)
+                && !(value_is(&shell, DEFAULT_VERB) && value_is(&format!(r"{shell}\{DEFAULT_VERB}\command"), &folder_command(&exe)))
+        };
+        FOLDERS.into_iter().filter(outdated).collect()
+    }
+
+    /// The verbs of `kind` (one of [`FOLDERS`]).
+    fn shell(&self, kind: &str) -> String {
+        self.classes(&format!(r"{kind}\shell"))
+    }
+
+    /// Where Set as default keeps what another app had, to give it back:
+    /// under it, each of [`FOLDERS`] with its default verb and its `open`.
+    fn saved_root(&self) -> String {
+        format!(r"{}\LumenSetup", self.software)
+    }
+
+    fn saved(&self, kind: &str) -> String {
+        format!(r"{}\{kind}", self.saved_root())
     }
 
     fn uninstall_key(&self) -> String {
@@ -222,14 +323,9 @@ impl Windows {
 
     fn set_default(&self, on: bool, target: &Path) -> Result<(), String> {
         if !on {
-            let mut errors = Vec::new();
-            for kind in ["Directory", "Drive"] {
-                let shell = self.classes(&format!(r"{kind}\shell"));
-                // Only a default that is Lumen's: another app's stays.
-                if matches!(read_value(&shell, ""), Ok(Some((verb, _))) if verb == DEFAULT_VERB) {
-                    errors.extend(delete_value(&shell, "").err());
-                }
-                errors.extend(delete_tree(&format!(r"{shell}\{DEFAULT_VERB}")).err());
+            let mut errors: Vec<String> = FOLDERS.iter().filter_map(|kind| self.unset_folder(kind).err()).collect();
+            if errors.is_empty() {
+                errors.extend(delete_tree(&self.saved_root()).err());
             }
             // Only Lumen's Win+E: another app may have taken it since.
             if self.win_e_is(target) {
@@ -237,18 +333,65 @@ impl Windows {
             }
             return if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) };
         }
-        let exe = quotable(target)?;
-        for kind in ["Directory", "Drive"] {
-            let shell = self.classes(&format!(r"{kind}\shell"));
-            write_value(&shell, "", REG_SZ, DEFAULT_VERB)?;
-            // Without the menu entry: the right-click switch has its own.
-            write_value(&format!(r"{shell}\{DEFAULT_VERB}"), "ProgrammaticAccessOnly", REG_SZ, "")?;
-            write_value(&format!(r"{shell}\{DEFAULT_VERB}\command"), "", REG_SZ, &format!("\"{exe}\" \"%1\""))?;
-        }
+        self.set_folders(&FOLDERS, target)?;
         // Win+E opens a new window through this class's verb.
+        let exe = quotable(target)?;
         let verb = self.win_e_command();
         write_value(&verb, "", REG_SZ, &format!("\"{exe}\""))?;
         write_value(&verb, "DelegateExecute", REG_SZ, "")
+    }
+
+    /// Makes `target` open `kinds` (of [`FOLDERS`]), keeping what another app had.
+    fn set_folders(&self, kinds: &[&str], target: &Path) -> Result<(), String> {
+        let command = folder_command(&quotable(target)?);
+        for kind in kinds {
+            let (shell, saved) = (self.shell(kind), self.saved(kind));
+            let open = format!(r"{shell}\{DEFAULT_VERB}");
+            let opens = opens_lumen(&shell);
+            // What is Lumen's already is not another app's to give back.
+            let moving = is_moving(&saved);
+            if !default_was_lumen(&shell, &saved) {
+                copy_default(&shell, &saved)?;
+            }
+            if !opens {
+                let kept = format!(r"{saved}\{DEFAULT_VERB}");
+                if !moving {
+                    delete_tree(&kept)?;
+                    if key_exists(&open) {
+                        copy_tree(&open, &kept)?;
+                    }
+                }
+                write_value(&saved, MOVING, REG_SZ, "")?;
+                delete_tree(&open)?;
+            }
+            write_value(&format!(r"{open}\command"), "", REG_SZ, &command)?;
+            write_value(&shell, "", REG_SZ, DEFAULT_VERB)?;
+            delete_tree(&format!(r"{shell}\{OLD_DEFAULT_VERB}"))?;
+            // The saved key stays even when empty: it tells the default is Lumen's.
+            create(&saved, KEY_WRITE)?;
+            delete_value(&saved, MOVING)?;
+        }
+        Ok(())
+    }
+
+    /// Gives `kind` back to what it had before Lumen. Only what is still
+    /// Lumen's: what another app took since stays.
+    fn unset_folder(&self, kind: &str) -> Result<(), String> {
+        let (shell, saved) = (self.shell(kind), self.saved(kind));
+        let swap = opens_lumen(&shell) || is_moving(&saved);
+        if default_was_lumen(&shell, &saved) {
+            copy_default(&saved, &shell)?;
+        }
+        if swap {
+            write_value(&saved, MOVING, REG_SZ, "")?;
+            let (open, kept) = (format!(r"{shell}\{DEFAULT_VERB}"), format!(r"{saved}\{DEFAULT_VERB}"));
+            delete_tree(&open)?;
+            if key_exists(&kept) {
+                copy_tree(&kept, &open)?;
+            }
+        }
+        delete_tree(&format!(r"{shell}\{OLD_DEFAULT_VERB}"))?;
+        delete_tree(&saved)
     }
 
     /// The keys holding the right-click verb, with what each passes Lumen.
@@ -375,6 +518,13 @@ impl System for Windows {
         if want.default != now.default || (!want.default && self.default_leftovers(&target)) {
             step(self.set_default(want.default, &target));
             associations = true;
+        } else if want.default {
+            // Not Win+E: it works, or another app took it.
+            let outdated = self.default_outdated(&target);
+            if !outdated.is_empty() {
+                step(self.set_folders(&outdated, &target));
+                associations = true;
+            }
         }
         if want.right_click != now.right_click {
             step(self.set_right_click(want.right_click, &target));
@@ -432,11 +582,10 @@ impl System for Windows {
 impl Windows {
     /// The switches as the machine has them for a Lumen in `dir`.
     fn read_at(&self, dir: &Path) -> Switches {
-        let default = read_value(&self.classes(r"Directory\shell"), "");
         let path = read_value(&self.environment, "Path");
         Switches {
             desktop_shortcut: self.desktop_link().is_some_and(|file| file.is_file()),
-            default: matches!(default, Ok(Some((verb, _))) if verb == DEFAULT_VERB),
+            default: default_is_lumen(&self.shell(FOLDERS[0])),
             right_click: key_exists(&self.right_click_keys()[0].0),
             path: matches!(path, Ok(Some((value, _))) if path_has(&value, &dir.to_string_lossy())),
         }
@@ -459,22 +608,25 @@ impl Windows {
                 (Some(link), false) => lines.push(vec![format!("Remove-File {}", ps(&text(&link)?))]),
             }
         }
-        if want.default != now.default || (!want.default && self.default_leftovers(&dir.join(BINARY))) {
+        let changed = want.default != now.default || (!want.default && self.default_leftovers(&dir.join(BINARY)));
+        let kinds = if changed { FOLDERS.to_vec() } else if want.default { self.default_outdated(&dir.join(BINARY)) } else { Vec::new() };
+        if !kinds.is_empty() {
             step("Set as default", want.default);
             let mut part = Vec::new();
-            for kind in ["Directory", "Drive"] {
-                let shell = self.classes(&format!(r"{kind}\shell"));
+            for kind in kinds {
+                let (shell, saved) = (ps(&self.shell(kind)), ps(&self.saved(kind)));
                 if want.default {
-                    part.push(format!("Set-Text {} '' '{DEFAULT_VERB}'", ps(&shell)));
-                    part.push(format!("Set-Text {} 'ProgrammaticAccessOnly' ''", ps(&format!(r"{shell}\{DEFAULT_VERB}"))));
-                    part.push(format!("Set-Text {} '' {}", ps(&format!(r"{shell}\{DEFAULT_VERB}\command")), ps(&format!("\"{target}\" \"%1\""))));
+                    part.push(format!("Set-FolderDefault {shell} {saved} {}", ps(&folder_command(&target))));
                 } else {
-                    // Only a default that is Lumen's: another app's stays.
-                    part.push(format!("Remove-Default {} '{DEFAULT_VERB}'", ps(&shell)));
-                    part.push(format!("Remove-Key {}", ps(&format!(r"{shell}\{DEFAULT_VERB}"))));
+                    part.push(format!("Remove-FolderDefault {shell} {saved}"));
                 }
             }
-            if want.default {
+            if !want.default {
+                part.push(format!("Remove-Key {}", ps(&self.saved_root())));
+            }
+            if !changed {
+                // Only the folders are outdated, as Modify.
+            } else if want.default {
                 // Win+E opens a new window through this class's verb.
                 let verb = ps(&self.classes(&format!(r"CLSID\{EXPLORER_CLSID}\shell\opennewwindow\command")));
                 part.push(format!("Set-Text {verb} '' {}", ps(&format!("\"{target}\""))));
@@ -553,6 +705,40 @@ impl Windows {
         write_dword(&key, "NoRepair", 1)?;
         write_dword(&key, "EstimatedSize", u32::try_from(kb).unwrap_or(u32::MAX))
     }
+}
+
+/// The command that opens a folder in the Lumen at `exe`.
+fn folder_command(exe: &str) -> String {
+    format!("\"{exe}\" \"%1\"")
+}
+
+/// Whether the default value of `HKCU\<key>` is the text `want`, in any case.
+fn value_is(key: &str, want: &str) -> bool {
+    matches!(read_value(key, ""), Ok(Some((value, _))) if value.eq_ignore_ascii_case(want))
+}
+
+/// Whether the `open` verb under `shell` starts a Lumen, in any folder.
+fn opens_lumen(shell: &str) -> bool {
+    let Ok(Some((command, _))) = read_value(&format!(r"{shell}\{DEFAULT_VERB}\command"), "") else { return false };
+    command.starts_with('"') && command.to_ascii_lowercase().ends_with(&folder_command(&format!(r"\{BINARY}"))[1..])
+}
+
+/// Whether the default verb under `shell` is one of Lumen's: `open` while it
+/// starts Lumen, an older Lumen's, or the right-click entry's (the way around
+/// the older one's bug, set by hand).
+fn default_is_lumen(shell: &str) -> bool {
+    value_is(shell, OLD_DEFAULT_VERB) || value_is(shell, RIGHT_CLICK_VERB) || (value_is(shell, DEFAULT_VERB) && opens_lumen(shell))
+}
+
+/// [`default_is_lumen`], or `open` with nothing behind it since another app
+/// deleted Lumen's: what is `saved` still has to be given back.
+fn default_was_lumen(shell: &str, saved: &str) -> bool {
+    default_is_lumen(shell) || (value_is(shell, DEFAULT_VERB) && key_exists(saved) && !key_exists(&format!(r"{shell}\{DEFAULT_VERB}")))
+}
+
+/// Whether a swap of the verbs in `saved` was stopped halfway.
+fn is_moving(saved: &str) -> bool {
+    matches!(read_raw(saved, MOVING), Ok(Some(_)))
 }
 
 /// `path` as text for a registry value or a command line; refused when it
@@ -717,9 +903,9 @@ fn key_exists(path: &str) -> bool {
     matches!(open(path, KEY_READ), Ok(Some(_)))
 }
 
-/// The text value `name` ("" is the key's default) of `HKCU\<path>` and its
-/// type (`REG_SZ` or `REG_EXPAND_SZ`); `None` when the key or value is missing.
-fn read_value(path: &str, name: &str) -> Result<Option<(String, u32)>, String> {
+/// The value `name` ("" is the key's default) of `HKCU\<path>` as it is, and
+/// its type; `None` when the key or value is missing.
+fn read_raw(path: &str, name: &str) -> Result<Option<(Vec<u8>, u32)>, String> {
     let Some(key) = open(path, KEY_READ)? else { return Ok(None) };
     let name_w = wide(name);
     let (mut kind, mut size) = (0, 0);
@@ -731,28 +917,60 @@ fn read_value(path: &str, name: &str) -> Result<Option<(String, u32)>, String> {
         ERROR_FILE_NOT_FOUND => return Ok(None),
         _ => return Err(registry_error(tr!("read"), path, code)),
     }
+    let mut buf = vec![0u8; size as usize];
+    let code = unsafe { RegQueryValueExW(key.0, name_w.as_ptr(), null(), &mut kind, buf.as_mut_ptr(), &mut size) };
+    if code != ERROR_SUCCESS {
+        return Err(registry_error(tr!("read"), path, code));
+    }
+    buf.truncate(size as usize);
+    Ok(Some((buf, kind)))
+}
+
+/// The text value `name` of `HKCU\<path>` and its type (`REG_SZ` or
+/// `REG_EXPAND_SZ`); `None` when the key or value is missing.
+fn read_value(path: &str, name: &str) -> Result<Option<(String, u32)>, String> {
+    let Some((data, kind)) = read_raw(path, name)? else { return Ok(None) };
     // A value that is not text is another program's: never to be overwritten.
     if kind != REG_SZ && kind != REG_EXPAND_SZ {
         return Err(tr!("HKCU\\{0} {1} is not text", path, name));
     }
-    let mut buf = vec![0u16; size as usize / 2 + 1];
-    size = (buf.len() * 2) as u32;
-    let code = unsafe { RegQueryValueExW(key.0, name_w.as_ptr(), null(), &mut kind, buf.as_mut_ptr().cast(), &mut size) };
-    if code != ERROR_SUCCESS {
-        return Err(registry_error(tr!("read"), path, code));
-    }
-    let value = String::from_utf16_lossy(&buf[..(size as usize / 2).min(buf.len())]);
-    Ok(Some((value.trim_end_matches('\0').to_owned(), kind)))
+    let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    Ok(Some((String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned(), kind)))
 }
 
-fn write_raw(path: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), String> {
+/// `HKCU\<path>`, created when it does not exist.
+fn create(path: &str, access: u32) -> Result<Key, String> {
     let mut key: HKEY = null_mut();
     // SAFETY: the path is nul-terminated and `key` receives the handle.
-    let code = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, wide(path).as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, null(), &mut key, null_mut()) };
+    let code = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, wide(path).as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE, access, null(), &mut key, null_mut()) };
     if code != ERROR_SUCCESS {
         return Err(registry_error(tr!("write"), path, code));
     }
-    let key = Key(key);
+    Ok(Key(key))
+}
+
+/// Copies the values and keys under `HKCU\<from>` to `HKCU\<to>`.
+fn copy_tree(from: &str, to: &str) -> Result<(), String> {
+    let Some(source) = open(from, KEY_READ)? else { return Ok(()) };
+    // Not RegCopyTreeW: it copies who may use the keys too, and is refused.
+    let target = create(to, KEY_WRITE)?;
+    // SAFETY: both handles are open; no subkey means the whole source.
+    match unsafe { SHCopyKeyW(source.0, null(), target.0, 0) } {
+        ERROR_SUCCESS => Ok(()),
+        code => Err(registry_error(tr!("write"), to, code)),
+    }
+}
+
+/// Makes the default value of `HKCU\<to>` that of `HKCU\<from>`: none when it has none.
+fn copy_default(from: &str, to: &str) -> Result<(), String> {
+    match read_raw(from, "")? {
+        Some((value, kind)) => write_raw(to, "", kind, &value),
+        None => delete_value(to, ""),
+    }
+}
+
+fn write_raw(path: &str, name: &str, kind: u32, data: &[u8]) -> Result<(), String> {
+    let key = create(path, KEY_WRITE)?;
     // SAFETY: `data` is `data.len()` bytes.
     let code = unsafe { RegSetValueExW(key.0, wide(name).as_ptr(), 0, kind, data.as_ptr(), data.len() as u32) };
     if code != ERROR_SUCCESS {
@@ -979,9 +1197,8 @@ mod tests {
         win.apply(Switches { default: true, ..Switches::default() }).unwrap();
         let command = format!("\"{}\" \"%1\"", exe.display());
         for kind in ["Directory", "Drive"] {
-            assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("lumen"));
-            assert_eq!(class_value(&win, &format!(r"{kind}\shell\lumen"), "ProgrammaticAccessOnly").as_deref(), Some(""));
-            assert_eq!(class_value(&win, &format!(r"{kind}\shell\lumen\command"), "").as_deref(), Some(command.as_str()));
+            assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("open"));
+            assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some(command.as_str()));
         }
         let win_e = format!(r"CLSID\{EXPLORER_CLSID}\shell\opennewwindow\command");
         assert_eq!(class_value(&win, &win_e, "").as_deref(), Some(format!("\"{}\"", exe.display()).as_str()));
@@ -991,9 +1208,271 @@ mod tests {
         win.apply(Switches::default()).unwrap();
         for kind in ["Directory", "Drive"] {
             assert_eq!(class_value(&win, &format!(r"{kind}\shell"), ""), None);
-            assert!(!class_exists(&win, &format!(r"{kind}\shell\lumen")));
+            assert!(!class_exists(&win, &format!(r"{kind}\shell\open")));
         }
         assert!(!class_exists(&win, &format!(r"CLSID\{EXPLORER_CLSID}")));
+    }
+
+    /// The verb the shell opens a folder of `kind` with: the default item of
+    /// the menu it makes from the fixture's class, as the Run dialog does.
+    fn shell_default_verb(win: &Windows, kind: &str) -> String {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::System::Registry::HKEY as ShellKey;
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::{
+            CMF_DEFAULTONLY, DEFCONTEXTMENU, GCS_VERBW, IContextMenu, IShellFolder, SHBindToParent, SHCreateDefaultContextMenu, SHParseDisplayName,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, GMDI_USEDISABLED, GetMenuDefaultItem};
+        use windows::core::{PCWSTR, PSTR};
+        let _com = Com::start();
+        let class = open(&win.classes(kind), KEY_READ).unwrap().unwrap();
+        let keys = [ShellKey(class.0)];
+        let folder = wide(&win.default_dir);
+        // SAFETY: the item list, the key and the buffers outlive the calls;
+        // the list and the menu are freed once.
+        unsafe {
+            let (mut list, mut last): (*mut ITEMIDLIST, *mut ITEMIDLIST) = (null_mut(), null_mut());
+            SHParseDisplayName(PCWSTR(folder.as_ptr()), None, &mut list, 0, None).unwrap();
+            let parent: IShellFolder = SHBindToParent(list, Some(&mut last)).unwrap();
+            let mut items = [last];
+            let asked = DEFCONTEXTMENU {
+                psf: std::mem::ManuallyDrop::new(Some(parent)),
+                cidl: 1,
+                apidl: items.as_mut_ptr(),
+                cKeys: 1,
+                aKeys: keys.as_ptr(),
+                ..Default::default()
+            };
+            let made: IContextMenu = SHCreateDefaultContextMenu(&asked).unwrap();
+            drop(std::mem::ManuallyDrop::into_inner(asked.psf));
+            let menu = CreatePopupMenu().unwrap();
+            made.QueryContextMenu(menu, 0, 1, 0x7fff, CMF_DEFAULTONLY).unwrap();
+            let id = GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED);
+            let mut verb = [0u16; 128];
+            made.GetCommandString(id as usize - 1, GCS_VERBW, None, PSTR(verb.as_mut_ptr().cast()), verb.len() as u32).unwrap();
+            DestroyMenu(menu).unwrap();
+            CoTaskMemFree(Some(list as *const _));
+            String::from_utf16_lossy(verb.split(|unit| *unit == 0).next().unwrap())
+        }
+    }
+
+    /// Another app's verbs on folders and drives, as Visual Studio's.
+    fn add_other_verb(win: &Windows) {
+        for kind in FOLDERS {
+            write_value(&win.classes(&format!(r"{kind}\shell\AnyCode\command")), "", REG_SZ, r#""C:\VS\vs.exe" "%1""#).unwrap();
+        }
+    }
+
+    /// Set as default as Lumen 0.23.2 wrote it, with `verb` as the default.
+    fn old_default(win: &Windows, verb: &str) {
+        let command = folder_command(win.default_dir.join("lumen.exe").to_str().unwrap());
+        for kind in FOLDERS {
+            write_value(&win.shell(kind), "", REG_SZ, verb).unwrap();
+            write_value(&win.classes(&format!(r"{kind}\shell\lumen")), "ProgrammaticAccessOnly", REG_SZ, "").unwrap();
+            write_value(&win.classes(&format!(r"{kind}\shell\lumen\command")), "", REG_SZ, &command).unwrap();
+        }
+    }
+
+    #[test]
+    fn as_default_the_shell_opens_folders_in_lumen_beside_another_apps_verb() {
+        let win = installed("setup-windows-shell-opens");
+        add_other_verb(&win);
+        win.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        for kind in FOLDERS {
+            let verb = shell_default_verb(&win, kind);
+            let command = class_value(&win, &format!(r"{kind}\shell\{verb}\command"), "");
+            assert_eq!(command, Some(folder_command(win.default_dir.join("lumen.exe").to_str().unwrap())), "{kind}: {verb}");
+        }
+    }
+
+    #[test]
+    fn default_off_gives_back_the_open_verb_another_app_had() {
+        let win = installed("setup-windows-default-restore");
+        for kind in FOLDERS {
+            let open = win.classes(&format!(r"{kind}\shell\open"));
+            write_value(&win.shell(kind), "", REG_SZ, "open").unwrap();
+            write_value(&open, "Icon", REG_SZ, r"C:\FileMan\fileman.exe").unwrap();
+            write_value(&format!(r"{open}\command"), "", REG_EXPAND_SZ, r#""%ProgramFiles%\fileman.exe" "%1""#).unwrap();
+            write_dword(&format!(r"{open}\command"), "Flags", 7).unwrap();
+        }
+        // Win+E leaves its empty parent behind.
+        create(&win.classes("CLSID"), KEY_WRITE).unwrap();
+        let before = registry(&win);
+        let on = Switches { default: true, ..Switches::default() };
+        assert!(!win.read().default, "folders open in FileMan");
+        win.apply(on).unwrap();
+        assert!(win.read().default);
+        assert_eq!(class_value(&win, r"Directory\shell\open", "Icon"), None, "nothing of FileMan's on Lumen's verb");
+        let applied = registry(&win);
+        // Again, as an update does: Lumen's own verb does not replace what was kept.
+        win.set_default(true, &win.default_dir.join("lumen.exe")).unwrap();
+        assert_eq!(registry(&win), applied);
+        win.apply(Switches::default()).unwrap();
+        assert_eq!(registry(&win), before, "Modify");
+
+        run_setup_script("setup-windows-default-restore-on", &win.apply_script(on).unwrap());
+        assert_eq!(registry(&win), applied, "the script turns it on as Modify");
+        run_setup_script("setup-windows-default-restore-off", &win.apply_script(Switches::default()).unwrap());
+        assert_eq!(registry(&win), before, "the script");
+
+        win.apply(on).unwrap();
+        win.uninstall().unwrap();
+        assert_eq!(class_value(&win, r"Directory\shell\open\command", "").as_deref(), Some(r#""%ProgramFiles%\fileman.exe" "%1""#), "Uninstall");
+        assert!(!exists(&win, "LumenSetup"));
+    }
+
+    #[test]
+    fn default_off_leaves_an_open_verb_another_app_took_since() {
+        let win = installed("setup-windows-open-taken");
+        win.apply(Switches { default: true, ..Switches::default() }).unwrap();
+        let fileman = r#""C:\FileMan\fileman.exe" "%1""#;
+        for kind in FOLDERS {
+            write_value(&win.classes(&format!(r"{kind}\shell\open\command")), "", REG_SZ, fileman).unwrap();
+        }
+        assert!(!win.read().default, "folders open in FileMan");
+        win.apply(Switches::default()).unwrap();
+        for kind in FOLDERS {
+            assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("open"));
+            assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some(fileman));
+        }
+    }
+
+    #[test]
+    fn the_hidden_default_of_an_older_lumen_is_replaced_by_modify_and_update() {
+        let win = installed("setup-windows-default-old");
+        add_other_verb(&win);
+        let on = Switches { default: true, ..Switches::default() };
+        let command = folder_command(win.default_dir.join("lumen.exe").to_str().unwrap());
+        // "OpenInLumen": the way around the bug, set by hand.
+        for verb in ["lumen", "OpenInLumen"] {
+            let check = |how: &str| {
+                assert_eq!(win.read(), on, "{verb}, {how}");
+                for kind in FOLDERS {
+                    assert_eq!(shell_default_verb(&win, kind), "open", "{verb}, {how}: {kind}");
+                    assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some(command.as_str()), "{verb}, {how}");
+                    assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("open"), "{verb}, {how}");
+                    assert!(!class_exists(&win, &format!(r"{kind}\shell\lumen")), "{verb}, {how}");
+                }
+                assert!(!class_exists(&win, WIN_E), "Win+E is not the folders': {verb}, {how}");
+                win.apply(Switches::default()).unwrap();
+                assert_eq!(class_value(&win, r"Directory\shell", ""), None, "{verb}, {how}: Lumen's own is not given back");
+            };
+            old_default(&win, verb);
+            assert_eq!(win.read(), on, "{verb}: still on");
+            win.apply(on).unwrap();
+            check("Modify");
+            old_default(&win, verb);
+            run_setup_script("setup-windows-default-old-modify", &win.apply_script(on).unwrap());
+            check("the Modify script");
+            old_default(&win, verb);
+            run_setup_script("setup-windows-default-old-update", &win.install_script(&win.default_dir, on).unwrap());
+            check("the update script");
+            old_default(&win, verb);
+            win.apply(Switches::default()).unwrap();
+            for kind in FOLDERS {
+                assert_eq!(class_value(&win, &format!(r"{kind}\shell"), ""), None, "{verb}: off");
+                assert!(!class_exists(&win, &format!(r"{kind}\shell\lumen")), "{verb}: off");
+            }
+        }
+    }
+
+    #[test]
+    fn migrating_the_folders_leaves_drives_another_app_took() {
+        let win = installed("setup-windows-migrate-drive-taken");
+        let on = Switches { default: true, ..Switches::default() };
+        for script in [false, true] {
+            old_default(&win, "lumen");
+            write_value(&win.shell("Drive"), "", REG_SZ, "FileMan").unwrap();
+            switch(&win, on, script);
+            assert_eq!(class_value(&win, r"Directory\shell", "").as_deref(), Some("open"), "script: {script}");
+            assert_eq!(class_value(&win, r"Drive\shell", "").as_deref(), Some("FileMan"), "script: {script}");
+            win.apply(Switches::default()).unwrap();
+        }
+    }
+
+    /// Turns the switches to `want`, through the script or as Modify.
+    fn switch(win: &Windows, want: Switches, script: bool) {
+        if script {
+            let name = win.software.rsplit('\\').next().unwrap();
+            run_setup_script(&format!("{name}-run"), &win.apply_script(want).unwrap());
+        } else {
+            win.apply(want).unwrap();
+        }
+    }
+
+    #[test]
+    fn default_off_gives_back_the_default_after_another_app_deletes_open() {
+        let win = installed("setup-windows-open-deleted");
+        let on = Switches { default: true, ..Switches::default() };
+        for script in [false, true] {
+            for again in [false, true] {
+                for kind in FOLDERS {
+                    write_value(&win.shell(kind), "", REG_SZ, "AnyCode").unwrap();
+                    write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
+                }
+                switch(&win, on, script);
+                // FileMan's uninstaller takes the key it once made.
+                for kind in FOLDERS {
+                    delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
+                }
+                assert!(!win.read().default, "nothing opens in Lumen");
+                if again {
+                    switch(&win, on, script);
+                }
+                switch(&win, Switches::default(), script);
+                for kind in FOLDERS {
+                    assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("AnyCode"), "script: {script}, again: {again}");
+                    assert!(!class_exists(&win, &format!(r"{kind}\shell\open")), "FileMan is gone; script: {script}, again: {again}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_stopped_halfway_keeps_the_verb_another_app_had() {
+        let win = installed("setup-windows-default-halfway");
+        let on = Switches { default: true, ..Switches::default() };
+        for script in [false, true] {
+            for again in [false, true] {
+                for kind in FOLDERS {
+                    write_value(&win.shell(kind), "", REG_SZ, "open").unwrap();
+                    write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
+                }
+                switch(&win, on, script);
+                // As a stop between removing a verb and writing the next one.
+                for kind in FOLDERS {
+                    write_value(&win.saved(kind), MOVING, REG_SZ, "").unwrap();
+                    delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
+                }
+                if again {
+                    switch(&win, on, script);
+                    assert_eq!(read_value(&win.saved("Drive"), MOVING), Ok(None));
+                }
+                switch(&win, Switches::default(), script);
+                for kind in FOLDERS {
+                    assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some("fileman.exe"), "script: {script}, again: {again}");
+                }
+                assert!(!exists(&win, "LumenSetup"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_default_that_is_not_text_is_given_back_too() {
+        const REG_BINARY: u32 = 3;
+        let win = installed("setup-windows-default-binary");
+        let on = Switches { default: true, ..Switches::default() };
+        for script in [false, true] {
+            for kind in FOLDERS {
+                write_raw(&win.shell(kind), "", REG_BINARY, &[1, 2]).unwrap();
+            }
+            switch(&win, on, script);
+            assert!(win.read().default);
+            switch(&win, Switches::default(), script);
+            for kind in FOLDERS {
+                assert_eq!(read_raw(&win.shell(kind), ""), Ok(Some((vec![1, 2], REG_BINARY))), "script: {script}");
+            }
+        }
     }
 
     #[test]
@@ -1005,7 +1484,7 @@ mod tests {
             assert_eq!(class_value(&win, key, "MUIVerb").as_deref(), Some("Open in Lumen"));
             assert_eq!(class_value(&win, key, "Icon").as_deref(), exe.to_str());
         }
-        assert!(!class_exists(&win, r"Directory\shell\lumen"), "the default is its own switch");
+        assert!(!class_exists(&win, r"Directory\shell\open"), "the default is its own switch");
         win.apply(Switches::default()).unwrap();
         for key in [r"Directory\shell\OpenInLumen", r"Directory\Background\shell\OpenInLumen", r"Drive\shell\OpenInLumen"] {
             assert!(!class_exists(&win, key), "{key} is still there");
@@ -1072,8 +1551,8 @@ mod tests {
         }
         for key in [
             r"Microsoft\Windows\CurrentVersion\Uninstall\Lumen",
-            r"Directory\shell\lumen",
-            r"Drive\shell\lumen",
+            r"Directory\shell\open",
+            r"Drive\shell\open",
             r"Directory\shell\OpenInLumen",
             r"Directory\Background\shell\OpenInLumen",
             r"Drive\shell\OpenInLumen",
@@ -1172,19 +1651,19 @@ mod tests {
         write_value(&win.classes(WIN_E), "", REG_SZ, r#""C:\FileMan\fileman.exe""#).unwrap();
         win.apply(Switches::default()).unwrap();
         assert_eq!(class_value(&win, WIN_E, "").as_deref(), Some(r#""C:\FileMan\fileman.exe""#), "Modify keeps it");
-        assert!(!class_exists(&win, r"Directory\shell\lumen"));
+        assert!(!class_exists(&win, r"Directory\shell\open"));
         // The script too.
         win.apply(Switches { default: true, ..Switches::default() }).unwrap();
         write_value(&win.classes(WIN_E), "", REG_SZ, r#""C:\FileMan\fileman.exe""#).unwrap();
         run_setup_script("setup-windows-win-e-other-run", &win.apply_script(Switches::default()).unwrap());
         assert_eq!(class_value(&win, WIN_E, "").as_deref(), Some(r#""C:\FileMan\fileman.exe""#), "the script keeps it");
-        assert!(!class_exists(&win, r"Directory\shell\lumen"));
+        assert!(!class_exists(&win, r"Directory\shell\open"));
     }
 
     #[test]
     fn another_app_taking_the_folders_default_leaves_no_lumen_keys_behind() {
         let win = installed("setup-windows-default-taken");
-        let lumens = [r"Directory\shell\lumen", r"Drive\shell\lumen", r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"];
+        let lumens = [r"Directory\shell\open", r"Drive\shell\open", r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"];
         let take = |win: &Windows| {
             win.apply(Switches { default: true, ..Switches::default() }).unwrap();
             write_value(&win.classes(r"Directory\shell"), "", REG_SZ, "FileMan").unwrap();

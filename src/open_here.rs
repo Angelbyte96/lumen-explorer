@@ -66,7 +66,7 @@ pub fn open_console(folder: &Path) -> Result<(), String> {
 
 /// Opens `folder` in File Explorer through the shell's `explore` verb, which
 /// is File Explorer's own: Lumen's Set as default changes only the folders'
-/// default verb, so `explorer.exe <folder>` could open Lumen again.
+/// default verb and `open`, so `explorer.exe <folder>` could open Lumen again.
 #[cfg(windows)]
 pub fn open_file_manager(folder: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;

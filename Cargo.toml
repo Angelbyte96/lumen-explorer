@@ -84,6 +84,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
 ] }
 
+# The Setup tests ask the shell which verb opens a folder of a test's own class.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Registry"] }
+
 # GNOME on Wayland leaves the title bar to the app. Without this feature winit
 # draws a bare fallback frame (no title, no double-click to maximize); with it,
 # an Adwaita-style one. Same winit eframe already uses: only adds the feature.
