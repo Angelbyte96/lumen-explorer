@@ -59,7 +59,7 @@ pub fn held_note() -> &'static str {
 /// Setup never adds the exclusion itself: a program that edits the antivirus
 /// is what Defender looks for, and it would need admin rights.
 pub fn defender_note() -> &'static str {
-    tr!("Lumen is not signed, so Microsoft Defender may quarantine it a few minutes after the script runs. Right after running it, add the install folder as an exclusion: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸ Exclusions ▸ Add an exclusion ▸ Folder. If it was quarantined already, allow it in Protection history.")
+    tr!("Until Lumen is code-signed, Microsoft Defender may quarantine it a few minutes after the script runs. Right after running it, add the install folder as an exclusion: Windows Security › Virus & threat protection › Manage settings › Exclusions › Add an exclusion › Folder. If it was quarantined already, allow it in Protection history.")
 }
 
 /// The note after a script went to the clipboard.

@@ -329,10 +329,16 @@ mod tests {
             ("ui/path_popup.rs", include_str!("path_popup.rs")),
             ("ui/preview.rs", include_str!("preview.rs")),
             ("ui/recycle_view.rs", include_str!("recycle_view.rs")),
+            ("ui/setup_view.rs", include_str!("setup_view.rs")),
             ("ui/sidebar.rs", include_str!("sidebar.rs")),
             ("ui/status_bar.rs", include_str!("status_bar.rs")),
             ("ui/tabs.rs", include_str!("tabs.rs")),
             ("ui/toolbar.rs", include_str!("toolbar.rs")),
+            ("i18n/es/app.rs", include_str!("../i18n/es/app.rs")),
+            ("i18n/es/mod.rs", include_str!("../i18n/es/mod.rs")),
+            ("i18n/es/options.rs", include_str!("../i18n/es/options.rs")),
+            ("i18n/es/system.rs", include_str!("../i18n/es/system.rs")),
+            ("i18n/es/ui.rs", include_str!("../i18n/es/ui.rs")),
         ];
         let font = FontId::proportional(14.0);
         for (name, source) in sources {
