@@ -432,13 +432,18 @@ impl Menu {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn has_send_items(&self) -> bool {
+        self.items.last().is_some_and(|item| item.icon == Some(MenuIcon::Send))
+    }
+
     /// Fresh `send_items` for the open menu, in place of the ones it ends with,
     /// so no other line moves. Left as it is while the devices are on screen
     /// (their submenu open, or a search): a click must not land on another one.
     #[cfg(target_os = "linux")]
     pub fn set_send_items(&mut self, items: Vec<Item>) {
         let last = self.items.len().saturating_sub(1);
-        let present = self.items.last().is_some_and(|item| item.icon == Some(MenuIcon::Send));
+        let present = self.has_send_items();
         if self.searching() || (present && self.expanded.contains(&[last][..])) {
             return;
         }

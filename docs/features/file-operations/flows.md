@@ -241,8 +241,9 @@ sequenceDiagram
     Ts-->>App: poll_sent, aviso Sent to o linea roja
 ```
 
-- El menú nunca espera a Tailscale: se abre con la última lista y la respuesta (hasta 5 s, `STATUS_TIMEOUT`) lo actualiza. El submenú va al final para no mover otras líneas, y no cambia mientras está desplegado o hay una búsqueda (`Menu::set_send_items`), así un clic no cae en otro dispositivo.
+- El menú nunca espera a Tailscale: se abre con la última lista (la primera se pide al arrancar) y la respuesta (hasta 5 s, `STATUS_TIMEOUT`) lo actualiza. El submenú va al final para no mover otras líneas; si junto al borde inferior de la ventana las movería, aparece o se quita recién en el próximo menú (`ContextMenu::set_send_items`). Tampoco cambia mientras está desplegado o hay una búsqueda (`Menu::set_send_items`), así un clic no cae en otro dispositivo.
 - Solo se ofrecen los dispositivos con `TaildropTarget` 1 (disponible) o 5 (sin conexión, deshabilitado); el resto de los valores son motivos por los que no reciben (`ipnstate.TaildropTargetStatus` en el código de Tailscale). Tailscale mira la conexión antes que el dueño y el sistema, así que los de otro usuario y los tvOS sin conexión también dan 5 y se descartan aparte (`devices`).
 - No hay submenú si Tailscale falta, no está en `Running` o no hay dispositivos, ni con una carpeta en la selección (`menu::send_items`): `tailscale file cp` no las admite.
+- Se envía lo que estaba seleccionado al abrir el menú (`LumenApp::menu_entries`), aunque la carpeta cambie mientras tanto: si un archivo ya no está, falla con el error de Tailscale.
 - Los archivos van como argumentos sueltos, sin shell, después de `--`; una ruta relativa lleva `./` delante, porque un `-` solo sería la entrada estándar (`send_args`).
 - Si falla, la línea roja muestra lo que Tailscale escribió en stderr, sin sus avisos `# warning:` (`reason`). Con varios archivos Tailscale se detiene en el primero que falla: los anteriores ya se enviaron.

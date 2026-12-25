@@ -33,6 +33,9 @@ pub struct ContextMenu {
     /// A key moved the cursor: the list scrolls to its line once. Never just
     /// because it is the cursor's, or a flick over a hovered row snaps back.
     follow: bool,
+    /// Free height below the menu as last drawn; negative when the window's
+    /// edge already pushed it up. `None` before the first frame.
+    room: Option<f32>,
 }
 
 /// What the open menu did this frame.
@@ -44,12 +47,19 @@ pub enum MenuEvent {
 
 impl ContextMenu {
     pub fn new(items: Vec<Item>, pos: egui::Pos2) -> Self {
-        Self { menu: Menu::new(items), pos, content: None, textures: std::collections::HashMap::new(), pointer: None, follow: false }
+        Self { menu: Menu::new(items), pos, content: None, textures: std::collections::HashMap::new(), pointer: None, follow: false, room: None }
     }
 
-    /// See `Menu::set_send_items`.
+    /// See `Menu::set_send_items`. Next to the window's bottom edge the line
+    /// waits for the next menu: a taller or shorter one would move the others.
     #[cfg(target_os = "linux")]
     pub fn set_send_items(&mut self, items: Vec<Item>) {
+        // A line and its separator, at most.
+        const HEIGHT: f32 = 60.0;
+        let needed = if items.is_empty() { 0.0 } else { HEIGHT };
+        if self.menu.has_send_items() == items.is_empty() && self.room.is_some_and(|room| room < needed) {
+            return;
+        }
         self.menu.set_send_items(items);
     }
 
@@ -117,6 +127,8 @@ impl ContextMenu {
                     ui.ctx().request_discard("context menu height");
                 }
             });
+        let drawn = modal.response.rect;
+        self.room = Some(if drawn.top() < self.pos.y - 0.5 { -1.0 } else { ctx.content_rect().bottom() - drawn.bottom() });
         if event.is_none() && modal.should_close() {
             event = Some(MenuEvent::Closed);
         }
@@ -437,6 +449,35 @@ mod tests {
         let (first, last) = (row_rect(&ctx, 0), row_rect(&ctx, menu.menu.rows().len() - 1));
         let shown = ctx.data(|d| d.get_temp::<egui::Rect>(list_id())).expect("list drawn");
         assert!(shown.contains_rect(first) && shown.contains_rect(last), "{first:?} and {last:?} inside {shown:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn late_devices_never_move_the_other_lines() {
+        let ctx = egui::Context::default();
+        let file = crate::menu::tests::entry("a.txt", false);
+        let device = crate::menu::Device { name: "pc".into(), address: "1".into(), online: true };
+        let send = || crate::menu::send_items(&[&file], std::slice::from_ref(&device));
+        let bottom = crate::ui::testing::SCREEN.bottom();
+        let mut probe = ContextMenu::new(crate::menu::entry_menu(&[&file], false, &[]), egui::pos2(100.0, 0.0));
+        for _ in 0..4 {
+            step(&ctx, &mut probe, vec![]);
+        }
+        let lowest = probe.room.expect("drawn");
+        // Room for the new line below the menu, or none: pushed up by the edge, or just above it.
+        for (y, added) in [(20.0, true), (bottom - 20.0, false), (lowest - 10.0, false)] {
+            let mut menu = ContextMenu::new(crate::menu::entry_menu(&[&file], false, &[]), egui::pos2(100.0, y));
+            for _ in 0..4 {
+                step(&ctx, &mut menu, vec![]);
+            }
+            let (before, lines) = (row_rect(&ctx, 0), menu.items().len());
+            menu.set_send_items(send());
+            assert_eq!(menu.items().len() > lines, added, "at {y}");
+            for _ in 0..4 {
+                step(&ctx, &mut menu, vec![]);
+            }
+            assert_eq!(row_rect(&ctx, 0), before, "at {y}");
+        }
     }
 
     #[test]

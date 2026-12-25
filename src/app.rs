@@ -1527,6 +1527,10 @@ pub struct LumenApp {
     /// The devices "Send with Tailscale" offers, and the sends under way.
     #[cfg(target_os = "linux")]
     tailscale: crate::tailscale::Tailscale,
+    /// What the entries' menu was opened on: a folder read again meanwhile may
+    /// move the selection, and a file sent cannot be called back.
+    #[cfg(target_os = "linux")]
+    menu_entries: Vec<Entry>,
     /// Lumen Setup, while it is on screen: it takes the whole window.
     setup: Option<ui::setup_view::SetupScreen>,
     /// What Setup reads and changes on this machine; `None` under test unless one is injected.
@@ -1735,6 +1739,8 @@ impl LumenApp {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             }),
+            #[cfg(target_os = "linux")]
+            menu_entries: Vec::new(),
             setup: None,
             system: None,
             install_held: crate::setup::INSTALL_HELD,
@@ -1842,6 +1848,9 @@ impl LumenApp {
     pub fn with_config(ctx: &egui::Context, start: PathBuf, log: bool, settings: Settings) -> Self {
         let Settings { config, path, error } = settings;
         let mut app = Self::new(ctx, start, log);
+        // Known by the first right click.
+        #[cfg(target_os = "linux")]
+        app.tailscale.ask();
         // Shown once the startup listing lands (it clears the error line).
         app.tab.error_after_load = error;
         // The startup listing has not landed yet: it is sorted with these.
@@ -2478,6 +2487,7 @@ impl LumenApp {
             if !selection.iter().any(|e| e.is_dir) {
                 self.tailscale.ask();
             }
+            self.menu_entries = selection.iter().map(|&e| e.clone()).collect();
             [items, menu::send_items(&selection, self.tailscale.devices())].concat()
         };
         // The shell's items, as File Explorer shows them, come from a thread
@@ -2600,7 +2610,8 @@ impl LumenApp {
             && self.context_on_entry
             && let Some(menu) = &mut self.context_menu
         {
-            menu.set_send_items(menu::send_items(&self.tab.view.selection(), self.tailscale.devices()));
+            let entries: Vec<&Entry> = self.menu_entries.iter().collect();
+            menu.set_send_items(menu::send_items(&entries, self.tailscale.devices()));
         }
         while let Some((device, result)) = self.tailscale.poll_sent() {
             match result {
@@ -2692,7 +2703,7 @@ impl LumenApp {
                     // How the last send went is old news.
                     self.notice = None;
                     self.tab.view.error = None;
-                    self.tailscale.send(self.tab.view.selection().iter().map(|e| e.path.clone()).collect(), device);
+                    self.tailscale.send(self.menu_entries.iter().map(|e| e.path.clone()).collect(), device);
                 }
                 #[cfg(not(target_os = "linux"))]
                 let _ = device;
@@ -6948,6 +6959,26 @@ mod tests {
         app.open_entry_menu(1, at);
         assert!(offered(&app), "as last known");
         wait_tailscale(&mut app, |app| !offered(app));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_gone_with_the_menu_open_is_not_replaced_by_its_neighbour() {
+        let (ctx, mut app, dir) = app_in("app-tailscale-gone");
+        let (fake, program) = crate::tailscale::tests::fake("app-tailscale-gone-fake");
+        app.tailscale = crate::tailscale::Tailscale::with_program(program, || {});
+        pick(&mut app, &["a.txt"]);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        wait_tailscale(&mut app, |app| !app.tailscale.is_asking());
+        std::fs::remove_file(dir.join("a.txt")).unwrap();
+        let entries = fs::lister::read_entries(&dir).unwrap();
+        app.tab.view.apply_refresh(Listing { id: 1, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO });
+        assert_eq!(selection_names(&app.tab.view), ["b.txt"], "the cursor moved on");
+        let phone = app.tailscale.devices()[0].clone();
+        app.run_command(&ctx, Command::SendTo(phone));
+        wait_tailscale(&mut app, |app| app.notice.is_some());
+        let sent = std::fs::read_to_string(fake.join("sent")).unwrap();
+        assert!(sent.contains("/a.txt\n") && !sent.contains("b.txt"), "what the menu was opened on: {sent}");
     }
 
     #[test]
