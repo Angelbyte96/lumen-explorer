@@ -4616,7 +4616,12 @@ pub fn start(args: &[String]) -> Start {
 }
 
 fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, windows: bool, terminal: bool) -> Start {
-    let folder = args.iter().find(|a| *a != RESTORE && *a != SETUP && !a.starts_with(SELECT)).cloned();
+    let mut folder = args.iter().find(|a| *a != RESTORE && *a != SETUP && !a.starts_with(SELECT)).cloned();
+    // The shell runs `lumen.exe "C:\"` for a drive, and \" is read as a quote,
+    // not the end of the argument. No Windows name holds one: it was the \.
+    if let Some(cut) = folder.as_deref().filter(|_| windows).and_then(|folder| folder.strip_suffix('"')) {
+        folder = Some(format!(r"{cut}\"));
+    }
     if folder.is_none() && (windows || !terminal || args.iter().any(|a| a == RESTORE)) {
         return Start::Restore;
     }
@@ -4715,6 +4720,17 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_drive_from_the_shell_opens_its_root() {
+        // Windows runs `lumen.exe "C:\"`: the \" reads as a quote in the name.
+        let open = |arg: &str, windows| start_from(&[arg.to_owned()], None, None, windows, false);
+        assert_eq!(open("C:\"", true), open("C:\\", true));
+        #[cfg(windows)]
+        assert_eq!(open("C:\"", true), Start::Folder(PathBuf::from("C:\\")));
+        // Elsewhere a " may be in a folder's name.
+        assert_eq!(open("/mnt/12\"", false), Start::Folder(PathBuf::from("/mnt/12\"")));
     }
 
     #[test]
