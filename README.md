@@ -46,7 +46,10 @@ and folder and four switches; Modify applies them:
 
 Uninstall removes Lumen, its menu entry and every switch; your settings
 (bookmarks, tabs) stay. Turning Set as default off gives folders back to the
-desktop's own file manager.
+desktop's own file manager, or on Windows to the app that opened them before.
+If Set as default was turned on with Lumen 0.23.2 or older on Windows, install
+the new version over it from Lumen Setup: the Run dialog (Win+R) could open
+folders in another app until then.
 
 On Linux, "Show in folder" in browsers and editors (a download's folder icon
 in Firefox, Zen or Chrome) does not use `inode/directory`: it calls
