@@ -20,6 +20,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Cannot show properties: gdbus: {0}", "No se pueden mostrar las propiedades: gdbus: {0}"),
     ("Send with Tailscale", "Enviar por Tailscale"),
     ("{0} (offline)", "{0} (sin conexión)"),
+    ("Sending to {0}…", "Enviando a {0}…"),
     ("Sent to {0}", "Enviado a {0}"),
     ("Cannot send to {0}: {1}", "No se puede enviar a {0}: {1}"),
     ("Sort by", "Ordenar por"),

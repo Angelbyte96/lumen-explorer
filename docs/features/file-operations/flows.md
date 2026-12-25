@@ -246,4 +246,5 @@ sequenceDiagram
 - No hay submenú si Tailscale falta, no está en `Running` o no hay dispositivos, ni con una carpeta en la selección (`menu::send_items`): `tailscale file cp` no las admite.
 - Se envía lo que estaba seleccionado al abrir el menú (`LumenApp::menu_entries`), aunque la carpeta cambie mientras tanto: si un archivo ya no está, falla con el error de Tailscale.
 - Los archivos van como argumentos sueltos, sin shell, después de `--`; una ruta relativa lleva `./` delante, porque un `-` solo sería la entrada estándar (`send_args`).
+- Mientras dura un envío se ve "Sending to …" (`LumenApp::notice_line`); otro aviso lo tapa solo mientras está en pantalla. Pedir otra vez los mismos archivos al mismo dispositivo no inicia nada hasta que termine (`Tailscale::send`). No hay límite de tiempo ni forma de cancelarlo.
 - Si falla, la línea roja muestra lo que Tailscale escribió en stderr, sin sus avisos `# warning:` (`reason`). Con varios archivos Tailscale se detiene en el primero que falla: los anteriores ya se enviaron.

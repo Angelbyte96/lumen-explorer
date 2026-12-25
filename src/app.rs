@@ -3022,6 +3022,16 @@ impl LumenApp {
         self.start_batch(ctx, paths, dest, mode);
     }
 
+    /// The notice on screen: the last one, else what is being sent.
+    fn notice_line(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if self.notice.is_none() {
+            let devices = self.tailscale.sending();
+            return (!devices.is_empty()).then(|| tr!("Sending to {0}…", devices.join(", ")));
+        }
+        self.notice.clone()
+    }
+
     /// Clears the notice and the error once on screen for `NOTICE_TIME`; returns
     /// how long until then, or `None` when there is none left.
     fn expire_notice(&mut self, now: Instant) -> Option<Duration> {
@@ -4506,7 +4516,7 @@ impl eframe::App for LumenApp {
                         let item = self.batch.as_ref().and_then(Batch::item);
                         ui::status_bar::progress_text(r.job.mode, &r.job.progress, item)
                     }),
-                notice: self.notice.as_deref(),
+                notice: self.notice_line().as_deref(),
                 folder_count: self.tab.view.folder_count(),
                 selected: self.tab.view.selected,
                 picked: if self.on_recycle_bin() { self.tab.recycle.count() } else { self.tab.view.picked_count() },
@@ -6959,6 +6969,32 @@ mod tests {
         app.open_entry_menu(1, at);
         assert!(offered(&app), "as last known");
         wait_tailscale(&mut app, |app| !offered(app));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_send_says_so_until_it_ends() {
+        let (ctx, mut app, _dir) = app_in("app-tailscale-sending");
+        let (fake, program) = crate::tailscale::tests::fake("app-tailscale-sending-fake");
+        app.tailscale = crate::tailscale::Tailscale::with_program(program, || {});
+        std::fs::write(fake.join("hold"), "").unwrap();
+        pick(&mut app, &["a.txt"]);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        wait_tailscale(&mut app, |app| !app.tailscale.is_asking());
+        let phone = app.tailscale.devices()[0].clone();
+        assert_eq!(app.notice_line(), None);
+        app.run_command(&ctx, Command::SendTo(phone));
+        assert_eq!(app.notice_line().as_deref(), Some("Sending to S26 Ultra…"));
+        app.expire_notice(Instant::now() + NOTICE_TIME * 3);
+        assert_eq!(app.notice_line().as_deref(), Some("Sending to S26 Ultra…"), "as long as it takes");
+        app.notice = Some("Path copied".into());
+        assert_eq!(app.notice_line().as_deref(), Some("Path copied"), "other news go first");
+        app.notice = None;
+        std::fs::remove_file(fake.join("hold")).unwrap();
+        wait_tailscale(&mut app, |app| app.notice.is_some());
+        assert_eq!(app.notice_line().as_deref(), Some("Sent to S26 Ultra"));
+        app.notice = None;
+        assert_eq!(app.notice_line(), None);
     }
 
     #[cfg(target_os = "linux")]

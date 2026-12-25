@@ -3,12 +3,15 @@
 # never talks to Tailscale. Link it into a folder of your own, next to
 #   status.json   what `tailscale status --json` answers (none: it fails)
 #   error         makes `tailscale file cp` fail with this text
-# The arguments of the last `file cp` are left in `sent`, one per line.
+#   hold          `file cp` does not end while it is there
+# Each `file cp` adds a line to `runs`; the arguments of the last `file cp` are left in `sent`, one per line.
 here=$(dirname "$0")
 case $1 in
     status) exec cat "$here/status.json" ;;
     file)
         printf '%s\n' "$@" >"$here/sent"
+        echo run >>"$here/runs"
+        while [ -f "$here/hold" ]; do sleep 0.05; done
         [ ! -f "$here/error" ] || { cat "$here/error" >&2; exit 1; }
         ;;
     *) exit 2 ;;

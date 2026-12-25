@@ -24,6 +24,10 @@ const OFFLINE: u64 = 5;
 /// A send that ended: to which device, and Tailscale's error if it failed.
 pub type Sent = (Device, Result<(), String>);
 
+/// A send under way: its files, sorted, and where they go.
+type Transfer = (Vec<PathBuf>, Device);
+type Ended = (Transfer, Result<(), String>);
+
 /// The `tailscale` command, and what it answered so far.
 pub struct Tailscale {
     program: PathBuf,
@@ -32,7 +36,9 @@ pub struct Tailscale {
     devices: Vec<Device>,
     /// The devices being asked for.
     asking: Option<Receiver<Vec<Device>>>,
-    sent: (Sender<Sent>, Receiver<Sent>),
+    /// The sends under way.
+    sending: Vec<Transfer>,
+    sent: (Sender<Ended>, Receiver<Ended>),
 }
 
 impl Tailscale {
@@ -42,7 +48,7 @@ impl Tailscale {
     }
 
     pub fn with_program(program: impl Into<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { program: program.into(), wake: Arc::new(wake), devices: Vec::new(), asking: None, sent: channel() }
+        Self { program: program.into(), wake: Arc::new(wake), devices: Vec::new(), asking: None, sending: Vec::new(), sent: channel() }
     }
 
     /// The devices as of the last answer.
@@ -85,20 +91,41 @@ impl Tailscale {
         self.asking.is_some()
     }
 
+    /// The names of the devices something is being sent to, each once.
+    pub fn sending(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = Vec::new();
+        for (_, device) in &self.sending {
+            if !names.contains(&device.name.as_str()) {
+                names.push(&device.name);
+            }
+        }
+        names
+    }
+
     /// Sends `files` to `device`; `poll_sent` tells how it went. It takes as
-    /// long as it takes, and goes on if Lumen closes meanwhile.
-    pub fn send(&self, files: Vec<PathBuf>, device: Device) {
+    /// long as it takes, and goes on if Lumen closes meanwhile. Nothing new
+    /// starts while the same files are already on their way there.
+    pub fn send(&mut self, files: Vec<PathBuf>, device: Device) {
+        let mut sorted = files.clone();
+        sorted.sort();
+        if self.sending.iter().any(|(sending, to)| *sending == sorted && to.address == device.address) {
+            return;
+        }
+        let transfer = (sorted, device);
+        self.sending.push(transfer.clone());
         let (program, wake, tx) = (self.program.clone(), self.wake.clone(), self.sent.0.clone());
         std::thread::spawn(move || {
-            let result = send(&program, &files, &device.address);
-            let _ = tx.send((device, result));
+            let result = send(&program, &files, &transfer.1.address);
+            let _ = tx.send((transfer, result));
             wake();
         });
     }
 
     /// The next send that ended, if any.
-    pub fn poll_sent(&self) -> Option<Sent> {
-        self.sent.1.try_recv().ok()
+    pub fn poll_sent(&mut self) -> Option<Sent> {
+        let (transfer, result) = self.sent.1.try_recv().ok()?;
+        self.sending.retain(|sending| *sending != transfer);
+        Some((transfer.1, result))
     }
 }
 
@@ -298,9 +325,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_send_under_way_is_told_and_never_started_twice() {
+        let (dir, program) = fake("tailscale-twice");
+        let mut tailscale = Tailscale::with_program(program, || {});
+        let (phone, tablet) = (device("S26 Ultra", "100.64.0.2", true), device("Tablet", "100.64.0.4", true));
+        std::fs::write(dir.join("hold"), "").unwrap();
+        let [a, b] = ["/x/a.txt", "/x/b.txt"].map(PathBuf::from);
+        assert_eq!(tailscale.sending(), [""; 0]);
+        tailscale.send(vec![a.clone(), b.clone()], phone.clone());
+        tailscale.send(vec![b.clone(), a.clone()], phone.clone());
+        assert_eq!(tailscale.sending(), ["S26 Ultra"]);
+        // Other files, or another device, are another send.
+        tailscale.send(vec![a.clone()], phone.clone());
+        tailscale.send(vec![a.clone(), b], tablet);
+        assert_eq!(tailscale.sending(), ["S26 Ultra", "Tablet"]);
+        std::fs::remove_file(dir.join("hold")).unwrap();
+        for _ in 0..3 {
+            assert_eq!(wait(|| tailscale.poll_sent()).1, Ok(()));
+        }
+        assert_eq!(tailscale.sending(), [""; 0]);
+        tailscale.send(vec![a], phone);
+        assert_eq!(wait(|| tailscale.poll_sent()).1, Ok(()));
+        assert_eq!(std::fs::read_to_string(dir.join("runs")).unwrap().lines().count(), 4, "once it ended, it can be sent again");
+    }
+
+    #[test]
     fn a_send_ends_well_or_with_tailscales_error() {
         let (dir, program) = fake("tailscale-send");
-        let tailscale = Tailscale::with_program(program, || {});
+        let mut tailscale = Tailscale::with_program(program, || {});
         let phone = device("S26 Ultra", "100.64.0.2", true);
         tailscale.send(vec!["/x/a b.txt".into(), "/x/ñ.txt".into()], phone.clone());
         assert_eq!(wait(|| tailscale.poll_sent()), (phone.clone(), Ok(())));
