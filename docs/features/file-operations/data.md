@@ -127,8 +127,9 @@ Formato del registro `$I`: cabecera de 24 bytes (versión, tamaño, hora de borr
 
 | Entidad | Significado | Código |
 |---|---|---|
-| `menu::Command` | Lo que hace un ítem (`Open`, `OpenWith(App)`, `Cut`, `Copy`, `Paste`, `PasteInto`, `Rename`, `Trash`, `DeleteForever`, `Restore`, `NewFolder`, `NewFile(Option<PathBuf>)`, `OpenTerminal`, `Properties`, entre otros) | `src/menu.rs` |
+| `menu::Command` | Lo que hace un ítem (`Open`, `OpenWith(App)`, `Cut`, `Copy`, `Paste`, `PasteInto`, `Rename`, `Trash`, `DeleteForever`, `Restore`, `NewFolder`, `NewFile(Option<PathBuf>)`, `OpenTerminal`, `Properties`, `SendTo(Device)`, entre otros) | `src/menu.rs` |
 | `menu::App` | Aplicación que puede abrir un archivo: `name` (nombre `.desktop`, en el idioma del usuario) y `desktop` (ruta del `.desktop`) | `src/menu.rs` |
+| `menu::Device` | Dispositivo de la tailnet que recibe archivos: `name` (el `HostName`, solo etiqueta), `address` (su IP de Tailscale, el destino) y `online` | `src/menu.rs` |
 | `apps::Dirs` | Dónde viven los archivos freedesktop: `config`, `data`, `lang` | `src/apps.rs` |
 
 ## Reglas de dinero

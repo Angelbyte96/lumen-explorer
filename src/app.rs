@@ -1524,6 +1524,9 @@ pub struct LumenApp {
     context_menu: Option<ContextMenu>,
     /// The open menu is a row's (not the folder's): its commands act on the selection.
     context_on_entry: bool,
+    /// The devices "Send with Tailscale" offers, and the sends under way.
+    #[cfg(target_os = "linux")]
+    tailscale: crate::tailscale::Tailscale,
     /// Lumen Setup, while it is on screen: it takes the whole window.
     setup: Option<ui::setup_view::SetupScreen>,
     /// What Setup reads and changes on this machine; `None` under test unless one is injected.
@@ -1727,6 +1730,11 @@ impl LumenApp {
             thumbnails: Default::default(),
             context_menu: None,
             context_on_entry: false,
+            #[cfg(target_os = "linux")]
+            tailscale: crate::tailscale::Tailscale::new({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
             setup: None,
             system: None,
             install_held: crate::setup::INSTALL_HELD,
@@ -2464,6 +2472,14 @@ impl LumenApp {
             };
             menu::entry_menu(&selection, bookmarked, &apps)
         };
+        // The devices known so far; `poll_tailscale` brings the open menu up to date.
+        #[cfg(target_os = "linux")]
+        let items = {
+            if !selection.iter().any(|e| e.is_dir) {
+                self.tailscale.ask();
+            }
+            [items, menu::send_items(&selection, self.tailscale.devices())].concat()
+        };
         // The shell's items, as File Explorer shows them, come from a thread
         // of their own; the menu shows whole when they are ready (see
         // `poll_shell_menu`), and the window keeps drawing meanwhile.
@@ -2576,6 +2592,24 @@ impl LumenApp {
         self.context_menu = Some(ContextMenu::new(items, pos));
     }
 
+    /// Tailscale listed its devices: the open menu offers them. A send ended:
+    /// says so, or shows Tailscale's error.
+    #[cfg(target_os = "linux")]
+    fn poll_tailscale(&mut self) {
+        if self.tailscale.poll_devices()
+            && self.context_on_entry
+            && let Some(menu) = &mut self.context_menu
+        {
+            menu.set_send_items(menu::send_items(&self.tab.view.selection(), self.tailscale.devices()));
+        }
+        while let Some((device, result)) = self.tailscale.poll_sent() {
+            match result {
+                Ok(()) => self.notice = Some(tr!("Sent to {0}", device.name)),
+                Err(err) => self.tab.view.error = Some(tr!("Cannot send to {0}: {1}", device.name, err)),
+            }
+        }
+    }
+
     /// Copy Path (Ctrl+Shift+C): the selected entries' paths as text; with
     /// nothing selected, nothing.
     fn copy_paths(&mut self, ctx: &egui::Context) {
@@ -2652,6 +2686,17 @@ impl LumenApp {
                 let _ = folder;
             }
             Command::Properties => self.show_properties(),
+            Command::SendTo(device) => {
+                #[cfg(target_os = "linux")]
+                {
+                    // How the last send went is old news.
+                    self.notice = None;
+                    self.tab.view.error = None;
+                    self.tailscale.send(self.tab.view.selection().iter().map(|e| e.path.clone()).collect(), device);
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = device;
+            }
             Command::Shell(offset) => {
                 #[cfg(windows)]
                 if let Some(shell) = self.shell_menu.take() {
@@ -4250,6 +4295,8 @@ impl eframe::App for LumenApp {
         self.refresh_if_changed(&ctx);
         self.poll_recycle(&ctx);
         self.poll_count();
+        #[cfg(target_os = "linux")]
+        self.poll_tailscale();
         #[cfg(windows)]
         self.read_pending_menu(&ctx);
 
@@ -6835,6 +6882,72 @@ mod tests {
         pick(&mut app, &["a.txt", "b.txt"]);
         app.open_entry_menu(1, egui::pos2(10.0, 10.0));
         assert_eq!(selection_names(&app.tab.view), ["a.txt", "b.txt"]);
+    }
+
+    /// Polls Tailscale's answers until `done`, up to 10 s.
+    #[cfg(target_os = "linux")]
+    fn wait_tailscale(app: &mut LumenApp, done: impl Fn(&LumenApp) -> bool) {
+        for _ in 0..1000 {
+            app.poll_tailscale();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Tailscale never answered");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_picked_files_are_sent_to_the_device_picked_in_the_menu() {
+        let (ctx, mut app, dir) = app_in("app-tailscale"); // sub, a.txt, b.txt
+        let (fake, program) = crate::tailscale::tests::fake("app-tailscale-fake");
+        app.tailscale = crate::tailscale::Tailscale::with_program(program, || {});
+        let offered = |app: &LumenApp| menu_labels(app).contains(&"Send with Tailscale".to_owned());
+        let at = egui::pos2(10.0, 10.0);
+        pick(&mut app, &["a.txt", "b.txt"]);
+        app.open_entry_menu(1, at);
+        assert!(app.context_menu.is_some() && !offered(&app), "the menu never waits for Tailscale");
+        let own = menu_labels(&app);
+        wait_tailscale(&mut app, offered);
+        assert_eq!(menu_labels(&app)[..own.len()], own, "the other lines stay where they were");
+        let phone = app.tailscale.devices()[0].clone();
+        assert_eq!(phone.name, "S26 Ultra");
+
+        app.run_command(&ctx, Command::SendTo(phone.clone()));
+        wait_tailscale(&mut app, |app| app.notice.is_some());
+        assert_eq!((app.notice.as_deref(), &app.tab.view.error), (Some("Sent to S26 Ultra"), &None));
+        let sent = std::fs::read_to_string(fake.join("sent")).unwrap();
+        let expected = format!("file\ncp\n--update-interval=0\n--\n{0}/a.txt\n{0}/b.txt\n100.64.0.2:\n", dir.display());
+        assert_eq!(sent, expected);
+
+        std::fs::write(fake.join("error"), "can't send: no route\n").unwrap();
+        app.run_command(&ctx, Command::SendTo(phone));
+        wait_tailscale(&mut app, |app| app.tab.view.error.is_some());
+        assert_eq!((app.tab.view.error.as_deref(), &app.notice), (Some("Cannot send to S26 Ultra: can't send: no route"), &None));
+
+        // The devices are known now: offered at once, but never with a folder.
+        app.open_entry_menu(1, at);
+        assert!(offered(&app));
+        app.open_entry_menu(0, at);
+        assert!(!offered(&app), "a folder");
+        pick(&mut app, &["sub", "a.txt"]);
+        app.open_entry_menu(1, at);
+        wait_tailscale(&mut app, |app| !app.tailscale.is_asking());
+        assert!(!offered(&app), "a folder among files");
+
+        // An answer never reaches a menu that is not the files'.
+        app.open_entry_menu(1, at);
+        app.open_background_menu(at);
+        wait_tailscale(&mut app, |app| !app.tailscale.is_asking());
+        assert!(!offered(&app));
+
+        // Tailscale goes off with the menu open.
+        std::fs::remove_file(fake.join("status.json")).unwrap();
+        pick(&mut app, &["a.txt"]);
+        app.open_entry_menu(1, at);
+        assert!(offered(&app), "as last known");
+        wait_tailscale(&mut app, |app| !offered(app));
     }
 
     #[test]

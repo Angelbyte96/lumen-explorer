@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands in for the Tailscale CLI, in the tests and in scripts/ui-sandbox.sh:
+# never talks to Tailscale. Link it into a folder of your own, next to
+#   status.json   what `tailscale status --json` answers (none: it fails)
+#   error         makes `tailscale file cp` fail with this text
+# The arguments of the last `file cp` are left in `sent`, one per line.
+here=$(dirname "$0")
+case $1 in
+    status) exec cat "$here/status.json" ;;
+    file)
+        printf '%s\n' "$@" >"$here/sent"
+        [ ! -f "$here/error" ] || { cat "$here/error" >&2; exit 1; }
+        ;;
+    *) exit 2 ;;
+esac

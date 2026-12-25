@@ -19,6 +19,16 @@ pub struct App {
     pub desktop: std::path::PathBuf,
 }
 
+/// A device of the user's tailnet that takes files ("Send with Tailscale").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// Shown in the menu; may hold spaces, and is never what a send goes to.
+    pub name: String,
+    /// Its Tailscale IP as `tailscale file cp` takes it (an IPv6 in brackets).
+    pub address: String,
+    pub online: bool,
+}
+
 /// What a menu item does once picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -47,6 +57,9 @@ pub enum Command {
     OpenTerminal,
     /// The system's Properties dialog for the selection (Nautilus's).
     Properties,
+    /// Send the selected files to this device (Taildrop).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    SendTo(Device),
     /// A Windows shell item, by its offset from the first command id.
     #[cfg_attr(not(windows), allow(dead_code))]
     Shell(u32),
@@ -90,6 +103,8 @@ pub enum MenuIcon {
     NewFile,
     Terminal,
     Properties,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Send,
     Sort,
     Refresh,
     /// The app menu's rows (the ☰ in the corner).
@@ -103,7 +118,7 @@ pub enum MenuIcon {
 
 impl MenuIcon {
     #[cfg(test)]
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Open,
         Self::OpenWith,
         Self::NewTab,
@@ -121,6 +136,7 @@ impl MenuIcon {
         Self::NewFile,
         Self::Terminal,
         Self::Properties,
+        Self::Send,
         Self::Sort,
         Self::Refresh,
         Self::GoTo,
@@ -135,7 +151,7 @@ impl MenuIcon {
     fn of(command: &Command) -> Option<Self> {
         Some(match command {
             Command::Open | Command::OpenPlace(_) => Self::Open,
-            Command::OpenWith(_) => return None,
+            Command::OpenWith(_) | Command::SendTo(_) => return None,
             Command::OpenInNewTab | Command::OpenPlaceInNewTab(_) => Self::NewTab,
             Command::Cut => Self::Cut,
             Command::Copy => Self::Copy,
@@ -416,6 +432,32 @@ impl Menu {
         }
     }
 
+    /// Fresh `send_items` for the open menu, in place of the ones it ends with,
+    /// so no other line moves. Left as it is while the devices are on screen
+    /// (their submenu open, or a search): a click must not land on another one.
+    #[cfg(target_os = "linux")]
+    pub fn set_send_items(&mut self, items: Vec<Item>) {
+        let last = self.items.len().saturating_sub(1);
+        let present = self.items.last().is_some_and(|item| item.icon == Some(MenuIcon::Send));
+        if self.searching() || (present && self.expanded.contains(&[last][..])) {
+            return;
+        }
+        if present {
+            // With the separator before it.
+            self.items.truncate(last - 1);
+        }
+        self.items.extend(items);
+    }
+
+    /// How many devices "Send with Tailscale" shows right now.
+    pub fn devices_shown(&self) -> usize {
+        let last = self.items.len().saturating_sub(1);
+        match self.items.last() {
+            Some(Item { icon: Some(MenuIcon::Send), kind: Kind::Sub(devices), .. }) if !self.searching() && self.expanded.contains(&[last][..]) => devices.len(),
+            _ => 0,
+        }
+    }
+
     fn expand(&mut self, at: &[usize]) {
         if matches!(self.item(at).kind, Kind::Sub(_)) {
             self.expanded.insert(at.to_vec());
@@ -467,6 +509,24 @@ pub fn entry_menu(selection: &[&Entry], bookmarked: bool, apps: &[App]) -> Vec<I
         items.extend([Item::separator(), Item::run(tr!("Properties"), Some("Alt+Enter"), true, Command::Properties)]);
     }
     items
+}
+
+/// What `entry_menu` ends with when Tailscale can send the selection: a
+/// separator and "Send with Tailscale", a line per device. Nothing without
+/// devices or with a folder selected, which Tailscale does not send.
+#[cfg(target_os = "linux")]
+pub fn send_items(selection: &[&Entry], devices: &[Device]) -> Vec<Item> {
+    if devices.is_empty() || selection.iter().any(|entry| entry.is_dir) {
+        return Vec::new();
+    }
+    let lines = devices
+        .iter()
+        .map(|device| {
+            let label = if device.online { device.name.clone() } else { tr!("{0} (offline)", device.name) };
+            Item::run(label, None, device.online, Command::SendTo(device.clone()))
+        })
+        .collect();
+    vec![Item::separator(), Item::sub(tr!("Send with Tailscale"), MenuIcon::Send, lines)]
 }
 
 /// The menu for a side panel item (a bookmark, place, disk or recent folder):
@@ -802,6 +862,60 @@ pub(crate) mod tests {
         let Kind::Sub(sub) = &items[1].kind else { panic!("a submenu") };
         assert_eq!(sub[1].kind, Kind::Run(Command::OpenWith(apps[1].clone())));
         assert_eq!(outline(&entry_menu(&[&file], false, &[]))[1], "-", "no apps, no submenu");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn device(name: &str, online: bool) -> Device {
+        Device { name: name.into(), address: format!("{name}-ip"), online }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn files_can_be_sent_to_each_device_but_the_ones_offline() {
+        let (a, b, dir) = (entry("a.txt", false), entry("b.txt", false), entry("src", true));
+        let devices = [device("S26 Ultra", true), device("notebook", false)];
+        let expected = ["-", "Send with Tailscale", "  S26 Ultra", "  notebook (offline) (off)"];
+        assert_eq!(outline(&send_items(&[&a], &devices)), expected);
+        let items = send_items(&[&a, &b], &devices);
+        assert_eq!(outline(&items), expected, "several files too");
+        let Kind::Sub(sub) = &items[1].kind else { panic!("a submenu") };
+        assert_eq!(sub[0].kind, Kind::Run(Command::SendTo(devices[0].clone())));
+        assert_eq!(send_items(&[&a, &dir], &devices), [], "Tailscale sends no folders");
+        assert_eq!(send_items(&[&dir], &devices), []);
+        assert_eq!(send_items(&[&a], &[]), [], "no devices, no submenu");
+        crate::i18n::set(crate::i18n::Lang::Es);
+        let spanish = outline(&send_items(&[&a], &devices));
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(spanish, ["-", "Enviar por Tailscale", "  S26 Ultra", "  notebook (sin conexión) (off)"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fresh_devices_reach_the_open_menu_unless_they_are_on_screen() {
+        let file = entry("a.txt", false);
+        let send = |names: &[&str]| send_items(&[&file], &names.iter().map(|name| device(name, true)).collect::<Vec<_>>());
+        let mut menu = sample();
+        let own = labels(&menu);
+        menu.set_send_items(send(&["a"]));
+        let with_send = [own.clone(), vec![String::new(), "Send with Tailscale".into()]].concat();
+        assert_eq!(labels(&menu), with_send, "last, so nothing else moves");
+        menu.set_send_items(Vec::new());
+        assert_eq!(labels(&menu), own, "Tailscale went off");
+        menu.set_send_items(send(&["a"]));
+        menu.set_send_items(send(&["a", "b"]));
+        assert_eq!(labels(&menu), with_send, "never twice");
+        menu.click(5);
+        assert_eq!(labels(&menu)[6..], ["  a", "  b"]);
+        menu.set_send_items(send(&["b"]));
+        assert_eq!(labels(&menu)[6..], ["  a", "  b"], "open: left alone");
+        menu.click(5);
+        menu.set_query("tailscale".into());
+        menu.set_send_items(send(&["b"]));
+        assert_eq!(menu.rows().len(), 2, "searched: left alone");
+        menu.set_query(String::new());
+        menu.set_send_items(send(&["b"]));
+        menu.click(5);
+        assert_eq!(labels(&menu)[6..], ["  b"]);
     }
 
     #[test]

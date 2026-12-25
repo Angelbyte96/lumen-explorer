@@ -107,6 +107,8 @@ x11rb = { version = "0.13", default-features = false }
 # read the files of a drag out through it (src/portal.rs). Blocking API on
 # zbus's own thread (async-io, the default), no async runtime of ours.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Reads what `tailscale status --json` answers (src/tailscale.rs).
+serde_json = "1"
 
 [profile.release]
 opt-level = "z"     # optimize for size

@@ -47,6 +47,12 @@ impl ContextMenu {
         Self { menu: Menu::new(items), pos, content: None, textures: std::collections::HashMap::new(), pointer: None, follow: false }
     }
 
+    /// See `Menu::set_send_items`.
+    #[cfg(target_os = "linux")]
+    pub fn set_send_items(&mut self, items: Vec<Item>) {
+        self.menu.set_send_items(items);
+    }
+
     #[cfg(test)]
     pub fn items(&self) -> &[Item] {
         &self.menu.items
@@ -88,7 +94,11 @@ impl ContextMenu {
                 let row_height = ui.spacing().interact_size.y;
                 // egui's default minimum is 64 points while the area's height is
                 // unknown, which showed three lines: as tall as the rows, up to a limit.
+                // The devices to send to come last: room for them too, if the window has it.
+                let devices = self.menu.devices_shown() as f32 * (row_height + ui.spacing().item_spacing.y);
+                let room = ui.ctx().content_rect().height() - 4.0 * row_height;
                 let limit = VISIBLE_ROWS * row_height;
+                let limit = (limit + devices).min(room.max(limit));
                 let tall = self.content.map_or(limit, |h| h.min(limit));
                 let list = egui::ScrollArea::vertical()
                     .max_height(limit)
@@ -407,6 +417,26 @@ mod tests {
         }
         let shown = ctx.data(|d| d.get_temp::<egui::Rect>(list_id())).unwrap();
         assert!(shown.height() < 3.0 * row_rect(&ctx, 0).height(), "two items, no empty space: {shown:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_devices_to_send_to_show_whole_under_a_long_menu() {
+        let ctx = egui::Context::default();
+        let device = |i: usize| crate::menu::Device { name: format!("Device {i}"), address: String::new(), online: true };
+        let file = crate::menu::tests::entry("a.txt", false);
+        let app = crate::menu::App { name: "Editor".into(), desktop: "/a/editor.desktop".into() };
+        let mut items = crate::menu::entry_menu(&[&file], false, &[app]);
+        items.extend(crate::menu::send_items(&[&file], &(0..8).map(device).collect::<Vec<_>>()));
+        let mut menu = ContextMenu::new(items, egui::pos2(100.0, 20.0));
+        step(&ctx, &mut menu, vec![]);
+        step(&ctx, &mut menu, vec![key(K::End), key(K::Enter)]);
+        for _ in 0..3 {
+            step(&ctx, &mut menu, vec![]);
+        }
+        let (first, last) = (row_rect(&ctx, 0), row_rect(&ctx, menu.menu.rows().len() - 1));
+        let shown = ctx.data(|d| d.get_temp::<egui::Rect>(list_id())).expect("list drawn");
+        assert!(shown.contains_rect(first) && shown.contains_rect(last), "{first:?} and {last:?} inside {shown:?}");
     }
 
     #[test]

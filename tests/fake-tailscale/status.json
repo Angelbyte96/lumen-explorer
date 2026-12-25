@@ -1,0 +1,12 @@
+{
+  "BackendState": "Running",
+  "Self": { "HostName": "desk", "UserID": 7, "TaildropTarget": 0 },
+  "Peer": {
+    "a": { "HostName": "S26 Ultra", "DNSName": "s26-ultra.example.ts.net.", "OS": "android", "UserID": 7, "TailscaleIPs": ["100.64.0.2", "fd7a::2"], "Online": true, "TaildropTarget": 1, "NoFileSharingReason": "" },
+    "b": { "HostName": "notebook", "DNSName": "notebook.example.ts.net.", "OS": "windows", "UserID": 7, "TailscaleIPs": ["100.64.0.3"], "Online": false, "TaildropTarget": 5, "NoFileSharingReason": "" },
+    "c": { "HostName": "Tablet", "DNSName": "tablet.example.ts.net.", "OS": "android", "UserID": 7, "TailscaleIPs": ["100.64.0.4"], "Online": true, "TaildropTarget": 1, "NoFileSharingReason": "" },
+    "d": { "HostName": "exit-node", "DNSName": "exit.mullvad.ts.net.", "OS": "linux", "UserID": 99, "TailscaleIPs": ["100.64.0.5"], "Online": true, "TaildropTarget": 9, "NoFileSharingReason": "" },
+    "e": { "HostName": "exit-node-2", "DNSName": "exit2.mullvad.ts.net.", "OS": "linux", "UserID": 99, "TailscaleIPs": ["100.64.0.6"], "Online": false, "TaildropTarget": 5, "NoFileSharingReason": "" },
+    "f": { "HostName": "Apple TV", "DNSName": "tv.example.ts.net.", "OS": "tvOS", "UserID": 7, "TailscaleIPs": ["100.64.0.7"], "Online": false, "TaildropTarget": 5, "NoFileSharingReason": "" }
+  }
+}

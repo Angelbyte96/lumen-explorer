@@ -23,6 +23,7 @@ Objetivo: de un clon limpio a Lumen abierto en minutos. Todo el flujo es `cargo`
 | Rust | 1.95 o posterior, edición 2024 | `Cargo.toml: rust-version, edition` |
 | Linux, ejecución | Una pantalla Wayland o X11 y librerías de OpenGL/EGL, Wayland, X11 y xkbcommon (las que el `.deb` declara como dependencias de carga dinámica: `libegl1`, `libgl1`, `libwayland-client0`, `libwayland-egl1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libx11-6`, `libx11-xcb1`, `libxcb1`, `libxcursor1`, `libxi6`, `libxrender1`) | `scripts/build-deb.sh` (variable `loaded`) |
 | Linux, vistas previas (opcional) | `poppler-utils` (PDF), `ffmpeg` (vídeo), `heif-thumbnailer` (HEIC y AVIF), `libglib2.0-bin` (`gio`, `gdbus`) | `scripts/build-deb.sh` (`Recommends`, `Suggests`); `src/fs/preview.rs`, `src/apps.rs` |
+| Linux, "Send with Tailscale" (opcional) | El comando `tailscale` en el `PATH`, con la sesión iniciada. Para probarlo sin Tailscale: `tests/fake-tailscale/` primero en el `PATH` | `src/tailscale.rs` |
 | Linux, pruebas | Los paquetes que instala CI: `poppler-utils ffmpeg heif-thumbnailer libheif-plugin-aomdec libheif-plugin-libde265` y, para empaquetar, `dpkg-dev desktop-file-utils` | `.github/workflows/release.yml` (paso "Install the test and packaging tools") |
 | Windows | Cadena MSVC para que `build.rs` incruste el icono; el destino `x86_64-pc-windows-gnu` solo sirve para `cargo check` | `build.rs`; `README.md`: "Windows" |
 | Compilar en Linux | Paquetes de desarrollo necesarios para compilar: TBD (owner: Angelbyte96) | — |
