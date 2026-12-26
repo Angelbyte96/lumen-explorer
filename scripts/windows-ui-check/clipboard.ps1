@@ -12,7 +12,7 @@ function Check($name, $ok) { if (!$ok) { $script:failed++ }; Say ('{0} - {1}' -f
 # Waits up to 8 s for the condition; whether it came true.
 function Wait-For([scriptblock]$c) { foreach ($i in 1..40) { if (& $c) { return $true }; Start-Sleep -m 200 }; $false }
 # A new folder of this case with these files, each holding its own name.
-function Dir($name, $files = @()) { $d = "$root\$name"; New-Item -Force -ItemType Directory $d | Out-Null; foreach ($f in $files) { [IO.File]::WriteAllText("$d\$f", $f) }; $d }
+function New-Dir($name, $files = @()) { $d = "$root\$name"; New-Item -Force -ItemType Directory $d | Out-Null; foreach ($f in $files) { [IO.File]::WriteAllText("$d\$f", $f) }; $d }
 function Names($d) { (Get-ChildItem -LiteralPath $d | Sort-Object Name | ForEach-Object Name) -join '|' }
 function Key($vk, $up = $false) { [U.K]::keybd_event($vk, 0, ($up ? 2 : 0), 0) }
 function Front($h) {
@@ -44,13 +44,13 @@ function Clip-State {
 }
 $two = 'año ñandú 1.txt', 'b c.txt'; $both = ($two | Sort-Object) -join '|'
 
-$from = Dir 'exp-copy' $two; $to = Dir 'exp-copy-to'
+$from = New-Dir 'exp-copy' $two; $to = New-Dir 'exp-copy-to'
 $w = Explorer $from; Select-All $w; Keys '^c'; Say "Explorer copied: $(Clip-State)"
 $p = Open new $to ''; Keys '^v'
 Check 'Explorer copy pastes in Lumen and stays' ((Wait-For { (Names $to) -eq $both }) -and (Names $from) -eq $both)
 Close-It $p; $w.Quit()
 
-$from = Dir 'exp-cut' $two; $to = Dir 'exp-cut-to'
+$from = New-Dir 'exp-cut' $two; $to = New-Dir 'exp-cut-to'
 $w = Explorer $from; Select-All $w; Keys '^x'; Say "Explorer cut: $(Clip-State)"
 $p = Open new $to ''; Keys '{ESC}'; Say "after Esc in Lumen: $(Clip-State)"; Keys '^v'
 Check 'Explorer cut moves to Lumen, Esc before it changes nothing' ((Wait-For { (Names $to) -eq $both }) -and (Wait-For { !(Names $from) }))
@@ -58,7 +58,7 @@ Start-Sleep 1; $c = Clip-State; Say "after Lumen pasted it: $c"
 Check 'Explorer cut leaves the clipboard once pasted' ($c -eq 'empty')
 Close-It $p; $w.Quit()
 
-$from = Dir 'lum-copy' $two; $to = Dir 'lum-copy-to'; $to2 = Dir 'lum-copy-closed'
+$from = New-Dir 'lum-copy' $two; $to = New-Dir 'lum-copy-to'; $to2 = New-Dir 'lum-copy-closed'
 $p = Open new $from ''; Keys '^a'; Keys '^c'; Say "Lumen copied: $(Clip-State)"
 $w = Explorer $to; Select-All $w; Keys '^v'
 Check 'Lumen copy pastes in Explorer and stays' ((Wait-For { (Names $to) -eq $both }) -and (Names $from) -eq $both)
@@ -67,7 +67,7 @@ $w = Explorer $to2; Keys '^v'
 Check 'Lumen copy still pastes after Lumen closed' ($p.HasExited -and (Wait-For { (Names $to2) -eq $both }))
 $w.Quit()
 
-$from = Dir 'lum-cut' ($two + 'stays.md'); $to = Dir 'lum-cut-to'; Remove-Item "$from\stays.md"
+$from = New-Dir 'lum-cut' ($two + 'stays.md'); $to = New-Dir 'lum-cut-to'; Remove-Item "$from\stays.md"
 $p = Open new $from ''; Keys '^a'; Keys '^x'; Say "Lumen cut: $(Clip-State)"; Shot clip-lumen-cut-greyed
 $w = Explorer $to; Keys '^v'
 Check 'Lumen cut moves to Explorer' ((Wait-For { (Names $to) -eq $both }) -and (Wait-For { !(Names $from) }))
@@ -79,18 +79,18 @@ Start-Sleep 1; Keys '^v'
 Check 'Lumen cut that Explorer moved pastes nothing in Lumen' (!(Names $from) -and (Names $to) -eq $both -and !$p.HasExited)
 Close-It $p; $w.Quit()
 
-$from = Dir 'text' $two; $to = Dir 'text-to'
+$from = New-Dir 'text' $two; $to = New-Dir 'text-to'
 $p = Open new $from ''; Keys '^a'; Keys '^c'; [Windows.Forms.Clipboard]::SetText('words'); Close-It $p
 $p = Open new $to ''; Keys '^v'; Start-Sleep 2
 Check 'Text copied after the files pastes nothing' (!(Names $to))
 Close-It $p
 
-$from = Dir 'esc' $two
+$from = New-Dir 'esc' $two
 $p = Open new $from ''; Keys '^a'; Keys '^x'; Keys '{ESC}'; $c = Clip-State; Say "after Esc on Lumen's cut: $c"
 Check 'Esc takes a cut of Lumen off the clipboard' ($c -eq 'empty')
 Close-It $p
 
-$from = Dir 'held' @('one.txt')
+$from = New-Dir 'held' @('one.txt')
 $p = Open new $from ''; Keys '^a'; Keys '^c'
 Key 0x11; foreach ($i in 1..40) { Key 0x56; Start-Sleep -m 50 }; Key 0x56 $true; Key 0x11 $true; Start-Sleep 2
 Check "Ctrl+V held for 2 s pastes once" ((Get-ChildItem $from).Count -eq 2)
