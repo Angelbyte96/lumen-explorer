@@ -1541,6 +1541,8 @@ pub struct LumenApp {
     thumbnails: crate::ui::thumbnails::Thumbnails,
     /// The right-click menu, while open.
     context_menu: Option<ContextMenu>,
+    /// The right click that closed the menu, and the frames until it is sent again to what was under it.
+    right_click_again: Option<(egui::Pos2, u8)>,
     /// The open menu is a row's (not the folder's): its commands act on the selection.
     context_on_entry: bool,
     /// The devices "Send with Tailscale" offers, and the sends under way.
@@ -1751,6 +1753,7 @@ impl LumenApp {
             file_icons: Default::default(),
             thumbnails: Default::default(),
             context_menu: None,
+            right_click_again: None,
             context_on_entry: false,
             #[cfg(target_os = "linux")]
             tailscale: crate::tailscale::Tailscale::new({
@@ -3133,6 +3136,20 @@ impl LumenApp {
                 }
             }
         }
+    }
+
+    /// The click that closed the menu reached only the menu's backdrop: once
+    /// that is gone, it is sent again, so one right click opens the next menu.
+    fn send_right_click_again(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some((pos, frames)) = self.right_click_again.take() else { return };
+        if frames > 0 {
+            self.right_click_again = Some((pos, frames - 1));
+            ctx.request_repaint();
+            return;
+        }
+        let modifiers = ctx.input(|i| i.modifiers);
+        let click = [true, false].map(|pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers });
+        raw_input.events.splice(0..0, click);
     }
 
     /// Something other than the list reads the keys: a question, the path
@@ -4595,8 +4612,13 @@ impl eframe::App for LumenApp {
             && let Some(event) = menu.show(&ctx)
         {
             self.context_menu = None;
-            if let MenuEvent::Run(command) = event {
-                self.run_menu_command(&ctx, command);
+            match event {
+                MenuEvent::Run(command) => self.run_menu_command(&ctx, command),
+                MenuEvent::Closed => {}
+                MenuEvent::RightClickOutside(at) => {
+                    self.right_click_again = Some((at, MENU_GONE_FRAMES));
+                    ctx.request_repaint();
+                }
             }
             // Handlers expect their menu alive until an item runs or it closes.
             #[cfg(windows)]
@@ -4695,6 +4717,7 @@ impl eframe::App for LumenApp {
         // After the receiver read it, that Escape is the drag's alone: the list keeps its selection.
         ui::dnd::keep_escape_for_drag_out(ctx, raw_input);
         ui::dnd::end_hand_off(ctx, raw_input);
+        self.send_right_click_again(ctx, raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -4708,6 +4731,10 @@ impl eframe::App for LumenApp {
         self.save_settings(true);
     }
 }
+
+/// Frames drawn without the closed menu before what was under it takes a click:
+/// egui aims a click at the widgets of the frame before it.
+const MENU_GONE_FRAMES: u8 = 1;
 
 /// Starts the background crawl of every disk behind the path box's quick jump.
 /// The disks and shares are read on the crawl's thread: a hung mount must
@@ -12749,6 +12776,59 @@ mod tests {
         hooked_frame(&ctx, &mut app, vec![primary(name_at.center(), false)]);
         assert_eq!(app.tab.view.selection().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.txt"], "the click picked it");
         (ctx, app, dir, date.center())
+    }
+
+    /// A right click at `at` as the mouse sends it, and the frames after it until a menu shows or a few pass.
+    fn right_click(ctx: &egui::Context, app: &mut LumenApp, at: egui::Pos2) {
+        let secondary = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        hooked_frame(ctx, app, vec![egui::Event::PointerMoved(at)]);
+        hooked_frame(ctx, app, vec![secondary(true)]);
+        hooked_frame(ctx, app, vec![secondary(false)]);
+        for _ in 0..5 {
+            hooked_frame(ctx, app, vec![]);
+        }
+        // Windows: the shell answers from its own thread.
+        #[cfg(windows)]
+        if app.menu_pending.is_some() {
+            wait_for_menu(app);
+        }
+        hooked_frame(ctx, app, vec![]);
+    }
+
+    /// Issue #36.
+    #[test]
+    fn a_right_click_outside_the_open_menu_opens_the_menu_of_what_is_under_it() {
+        let (ctx, mut app, dir) = app_in("app-menu-over-menu");
+        for _ in 0..3 {
+            hooked_frame(&ctx, &mut app, vec![]);
+        }
+        let texts = hooked_frame(&ctx, &mut app, vec![]);
+        let at = |name: &str| texts.iter().find(|(t, _)| t == name).expect("the row is drawn").1.center();
+        // The menu opens down from the click: a.txt, above b.txt, stays uncovered.
+        right_click(&ctx, &mut app, at("b.txt"));
+        assert!(app.context_menu.is_some());
+        assert_eq!(selection_names(&app.tab.view), ["b.txt"]);
+
+        right_click(&ctx, &mut app, at("a.txt"));
+        assert_eq!(selection_names(&app.tab.view), ["a.txt"], "the row under the second click");
+        assert_eq!(app.menu_entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+        assert!(menu_item(&app, &Command::Trash).is_some(), "its menu shows: {:?}", menu_labels(&app));
+
+        // Inside the open menu a right click still does nothing.
+        right_click(&ctx, &mut app, at("a.txt") + egui::vec2(20.0, 60.0));
+        assert!(app.context_menu.is_some());
+        assert_eq!(selection_names(&app.tab.view), ["a.txt"]);
+
+        // A left click outside only closes it, as before.
+        hooked_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(at("sub"))]);
+        hooked_frame(&ctx, &mut app, vec![primary(at("sub"), true)]);
+        hooked_frame(&ctx, &mut app, vec![primary(at("sub"), false)]);
+        for _ in 0..5 {
+            hooked_frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.context_menu.is_none());
+        assert_eq!(selection_names(&app.tab.view), ["a.txt"], "the closing click picks nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Escape, press and release, as the keyboard sends it.
