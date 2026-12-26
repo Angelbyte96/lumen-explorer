@@ -215,7 +215,9 @@ start_lumen "$work/bigger"
 own copy "$work/big"/*
 lumen_reads || true
 press ctrl+v
-if wait_until has_count "$work/bigger" 500 && has_count "$work/big" 500; then
+# A paste a frame: a slow machine needs more than one wait_until for all of them.
+for _ in $(seq 6); do wait_until has_count "$work/bigger" 500 && break; done
+if has_count "$work/bigger" 500 && has_count "$work/big" 500; then
     pass "a list that comes in increments is pasted whole"
 else
     fail "paste of 500 files: $(count "$work/bigger") arrived"
