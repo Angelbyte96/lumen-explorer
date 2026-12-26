@@ -143,15 +143,17 @@ La puntuación a un instante dado es `score × 0,5^((ahora − at) / VISIT_HALF_
 
 | Campo | Tipo | Significado | Valores | Lo escribe |
 |---|---|---|---|---|
-| `Jump.started` | `f64` | Segundo de la sesión en que empezó el rastreo vigente (el primero, en el segundo 0) | — | `Jump::new`, `renew_if_stale` |
-| `Jump.changed` | `bool` | Lumen cambió archivos desde que empezó ese rastreo | — | `PathPopup::mark_stale`, `renew_if_stale` |
-| `Jump.recrawl` | `Option<Crawler>` | Rastreo que sustituirá al vigente al terminar | — | `renew_if_stale`, `swap_in_recrawl` |
-| `Jump.shown` | `u64` | Id de la petición cuya respuesta tiene `hits` | — | `Jump::refresh` |
-| `Jump.items` | `usize` | Entradas indexadas hasta ahora, para la línea «Indexing… N items» | — | `Jump::refresh` |
+| `Jump.index` | `Option<Indexed>` | El índice y lo que lo sirve; `None` hasta que se abre el cuadro y tras liberarse | — | `Jump::start_or_renew`, `PathPopup::release_unused_index` |
+| `Jump.closed` | `f64` | Segundo de la sesión en que se cerró el cuadro por última vez | — | `PathPopup::close` |
+| `Indexed.started` | `f64` | Segundo de la sesión en que empezó el último rastreo | — | `Indexed::new`, `start_or_renew` |
+| `Indexed.changed` | `bool` | Lumen cambió archivos desde que empezó ese rastreo | — | `PathPopup::mark_stale`, `start_or_renew` |
+| `Indexed.recrawl` | `Option<Crawler>` | Rastreo que sustituirá al vigente al terminar | — | `start_or_renew`, `swap_in_recrawl` |
+| `Indexed.shown` | `u64` | Id de la petición cuya respuesta tiene `hits` | — | `Jump::refresh` |
+| `Indexed.items` | `usize` | Entradas indexadas hasta ahora, para la línea «Indexing… N items» | — | `Jump::refresh` |
 | `Asked.query`, `Asked.filters` | `String`, `Filters` | Qué se pidió la última vez | — | `Jump::refresh` |
 | `Asked.items`, `Asked.done`, `Asked.at` | `usize`, `bool`, `f64` | Entradas indexadas y si el rastreo había terminado cuando se pidió; en qué segundo | — | `Jump::refresh` |
 
-Constantes (`src/ui/path_popup.rs`): `RESULTS` = 50 resultados guardados; `REFRESH_SECS` = 0,5 s entre búsquedas mientras el rastreo avanza; `STALE_SECS` = 600 s (diez minutos) de antigüedad del índice para renovarlo al abrir el cuadro; `VISIBLE_ROWS` = 10 filas antes de desplazar. `STOP_EVERY` = 4096 entradas entre dos comprobaciones de «ya no me necesitan» (`src/fs/search.rs`).
+Constantes (`src/ui/path_popup.rs`): `RESULTS` = 50 resultados guardados; `REFRESH_SECS` = 0,5 s entre búsquedas mientras el rastreo avanza; `STALE_SECS` = 600 s (diez minutos) de antigüedad del índice para renovarlo al abrir el cuadro; `KEEP_SECS` = 300 s (cinco minutos) que se conserva el índice tras cerrar el cuadro; `VISIBLE_ROWS` = 10 filas antes de desplazar. `STOP_EVERY` = 4096 entradas entre dos comprobaciones de «ya no me necesitan» (`src/fs/search.rs`).
 
 ### Ctrl+E: `Walk`, `Reread`, estado en `Tab` y `View`
 
@@ -189,6 +191,6 @@ No aplica.
 
 ## Retención
 
-- Índice: en memoria; se descarta y se rehace al cerrar Lumen. Se renueva al abrir el cuadro de ruta si tiene más de `STALE_SECS` o si Lumen cambió archivos (ver [Estados](states.md)).
+- Índice: en memoria; se crea al abrir el cuadro de ruta y se libera `KEEP_SECS` después de cerrarlo (o al cerrar Lumen). Se renueva al abrir el cuadro de ruta si tiene más de `STALE_SECS` o si Lumen cambió archivos (ver [Estados](states.md)).
 - `visited`: máximo 200 carpetas, con decaimiento de 14 días de vida media.
 - Resultados de búsqueda y de Buscar pestañas: solo mientras el cuadro está abierto (`PathPopup::close`, `TabSearch::close`).

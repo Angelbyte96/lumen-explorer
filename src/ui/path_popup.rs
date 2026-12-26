@@ -9,9 +9,13 @@
 //! A word with no path ("down", no separator) is the quick jump instead: it
 //! lists matches from the whole index, visited folders first, each with its
 //! folder; the rows work the same way.
+//!
+//! The index is there only while it is used: the first crawl starts when the
+//! box opens, and [`KEEP_SECS`] after the box closes the index is freed.
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -80,6 +84,9 @@ const REFRESH_SECS: f64 = 0.5;
 /// again when the box opens.
 const STALE_SECS: f64 = 600.0;
 
+/// How long the index is kept after the box closes (seconds).
+const KEEP_SECS: f64 = 300.0;
+
 /// One row of the list: a folder's entry, or a hit of the whole index.
 struct Row {
     entry: Entry,
@@ -110,56 +117,75 @@ struct Asked {
 /// Starts a crawl of the whole scope: the first one, and every re-crawl.
 pub type Restart = Box<dyn Fn(&egui::Context) -> Crawler>;
 
-/// The quick jump: the crawl and the searches over what it finds.
-struct Jump {
+/// An index in memory: the crawl that filled it and the searches over it.
+struct Indexed {
     crawler: Crawler,
-    /// Starts the next crawl.
-    restart: Restart,
     /// The crawl whose index replaces `crawler`'s once it is done.
     recrawl: Option<Crawler>,
-    /// When the crawl of `crawler` started, in seconds of the session.
+    /// When the latest crawl started, in seconds of the session.
     started: f64,
     /// Lumen changed files since that crawl started.
     changed: bool,
     searcher: Searcher,
-    asked: Option<Asked>,
-    /// The request whose answer `hits` holds.
+    /// The request whose answer [`Jump::hits`] holds.
     shown: u64,
-    hits: Vec<Hit>,
     /// Entries indexed so far, for the progress line.
     items: usize,
 }
 
-impl Jump {
-    fn new(crawler: Crawler, restart: Restart) -> Self {
+impl Indexed {
+    fn new(crawler: Crawler, started: f64) -> Self {
         let searcher = Searcher::new(crawler.index().clone());
-        // The first crawl starts with the app, at second 0 of its session.
-        Self { crawler, restart, recrawl: None, started: 0.0, changed: false, searcher, asked: None, shown: 0, hits: Vec::new(), items: 0 }
+        Self { crawler, recrawl: None, started, changed: false, searcher, shown: 0, items: 0 }
+    }
+}
+
+/// The quick jump: the index, while there is one, and what was asked of it.
+struct Jump {
+    /// Starts every crawl.
+    restart: Restart,
+    /// `None` until the box opens, and again once freed.
+    index: Option<Indexed>,
+    /// When the box last closed, in seconds of the session.
+    closed: f64,
+    asked: Option<Asked>,
+    hits: Vec<Hit>,
+}
+
+impl Jump {
+    fn new(restart: Restart) -> Self {
+        Self { restart, index: None, closed: 0.0, asked: None, hits: Vec::new() }
     }
 
     /// Puts a finished re-crawl's index in place of the old one; the next
     /// frame searches the word again and the old index is dropped.
     fn swap_in_recrawl(&mut self) {
-        if self.recrawl.as_ref().is_some_and(Crawler::is_done)
-            && let Some(crawler) = self.recrawl.take()
+        if let Some(index) = &mut self.index
+            && index.recrawl.as_ref().is_some_and(Crawler::is_done)
+            && let Some(crawler) = index.recrawl.take()
         {
-            self.searcher = Searcher::new(crawler.index().clone());
-            self.crawler = crawler;
-            self.shown = 0;
+            index.searcher = Searcher::new(crawler.index().clone());
+            index.crawler = crawler;
+            index.shown = 0;
             // The old hits stay on screen until the new answer lands.
             self.asked = None;
         }
     }
 
-    /// Starts a re-crawl when the index is older than [`STALE_SECS`] or Lumen
-    /// changed files since it started. Never while a crawl is going on: the
+    /// What opening the box does: starts the crawl when there is no index, or
+    /// a re-crawl when the index is older than [`STALE_SECS`] or Lumen changed
+    /// files since it started. Never a re-crawl while a crawl is going on: the
     /// first one has no finished index to renew yet.
-    fn renew_if_stale(&mut self, ctx: &egui::Context) {
+    fn start_or_renew(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        if self.recrawl.is_none() && self.crawler.is_done() && (self.changed || now - self.started >= STALE_SECS) {
-            self.recrawl = Some((self.restart)(ctx));
-            self.started = now;
-            self.changed = false;
+        let Some(index) = &mut self.index else {
+            self.index = Some(Indexed::new((self.restart)(ctx), now));
+            return;
+        };
+        if index.recrawl.is_none() && index.crawler.is_done() && (index.changed || now - index.started >= STALE_SECS) {
+            index.recrawl = Some((self.restart)(ctx));
+            index.started = now;
+            index.changed = false;
         }
     }
 
@@ -167,33 +193,34 @@ impl Jump {
     /// crawl found more (at most twice a second) or ended since the last one.
     /// Returns whether an answer for the latest ask is still due.
     fn refresh(&mut self, ctx: &egui::Context, query: &str, filters: Filters, frecent: impl FnOnce() -> Vec<(PathBuf, f64)>) -> bool {
-        if let Some(answer) = self.searcher.poll() {
-            self.shown = answer.id;
+        let Some(index) = &mut self.index else { return false };
+        if let Some(answer) = index.searcher.poll() {
+            index.shown = answer.id;
             self.hits = answer.hits;
         }
         // Never wait for the crawl's write lock on the UI thread.
-        if let Ok(index) = self.crawler.index().try_read() {
-            self.items = index.len();
+        if let Ok(entries) = index.crawler.index().try_read() {
+            index.items = entries.len();
         }
-        let done = self.crawler.is_done();
+        let done = index.crawler.is_done();
         let now = ctx.input(|i| i.time);
         let stale = self.asked.as_ref().is_none_or(|a| {
-            a.query != query || a.filters != filters || (!a.done && (done || (self.items > a.items && now - a.at >= REFRESH_SECS)))
+            a.query != query || a.filters != filters || (!a.done && (done || (index.items > a.items && now - a.at >= REFRESH_SECS)))
         });
         if stale {
             let repaint = ctx.clone();
-            self.searcher.request(query.to_owned(), filters, frecent(), RESULTS, move || repaint.request_repaint());
-            self.asked = Some(Asked { query: query.to_owned(), filters, items: self.items, done, at: now });
+            index.searcher.request(query.to_owned(), filters, frecent(), RESULTS, move || repaint.request_repaint());
+            self.asked = Some(Asked { query: query.to_owned(), filters, items: index.items, done, at: now });
         }
         if !done {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(REFRESH_SECS));
+            ctx.request_repaint_after(Duration::from_secs_f64(REFRESH_SECS));
         }
-        self.searcher.is_pending(self.shown)
+        index.searcher.is_pending(index.shown)
     }
 
     /// How many entries are indexed while the crawl is still going.
     fn indexing(&self) -> Option<usize> {
-        (!self.crawler.is_done()).then_some(self.items)
+        self.index.as_ref().filter(|index| !index.crawler.is_done()).map(|index| index.items)
     }
 
     fn reset(&mut self) {
@@ -225,34 +252,60 @@ pub struct PathPopup {
     /// Up/Down moved the picked row: scroll it into view once, so the wheel
     /// is never undone.
     reveal_picked: bool,
-    /// The box just opened: the index may need a re-crawl.
+    /// The box just opened: the index may need its crawl, or a re-crawl.
     check_index: bool,
 }
 
 impl PathPopup {
-    /// A box whose words with no path search what `crawler` indexes;
-    /// `restart` starts the crawl that renews a stale index.
+    /// A box whose words with no path search an index of what `restart`
+    /// crawls; nothing is crawled until the box opens.
+    pub fn with_quick_jump(restart: Restart) -> Self {
+        Self { jump: Some(Jump::new(restart)), ..Self::default() }
+    }
+
+    /// A box already holding `crawler`'s index, as if crawled at second 0.
+    #[cfg(test)]
     pub fn with_crawler(crawler: Crawler, restart: Restart) -> Self {
-        Self { jump: Some(Jump::new(crawler, restart)), ..Self::default() }
+        let jump = Jump { index: Some(Indexed::new(crawler, 0.0)), ..Jump::new(restart) };
+        Self { jump: Some(jump), ..Self::default() }
+    }
+
+    /// Frees the index once the box has been closed for [`KEEP_SECS`]; until
+    /// then asks for a frame at that time, so an idle window wakes for it.
+    /// `now` is the second of the session.
+    pub fn release_unused_index(&mut self, ctx: &egui::Context, now: f64) {
+        if self.open {
+            return;
+        }
+        let Some(jump) = &mut self.jump else { return };
+        if jump.index.is_none() {
+            return;
+        }
+        let left = jump.closed + KEEP_SECS - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        } else {
+            jump.index = None;
+        }
     }
 
     /// Lumen changed the files: the index no longer matches the disk.
     pub fn mark_stale(&mut self) {
-        if let Some(jump) = &mut self.jump {
-            jump.changed = true;
+        if let Some(index) = self.jump.as_mut().and_then(|j| j.index.as_mut()) {
+            index.changed = true;
         }
     }
 
     /// Whether a re-crawl is going on behind the index that answers.
     #[cfg(test)]
     pub fn is_recrawling(&self) -> bool {
-        self.jump.as_ref().is_some_and(|j| j.recrawl.is_some())
+        self.jump.as_ref().and_then(|j| j.index.as_ref()).is_some_and(|i| i.recrawl.is_some())
     }
 
     /// Whether the latest search has not answered yet.
     #[cfg(test)]
     pub fn is_searching(&self) -> bool {
-        self.jump.as_ref().is_some_and(|j| j.searcher.is_pending(j.shown))
+        self.jump.as_ref().and_then(|j| j.index.as_ref()).is_some_and(|i| i.searcher.is_pending(i.shown))
     }
 
     pub fn open(&mut self) {
@@ -276,13 +329,17 @@ impl PathPopup {
         self.picked = None;
     }
 
-    fn close(&mut self) {
+    fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
         self.listing = None;
         self.held = Keys::default();
         self.held_moves.clear();
         if let Some(jump) = &mut self.jump {
             jump.reset();
+            jump.closed = ctx.input(|i| i.time);
+            if jump.index.is_some() {
+                ctx.request_repaint_after(Duration::from_secs_f64(KEEP_SECS));
+            }
         }
     }
 
@@ -311,7 +368,7 @@ impl PathPopup {
         if let Some(jump) = &mut self.jump {
             jump.swap_in_recrawl();
             if std::mem::take(&mut self.check_index) {
-                jump.renew_if_stale(ctx);
+                jump.start_or_renew(ctx);
             }
         }
         if self.filled_from.as_deref() != Some(current) {
@@ -321,7 +378,7 @@ impl PathPopup {
         }
         let mut keys = Keys::read(ctx);
         if keys.escape {
-            self.close();
+            self.close(ctx);
             return None;
         }
 
@@ -407,7 +464,7 @@ impl PathPopup {
                 Some(row) => entry_target(&row.entry),
                 None => typed_target(&self.text, current, home),
             };
-            self.close();
+            self.close(ctx);
             return Some(use_target(path, select, keys.ctrl_enter));
         }
 
@@ -463,7 +520,7 @@ impl PathPopup {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button(ui, "close", CLOSE, tr!("Close (Escape)")).clicked() {
-                            self.close();
+                            self.close(ctx);
                         }
                         ui.separator();
                         if button(ui, "up", toolbar::UP, tr!("Parent folder")).clicked() {
@@ -532,10 +589,10 @@ impl PathPopup {
                 hints(ui);
             });
         if modal.should_close() {
-            self.close();
+            self.close(ctx);
         }
         if matches!(event, Some(PopupEvent::Go { .. } | PopupEvent::Open(_))) {
-            self.close();
+            self.close(ctx);
         }
         event
     }
@@ -942,7 +999,9 @@ mod tests {
     }
 
     use crate::fs::index::{Index, Rules, Scope, crawl};
-    use std::sync::Arc;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, RwLock, Weak};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use eframe::egui::{Color32, epaint::ClippedShape};
 
@@ -1192,7 +1251,7 @@ mod tests {
         assert!(!names(&ctx, &shapes).contains(&"download-stash".to_string()));
         {
             // The crawl finds one more folder and ends.
-            let crawler = &popup.jump.as_ref().expect("with a crawl").crawler;
+            let crawler = &popup.jump.as_ref().and_then(|j| j.index.as_ref()).expect("with a crawl").crawler;
             crawler.index().write().unwrap().add(Some(0), "download-stash", true, (false, false));
             crawler.finish();
         }
@@ -1452,7 +1511,7 @@ mod tests {
 
     /// Closes the box and opens it again on a frame `time` seconds into the session.
     fn reopened_at(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, time: f64) {
-        popup.close();
+        popup.close(ctx);
         popup.open();
         let input = egui::RawInput { time: Some(time), screen_rect: Some(SCREEN), ..egui::RawInput::default() };
         ctx.run_ui(input, |root| {
@@ -1544,5 +1603,204 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 0, "there is no finished index to renew yet");
         let shapes = typed(&ctx, &mut popup, &dir, "down", &[]);
         assert!(painted_texts(&shapes).contains(&format!("Indexing… {entries} items")), "{:?}", painted_texts(&shapes));
+    }
+
+    /// Every crawl a box started, in order, each one's index held weakly.
+    type Crawls = Rc<RefCell<Vec<Weak<RwLock<Index>>>>>;
+
+    /// A box with no index yet, over a folder holding Downloads/. Its first
+    /// crawl counts as finished, later ones are still going.
+    fn unopened(name: &str) -> (egui::Context, PathPopup, PathBuf, Crawls) {
+        let dir = crate::fs::ops::tests::fresh_fixture(name);
+        std::fs::create_dir(dir.join("Downloads")).unwrap();
+        let crawls = Crawls::default();
+        let (seen, root) = (crawls.clone(), dir.clone());
+        let restart: Restart = Box::new(move |_| {
+            let index = RwLock::new(Index::default());
+            crawl(std::slice::from_ref(&root), &Rules::default(), &index, &std::sync::atomic::AtomicBool::new(false));
+            let crawler = Crawler::fixed(index.into_inner().unwrap(), seen.borrow().is_empty());
+            seen.borrow_mut().push(Arc::downgrade(crawler.index()));
+            crawler
+        });
+        (egui::Context::default(), PathPopup::with_quick_jump(restart), dir, crawls)
+    }
+
+    /// One frame at second `now` as the app runs it: the release check, then
+    /// the box. Returns how soon the next frame was asked for.
+    fn at(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, now: f64, events: Vec<Event>) -> Duration {
+        let input = egui::RawInput { events, time: Some(now), screen_rect: Some(SCREEN), ..Default::default() };
+        let mut output = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                popup.release_unused_index(ui.ctx(), now);
+                popup.show(ui.ctx(), SCREEN, dir, None, Filters::default(), Vec::new);
+            });
+        });
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    fn escape_at(ctx: &egui::Context, popup: &mut PathPopup, dir: &Path, now: f64) -> Duration {
+        let asked = at(ctx, popup, dir, now, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(!popup.is_open());
+        asked
+    }
+
+    fn alive(crawls: &Crawls, n: usize) -> bool {
+        crawls.borrow()[n].strong_count() > 0
+    }
+
+    /// Whether that index is freed; a search thread just answering may hold it a moment longer.
+    fn freed(crawls: &Crawls, n: usize) -> bool {
+        for _ in 0..400 {
+            if !alive(crawls, n) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn no_crawl_starts_before_the_box_is_opened() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-lazy-closed");
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        at(&ctx, &mut popup, &dir, 700.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 0);
+    }
+
+    #[test]
+    fn opening_the_box_starts_one_crawl_and_a_word_finds_what_it_holds() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-lazy-open");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 1000.0, vec![]);
+        let shapes = typed(&ctx, &mut popup, &dir, "down", &[]);
+        assert_eq!(names(&ctx, &shapes), ["Downloads"]);
+        popup.open();
+        at(&ctx, &mut popup, &dir, 1001.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 1, "young since second 1000, so not renewed either");
+    }
+
+    #[test]
+    fn the_index_is_freed_300s_after_the_box_closed_and_an_idle_window_wakes_for_it() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 10.0, vec![]);
+        typed(&ctx, &mut popup, &dir, "down", &[]);
+        let asked = escape_at(&ctx, &mut popup, &dir, 100.0);
+        assert!(asked <= Duration::from_secs(300), "the closing frame asks for a later one: {asked:?}");
+        at(&ctx, &mut popup, &dir, 101.0, vec![]);
+        let asked = at(&ctx, &mut popup, &dir, 102.0, vec![]);
+        assert!(asked > Duration::from_secs(297) && asked <= Duration::from_secs(298), "every closed frame asks again: {asked:?}");
+        at(&ctx, &mut popup, &dir, 400.0, vec![]);
+        assert!(freed(&crawls, 0), "the index and its searcher are gone");
+    }
+
+    #[test]
+    fn a_re_crawl_still_going_is_freed_with_the_index() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release-recrawl");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        popup.mark_stale();
+        popup.open();
+        at(&ctx, &mut popup, &dir, 1.0, vec![]);
+        assert!(popup.is_recrawling());
+        escape_at(&ctx, &mut popup, &dir, 2.0);
+        at(&ctx, &mut popup, &dir, 302.0, vec![]);
+        assert!(freed(&crawls, 0) && freed(&crawls, 1));
+    }
+
+    #[test]
+    fn reopening_before_300s_keeps_the_index_and_the_count_starts_over() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release-kept");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        escape_at(&ctx, &mut popup, &dir, 100.0);
+        at(&ctx, &mut popup, &dir, 399.9, vec![]);
+        assert!(alive(&crawls, 0), "kept just before");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 399.95, vec![]);
+        escape_at(&ctx, &mut popup, &dir, 450.0);
+        at(&ctx, &mut popup, &dir, 749.9, vec![]);
+        assert!(alive(&crawls, 0), "counted from the last close");
+        assert_eq!(crawls.borrow().len(), 1);
+        at(&ctx, &mut popup, &dir, 750.0, vec![]);
+        assert!(freed(&crawls, 0));
+    }
+
+    #[test]
+    fn the_index_is_never_freed_while_the_box_is_open() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release-open");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        escape_at(&ctx, &mut popup, &dir, 1.0);
+        popup.open();
+        at(&ctx, &mut popup, &dir, 2.0, vec![]);
+        at(&ctx, &mut popup, &dir, 9999.0, vec![]);
+        assert!(popup.is_open() && alive(&crawls, 0));
+    }
+
+    #[test]
+    fn every_way_of_closing_the_box_starts_the_count() {
+        for way in ["enter", "outside", "button"] {
+            let (ctx, mut popup, dir, crawls) = unopened(&format!("popup-release-{way}"));
+            popup.open();
+            at(&ctx, &mut popup, &dir, 0.0, vec![]);
+            at(&ctx, &mut popup, &dir, 50.0, vec![]);
+            let target = match way {
+                "outside" => Some(SCREEN.left_bottom() + egui::vec2(5.0, -5.0)),
+                "button" => Some(ctx.read_response(button_id("close")).expect("drawn").rect.center()),
+                _ => None,
+            };
+            match target {
+                Some(target) => {
+                    click(&ctx, target, |ui| popup.show(ui.ctx(), SCREEN, &dir, None, Filters::default(), Vec::new));
+                }
+                None => {
+                    at(&ctx, &mut popup, &dir, 50.0, vec![key(Key::Enter, Modifiers::NONE)]);
+                }
+            }
+            assert!(!popup.is_open(), "{way}");
+            at(&ctx, &mut popup, &dir, 349.0, vec![]);
+            assert!(alive(&crawls, 0), "{way}");
+            at(&ctx, &mut popup, &dir, 351.0, vec![]);
+            assert!(freed(&crawls, 0), "{way}");
+        }
+    }
+
+    #[test]
+    fn reopening_after_the_index_was_freed_crawls_again() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release-again");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        typed(&ctx, &mut popup, &dir, "down", &[]);
+        escape_at(&ctx, &mut popup, &dir, 1.0);
+        at(&ctx, &mut popup, &dir, 301.0, vec![]);
+        assert!(freed(&crawls, 0));
+        popup.open();
+        at(&ctx, &mut popup, &dir, 302.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 2);
+        // The second crawl is still going: what it holds is listed all the same.
+        let shapes = typed(&ctx, &mut popup, &dir, "down", &[]);
+        assert_eq!(names(&ctx, &shapes), ["Downloads"]);
+        assert!(painted_texts(&shapes).iter().any(|t| t.starts_with("Indexing")), "{:?}", painted_texts(&shapes));
+    }
+
+    #[test]
+    fn a_change_of_files_with_no_index_starts_nothing() {
+        let (ctx, mut popup, dir, crawls) = unopened("popup-release-stale");
+        popup.mark_stale();
+        at(&ctx, &mut popup, &dir, 0.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 0, "never opened");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 1.0, vec![]);
+        escape_at(&ctx, &mut popup, &dir, 2.0);
+        at(&ctx, &mut popup, &dir, 302.0, vec![]);
+        popup.mark_stale();
+        at(&ctx, &mut popup, &dir, 303.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 1, "freed");
+        popup.open();
+        at(&ctx, &mut popup, &dir, 304.0, vec![]);
+        assert_eq!(crawls.borrow().len(), 2);
+        assert!(!popup.is_recrawling(), "one fresh crawl, none behind it");
     }
 }

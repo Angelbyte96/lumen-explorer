@@ -15,7 +15,7 @@ status: current
 
 # Búsqueda
 
-Las formas que tiene Lumen de encontrar algo sin recorrer carpeta por carpeta. Hay cuatro, cada una con su alcance y su atajo; ninguna usa un servicio de búsqueda del sistema y el índice del salto rápido vive solo en memoria, sin escribirse en disco (`src/fs/index.rs`, comentario del módulo).
+Las formas que tiene Lumen de encontrar algo sin recorrer carpeta por carpeta. Hay cuatro, cada una con su alcance y su atajo; ninguna usa un servicio de búsqueda del sistema y el índice del salto rápido vive solo en memoria, sin escribirse en disco (`src/fs/index.rs`, comentario del módulo). Se crea al abrir el cuadro de ruta y se libera cinco minutos después de cerrarlo (`src/ui/path_popup.rs`, comentario del módulo).
 
 | Forma | Atajo | Dónde busca | Resultado |
 |---|---|---|---|
@@ -70,9 +70,9 @@ flowchart TB
 | `Crawler` | Rastreo en amplitud en un hilo de baja prioridad; soltar el `Crawler` lo detiene. Cada recurso de red va en un hilo propio. | `src/fs/index.rs:Crawler::start`, `crawl`, `crawl_share`, `lower_priority` |
 | `Searcher` | Corre cada búsqueda en un hilo propio; la más reciente reemplaza a las anteriores, que se detienen al comprobarlo, cada 4096 entradas. | `src/fs/search.rs:Searcher`, `search_unless`, `STOP_EVERY` |
 | Reglas de coincidencia | Letras en orden y no necesariamente juntas, sin distinguir mayúsculas, acentos ni espacios; orden de los resultados. | `src/fs/search.rs:letters`, `fold`, `has_letters`, `quality`, `rank`, `Hit` |
-| `Jump` | Estado del salto rápido dentro del cuadro de ruta: el rastreo vigente, el que lo renueva, la búsqueda en curso y los resultados. | `src/ui/path_popup.rs:Jump`, `Jump::refresh`, `renew_if_stale`, `swap_in_recrawl` |
-| `PathPopup` | Dibuja el cuadro, decide si el texto es una palabra suelta (`is_bare_word`), retiene las teclas que usan una fila mientras llega la respuesta. | `src/ui/path_popup.rs:PathPopup::show`, `with_crawler`, `mark_stale` |
-| `start_index` | Crea el `Crawler` al arrancar (no en pruebas) a partir de los discos y recursos de red. | `src/app.rs:start_index` |
+| `Jump` | Estado del salto rápido dentro del cuadro de ruta: el rastreo vigente, el que lo renueva, la búsqueda en curso y los resultados. El índice existe solo mientras se usa. | `src/ui/path_popup.rs:Jump`, `Indexed`, `Jump::refresh`, `start_or_renew`, `swap_in_recrawl` |
+| `PathPopup` | Dibuja el cuadro, decide si el texto es una palabra suelta (`is_bare_word`), retiene las teclas que usan una fila mientras llega la respuesta. | `src/ui/path_popup.rs:PathPopup::show`, `with_quick_jump`, `mark_stale`, `release_unused_index` |
+| `start_index` | Crea un `Crawler` a partir de los discos y recursos de red: al abrir el cuadro sin índice y para renovarlo (la app no lo instala en pruebas). | `src/app.rs:start_index` |
 | `Visits` | Puntúa las carpetas visitadas; la puntuación mejora el orden del salto rápido (aquí se llama `frecent`). Definida en [Lugares](../places/README.md). | `src/places.rs:Visits`, `VISIT_HALF_LIFE`, `VISIT_LIMIT` |
 | Filtro de la carpeta | Texto del filtro en `View`, palabras en cualquier orden, la coincidencia exacta primero; modo filtro (Ctrl+F); seleccionar por prefijo («Select Typed Item»). | `src/app.rs:View::push_filter`, `visible_rows`, `LumenApp::type_to_select`, `src/ui/path_popup.rs:word_ranges`, `is_exact` |
 | Recorrido de Ctrl+E | Lee en un hilo todo lo que hay bajo las carpetas elegidas y vuelve a leer solo las carpetas que cambian. | `src/fs/flat.rs:walk`, `Flattener`, `reread`, `Refresher`; `src/app.rs:View::set_flat`, `next_flat`, `flat_entries` |

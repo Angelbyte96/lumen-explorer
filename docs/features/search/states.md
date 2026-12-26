@@ -20,26 +20,29 @@ Ninguna de estas entidades tiene un campo `status`; los estados salen de combina
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Rastreando: Crawler::start (arranque de la app)
+    [*] --> Rastreando: se abre el cuadro de ruta y no hay indice
     Rastreando --> Completo: termina el rastreo de las raices locales
-    Completo --> Renovando: renew_if_stale al abrir el cuadro
+    Completo --> Renovando: start_or_renew al abrir el cuadro
     Renovando --> Completo: swap_in_recrawl (el nuevo termino)
-    Rastreando --> [*]: Drop del Crawler
-    Completo --> [*]: Drop del Crawler
-    Renovando --> [*]: Drop
+    Rastreando --> [*]: 300 s con el cuadro cerrado
+    Completo --> [*]: 300 s con el cuadro cerrado
+    Renovando --> [*]: 300 s con el cuadro cerrado
 ```
 
 | De | A | Disparador | Guarda | Código |
 |---|---|---|---|---|
-| (nada) | Rastreando | arranque de Lumen | no en pruebas (`if !cfg!(test)`); `scope()` se evalúa dentro del hilo para que leer los montajes no bloquee la ventana | `LumenApp::start`, `start_index`, `Crawler::start` |
+| (nada) | Rastreando | se abre el cuadro de ruta (`PathPopup::open` activa `check_index`) | no hay índice (nunca se abrió el cuadro, o ya se liberó); en pruebas la app no instala el salto rápido (`if !cfg!(test)`); `scope()` se evalúa dentro del hilo para que leer los montajes no bloquee la ventana | `Jump::start_or_renew`, `start_index`, `Crawler::start` |
 | Rastreando | Completo | termina `crawl` de las raíces locales | se marca `done` (`Release`); los recursos de red siguen en sus hilos y **no** cuentan para `done` | `Crawler::start`, `Crawler::is_done` |
-| Completo | Renovando | se abre el cuadro de ruta (`PathPopup::open` activa `check_index`) | no hay otro rastreo de renovación en curso, el actual terminó, y `changed` o han pasado `STALE_SECS` (600 s) desde `started` | `Jump::renew_if_stale` |
+| Completo | Renovando | se abre el cuadro de ruta y ya hay índice | no hay otro rastreo de renovación en curso, el actual terminó, y `changed` o han pasado `STALE_SECS` (600 s) desde `started` | `Jump::start_or_renew` |
 | Renovando | Completo | el rastreo nuevo termina | se reemplaza el `Searcher` y el `Crawler`; `shown` y `asked` se reinician; los resultados viejos siguen en pantalla hasta que llega la respuesta nueva | `Jump::swap_in_recrawl` |
-| cualquiera | (nada) | se suelta el `Crawler` (cierre de la app, o sustitución por el rastreo nuevo) | `Drop` activa `cancel`; `crawl` lo mira antes de cada carpeta | `impl Drop for Crawler` |
+| cualquiera | (nada) | pasan `KEEP_SECS` (300 s) desde que se cerró el cuadro | el cuadro está cerrado; reabrirlo antes conserva el índice y la cuenta empieza de nuevo al cerrarlo. Se sueltan el índice, su `Searcher`, el rastreo en curso y el de renovación | `PathPopup::release_unused_index`, `LumenApp::logic` |
+| cualquiera | (nada) | se suelta el `Crawler` (liberación, cierre de la app, o sustitución por el rastreo nuevo) | `Drop` activa `cancel`; `crawl` lo mira antes de cada carpeta | `impl Drop for Crawler` |
 
-Mientras el primer rastreo no termina no hay renovación (no hay un índice terminado que renovar): `renew_if_stale` exige `crawler.is_done()`. Cada recurso de red tiene a lo sumo un hilo; un rastreo nuevo del mismo recurso espera al anterior y reemplaza a uno que aún no empezó (`crawl_share`, `BUSY_SHARES`).
+Mientras el primer rastreo no termina no hay renovación (no hay un índice terminado que renovar): `start_or_renew` exige `crawler.is_done()`. Cada recurso de red tiene a lo sumo un hilo; un rastreo nuevo del mismo recurso espera al anterior y reemplaza a uno que aún no empezó (`crawl_share`, `BUSY_SHARES`).
 
-`changed` se enciende con `PathPopup::mark_stale`, que llama `LumenApp` tras pegar o mover (`finish_job`), crear archivo o carpeta, renombrar, borrar (`remove_all`), vaciar la papelera de Linux (`Dialog::EmptyTrash` con `TrashBin::Trash`) y restaurar de la papelera de Windows (`restore_picked`). Vaciar la papelera de Windows (`purge_recycled`) no la llama.
+La liberación se comprueba en `LumenApp::logic`, que corre antes de cada fotograma y también cuando la ventana está minimizada o tapada (ahí eframe no llama a `ui` y el tiempo de egui queda en el último fotograma mostrado, así que se usa el de `raw_input_hook`). Mientras el cuadro esté cerrado y haya índice, cada fotograma pide otro para cuando venza el plazo (`request_repaint_after`), de modo que una ventana en reposo despierta a liberarlo.
+
+Sin índice, `mark_stale` no hace nada. `changed` se enciende con `PathPopup::mark_stale`, que llama `LumenApp` tras pegar o mover (`finish_job`), crear archivo o carpeta, renombrar, borrar (`remove_all`), vaciar la papelera de Linux (`Dialog::EmptyTrash` con `TrashBin::Trash`) y restaurar de la papelera de Windows (`restore_picked`). Vaciar la papelera de Windows (`purge_recycled`) no la llama.
 
 ## Una búsqueda del salto rápido
 

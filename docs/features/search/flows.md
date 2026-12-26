@@ -61,9 +61,9 @@ Cómo se compara y se ordena (`src/fs/search.rs`):
 - Una palabra con `/`, `\`, `~`, una unidad de Windows (`C:`), `.` o `..`, o el nombre de un marcador, no es una palabra suelta: filtra la carpeta indicada, como [Navegación](../navigation/README.md) documenta para el cuadro de ruta.
 - Medidas que anota el código (versión de publicación, un millón de nombres de 35 letras): 25–40 ms por consulta y 76 ms con una sola letra, que coincide con casi todo (comentario de módulo de `src/fs/search.rs`). No son un compromiso de rendimiento: TBD (owner: Angelbyte96).
 
-Mientras el rastreo inicial corre, el cuadro muestra «Indexing… N items» y repite la búsqueda como máximo dos veces por segundo si el índice creció (`Jump::refresh`, `Jump::indexing`).
+Abrir una ventana no rastrea nada: el primer rastreo empieza al abrir el cuadro. Mientras ese rastreo corre, el cuadro muestra «Indexing… N items» y repite la búsqueda como máximo dos veces por segundo si el índice creció (`Jump::refresh`, `Jump::indexing`).
 
-## Rastreo del índice y su renovación
+## Rastreo del índice, su renovación y su liberación
 
 ```mermaid
 sequenceDiagram
@@ -73,7 +73,8 @@ sequenceDiagram
     participant R as crawl_share (un hilo por recurso)
     participant I as Index (RwLock)
     participant B as PathPopup y Jump
-    A->>C: start(scope, on_done)
+    A->>B: abrir el cuadro de ruta (Ctrl+L)
+    B->>C: sin indice: Crawler::start(scope, on_done) (restart)
     C->>C: lower_priority (prioridad de CPU y de disco al minimo)
     C->>C: scope(): discos y recursos de red
     loop por cada recurso de red
@@ -86,11 +87,17 @@ sequenceDiagram
     end
     C-->>A: done y on_done (request_repaint)
     A->>B: PathPopup::mark_stale tras cada cambio de archivos de Lumen
-    B->>B: al abrir el cuadro: renew_if_stale
+    B->>B: al abrir el cuadro con indice: start_or_renew
     alt el indice cambio o tiene mas de 600 s
         B->>C: Crawler nuevo (restart)
         C-->>B: is_done del nuevo
         B->>B: swap_in_recrawl: nuevo Searcher y nuevo Crawler, el viejo se suelta y se detiene
+    end
+    A->>B: logic: release_unused_index
+    alt 300 s con el cuadro cerrado
+        B->>B: suelta indice, Searcher y rastreos en curso
+    else antes
+        B->>A: request_repaint_after con lo que falta
     end
 ```
 
@@ -99,6 +106,7 @@ sequenceDiagram
 - Un recurso de red que se cuelga no frena a los demás ni a un rastreo nuevo: su hilo queda ocupado y el trabajo nuevo del mismo recurso espera, reemplazando al que esperaba (`crawl_share`).
 - Un fallo de lectura de una carpeta no se informa: se salta (`read_folder`: `let Ok(items) = std::fs::read_dir(path) else { return Vec::new() }`), y el índice puede quedar incompleto sin aviso. > Inferred: es una elección para no estorbar al usuario con un rastreo en segundo plano; no hay línea que lo diga.
 - Cada operación de archivos de Lumen marca el índice como desactualizado; ver [Operaciones de archivos](../file-operations/README.md). Los cambios que haga otro programa solo entran al índice cuando, al abrir el cuadro, este tiene más de 600 s (`STALE_SECS`); no hay un rastreo periódico por sí solo.
+- El índice vive solo mientras se usa: 300 s (`KEEP_SECS`) después de cerrar el cuadro se libera, y la siguiente apertura rastrea de nuevo (ver [Estados](states.md)).
 
 ## Listar lo que hay en las subcarpetas (Ctrl+E)
 
