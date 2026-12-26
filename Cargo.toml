@@ -101,8 +101,9 @@ raw-window-handle = "0.6"
 # Files dropped from other apps on X11: winit's own XDND handling answers every
 # position with one fixed action and drops the position, so Lumen speaks XDND
 # itself on a connection of its own (src/x11_dnd.rs). Pure Rust, no libxcb; the
-# same version winit already builds: only adds a direct use.
-x11rb = { version = "0.13", default-features = false }
+# same version winit already builds: only adds a direct use. XFIXES tells when
+# the clipboard changes hands (src/x11_clipboard.rs).
+x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 # The session bus, for the document portal: sandboxed apps (Flatpak) can only
 # read the files of a drag out through it (src/portal.rs). Blocking API on
 # zbus's own thread (async-io, the default), no async runtime of ours.
