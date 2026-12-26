@@ -1535,6 +1535,8 @@ pub struct LumenApp {
     /// The zoom of the last frame, to tell the frame where it changes.
     window_zoom: Option<f32>,
     path_popup: PathPopup,
+    /// The session's second of the latest input, hidden window or not.
+    input_time: f64,
     /// Files' own icons (an .exe's), loaded off the UI thread.
     file_icons: crate::ui::file_icons::FileIcons,
     /// Image files' pictures for the Icons views, read off the UI thread.
@@ -1750,6 +1752,7 @@ impl LumenApp {
             maximized: false,
             window_zoom: None,
             path_popup: PathPopup::default(),
+            input_time: 0.0,
             file_icons: Default::default(),
             thumbnails: Default::default(),
             context_menu: None,
@@ -1926,7 +1929,7 @@ impl LumenApp {
         // Only here, never in `new`, and not under test: a test must not
         // crawl the machine or read what is installed on it.
         if !cfg!(test) {
-            app.path_popup = PathPopup::with_crawler(start_index(ctx), Box::new(start_index));
+            app.path_popup = PathPopup::with_quick_jump(Box::new(start_index));
             app.system = real_system(record_file);
             app.setup_row = app.setup_opens();
             let origin = app.system.as_deref().map(|system| system.origin());
@@ -4340,6 +4343,12 @@ impl LumenApp {
 }
 
 impl eframe::App for LumenApp {
+    /// Runs before every `ui`, and alone while the window is minimized or
+    /// covered, where egui's time stays at the last frame shown.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.path_popup.release_unused_index(ctx, self.input_time);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Fonts built off the UI thread are set here, once a frame (see fonts::land).
         crate::fonts::land(ui.ctx());
@@ -4706,6 +4715,9 @@ impl eframe::App for LumenApp {
 
     /// The release of a drag handed to the compositor, which egui never sees.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(time) = raw_input.time {
+            self.input_time = time;
+        }
         // Escape cancels a drag out before egui's widgets consume it to close a popup.
         #[cfg(target_os = "linux")]
         self.x11_dnd.escape(raw_input);
@@ -4736,7 +4748,7 @@ impl eframe::App for LumenApp {
 /// egui aims a click at the widgets of the frame before it.
 const MENU_GONE_FRAMES: u8 = 1;
 
-/// Starts the background crawl of every disk behind the path box's quick jump.
+/// Starts a background crawl of every disk for the path box's quick jump.
 /// The disks and shares are read on the crawl's thread: a hung mount must
 /// not freeze the window.
 fn start_index(ctx: &egui::Context) -> Crawler {
@@ -5702,6 +5714,38 @@ mod tests {
         })
         .drop_without_applying_deltas();
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1, "five seconds old, yet renewed");
+    }
+
+    #[test]
+    fn a_hidden_window_frees_the_quick_jump_index_too() {
+        let (ctx, mut app, _dir) = app_in("app-index-hidden");
+        let crawls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = crawls.clone();
+        app.path_popup = PathPopup::with_quick_jump(Box::new(move |_| {
+            let crawler = Crawler::fixed(fs::index::Index::default(), true);
+            seen.borrow_mut().push(std::sync::Arc::downgrade(crawler.index()));
+            crawler
+        }));
+        let mut frame = eframe::Frame::_new_kittest();
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        app.path_popup.open();
+        for (time, events) in [(1.0, vec![]), (2.0, vec![escape])] {
+            let mut input = egui::RawInput { events, time: Some(time), screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+            ctx.run_ui(input, |ui| {
+                eframe::App::logic(&mut app, ui.ctx(), &mut frame);
+                eframe::App::ui(&mut app, ui, &mut frame);
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(!app.path_popup.is_open());
+        // Minimized or covered, eframe runs `logic` alone, with the egui time of the last frame shown.
+        for (time, kept) in [(200.0, true), (303.0, false)] {
+            let mut input = egui::RawInput { time: Some(time), ..Default::default() };
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+            let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut frame));
+            assert_eq!(crawls.borrow()[0].strong_count() > 0, kept, "at second {time}");
+        }
     }
 
     #[test]
