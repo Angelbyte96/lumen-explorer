@@ -19,7 +19,7 @@ Lumen no se despliega en servidores: se compila en GitHub Actions y se publica c
 flowchart TB
     dev["Mantenedor<br/>Angelbyte96"]
     subgraph ci_win["windows.yml - Windows build"]
-        w1["cargo test --locked"] --> w2["cargo build --locked en pull request,<br/>--release en main o a mano"] --> w3["Comprueba el icono del .exe"] --> w4["Artefacto lumen-windows<br/>(no en pull request)"]
+        w1["cargo test --locked"] --> w2["cargo build --release --locked<br/>(no en pull request)"] --> w3["Comprueba el icono del .exe"] --> w4["Artefacto lumen-windows<br/>(no en pull request)"]
     end
     subgraph rel["release.yml - Release"]
         direction TB

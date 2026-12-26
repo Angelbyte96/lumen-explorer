@@ -24,18 +24,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test
         run: cargo test --locked
-      - name: Build debug
-        if: github.event_name == 'pull_request'
-        run: cargo build --locked
       - name: Build release
         if: github.event_name != 'pull_request'
         run: cargo build --release --locked
       - name: Check the .exe carries Lumen's icon
         shell: pwsh
         env:
-          # build.rs embeds the icon in both profiles.
+          # build.rs embeds the icon in both profiles. The debug .exe is the one
+          # cargo test builds for the tests in tests/: a cargo build here would
+          # compile the windows crate again, with other features.
           EXE: ${{ github.event_name == 'pull_request' && 'target\debug\lumen.exe' || 'target\release\lumen.exe' }}
         run: |
+          if (-not (Test-Path $env:EXE)) { throw "$env:EXE was not built" }
           $shell = Add-Type -Name Shell -Namespace Lumen -PassThru -MemberDefinition @'
           [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
           public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
