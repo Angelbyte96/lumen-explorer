@@ -324,6 +324,21 @@ impl View {
         self.selected = Some(row);
     }
 
+    /// Selects the rows of `paths` still shown, unless they are the selection
+    /// already. `false`, and nothing changes, when none is left.
+    pub fn select_paths(&mut self, paths: &[PathBuf]) -> bool {
+        if self.selection().iter().map(|e| &e.path).eq(paths) {
+            return true;
+        }
+        let rows: Vec<usize> = paths.iter().filter_map(|path| self.row_of_path(path)).collect();
+        let Some(&first) = rows.first() else { return false };
+        self.select_row(first);
+        if rows.len() > 1 {
+            self.picks = rows.iter().map(|&row| self.entry(self.rows[row]).path.clone()).collect();
+        }
+        true
+    }
+
     /// Ctrl+A: every row shown.
     /// Ctrl+A: every row of the folder the cursor is in. In the Tree view a
     /// cursor inside an unfolded folder picks what that folder holds, and one
@@ -1528,8 +1543,7 @@ pub struct LumenApp {
     #[cfg(target_os = "linux")]
     tailscale: crate::tailscale::Tailscale,
     /// What the entries' menu was opened on: a folder read again meanwhile may
-    /// move the selection, and a file sent cannot be called back.
-    #[cfg(target_os = "linux")]
+    /// move the selection, and what is picked must not land on another file.
     menu_entries: Vec<Entry>,
     /// Lumen Setup, while it is on screen: it takes the whole window.
     setup: Option<ui::setup_view::SetupScreen>,
@@ -1739,7 +1753,6 @@ impl LumenApp {
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             }),
-            #[cfg(target_os = "linux")]
             menu_entries: Vec::new(),
             setup: None,
             system: None,
@@ -2467,11 +2480,13 @@ impl LumenApp {
     /// that row unless the row is already part of it.
     fn open_entry_menu(&mut self, row: usize, pos: egui::Pos2) {
         let view = &mut self.tab.view;
-        let in_selection = if view.picked_count() > 0 { view.is_picked(row) } else { view.selected == Some(row) };
+        // A row only outlined is not selected: the click selects it.
+        let in_selection = view.is_highlighted(row);
         if !in_selection {
             view.select_row(row);
         }
         let selection = view.selection();
+        self.menu_entries = selection.iter().map(|&e| e.clone()).collect();
         let bookmarked = matches!(selection.as_slice(), [one] if one.is_dir && self.bookmarks.contains(&one.path));
         #[cfg(not(windows))]
         let items = {
@@ -2487,7 +2502,6 @@ impl LumenApp {
             if !selection.iter().any(|e| e.is_dir) {
                 self.tailscale.ask();
             }
-            self.menu_entries = selection.iter().map(|&e| e.clone()).collect();
             [items, menu::send_items(&selection, self.tailscale.devices())].concat()
         };
         // The shell's items, as File Explorer shows them, come from a thread
@@ -2586,6 +2600,12 @@ impl LumenApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shell_run = None,
             }
         }
+        // Another menu opened meanwhile (a header's): this one is not shown over it.
+        if self.menu_pending.is_some() && self.context_menu.is_some() {
+            self.menu_pending = None;
+            self.shell_menu = None;
+            self.menu_basis = None;
+        }
         let (Some(loader), Some(pos), Some(basis)) = (&self.shell_menu, self.menu_pending, &self.menu_basis) else {
             return;
         };
@@ -2631,6 +2651,24 @@ impl LumenApp {
         let paths: Vec<&Path> = selection.iter().map(|e| e.path.as_path()).collect();
         ctx.copy_text(paths_text(&paths));
         self.notice = Some(if paths.len() == 1 { tr!("Path copied").into() } else { tr!("{0} paths copied", paths.len()) });
+    }
+
+    /// Runs what was picked in the open menu, on the entries it was opened on.
+    /// A folder read again meanwhile may have moved the selection to another
+    /// one: it goes back to those still there; with none left, nothing runs.
+    fn run_menu_command(&mut self, ctx: &egui::Context, command: Command) {
+        // These two carry their own paths; every other one reads the selection.
+        let reads_selection = self.context_on_entry && !matches!(command, Command::SendTo(_) | Command::Shell(_));
+        if reads_selection {
+            let Some(first) = self.menu_entries.first() else { return };
+            let gone = tr!("No longer exists: {0}", first.path.display());
+            let paths: Vec<PathBuf> = self.menu_entries.iter().map(|e| e.path.clone()).collect();
+            if !self.tab.view.select_paths(&paths) {
+                self.tab.view.error = Some(gone);
+                return;
+            }
+        }
+        self.run_command(ctx, command);
     }
 
     fn run_command(&mut self, ctx: &egui::Context, command: Command) {
@@ -4540,7 +4578,7 @@ impl eframe::App for LumenApp {
         {
             self.context_menu = None;
             if let MenuEvent::Run(command) = event {
-                self.run_command(&ctx, command);
+                self.run_menu_command(&ctx, command);
             }
             // Handlers expect their menu alive until an item runs or it closes.
             #[cfg(windows)]
@@ -7015,6 +7053,106 @@ mod tests {
         wait_tailscale(&mut app, |app| app.notice.is_some());
         let sent = std::fs::read_to_string(fake.join("sent")).unwrap();
         assert!(sent.contains("/a.txt\n") && !sent.contains("b.txt"), "what the menu was opened on: {sent}");
+    }
+
+    /// Opens the menu on `names`, then removes `gone` and reads the folder again.
+    fn menu_then_gone(app: &mut LumenApp, dir: &Path, names: &[&str], gone: &str) {
+        app.tab.view.error = None;
+        pick(app, names);
+        let row = (0..app.tab.view.rows.len()).find(|&row| app.tab.view.entry(app.tab.view.rows[row]).name == names[0]).unwrap();
+        app.open_entry_menu(row, egui::pos2(10.0, 10.0));
+        std::fs::remove_file(dir.join(gone)).unwrap();
+        let entries = fs::lister::read_entries(dir).unwrap();
+        app.tab.view.apply_refresh(Listing { id: 1, path: dir.to_path_buf(), result: Ok(entries), elapsed: Duration::ZERO });
+    }
+
+    #[test]
+    fn a_menu_command_never_lands_on_the_neighbour_of_a_file_gone_meanwhile() {
+        let (ctx, mut app, dir) = app_in("app-menu-gone"); // sub, a.txt, b.txt
+        let gone = tr!("No longer exists: {0}", dir.join("a.txt").display());
+        for command in [Command::DeleteForever, Command::Trash, Command::Rename, Command::Cut, Command::Copy, Command::CopyPath, Command::Open] {
+            std::fs::write(dir.join("a.txt"), "A").unwrap();
+            let entries = fs::lister::read_entries(&dir).unwrap();
+            app.tab.view.apply_refresh(Listing { id: 1, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO });
+            menu_then_gone(&mut app, &dir, &["a.txt"], "a.txt");
+            assert_eq!(selection_names(&app.tab.view), ["b.txt"], "the cursor moved on");
+            app.run_menu_command(&ctx, command.clone());
+            assert!(app.dialog.is_none() && app.rename.is_none() && app.clipboard.is_none() && app.notice.is_none(), "{command:?}");
+            assert_eq!(app.tab.view.error.as_ref(), Some(&gone), "{command:?}");
+        }
+        assert!(dir.join("b.txt").exists());
+    }
+
+    #[test]
+    fn a_menu_command_runs_on_the_picked_files_still_there() {
+        let (ctx, mut app, dir) = app_in("app-menu-some-gone");
+        std::fs::write(dir.join("c.txt"), "C").unwrap();
+        let entries = fs::lister::read_entries(&dir).unwrap();
+        app.tab.view.apply_refresh(Listing { id: 1, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO });
+        menu_then_gone(&mut app, &dir, &["b.txt", "c.txt"], "c.txt");
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        let Some(Dialog::Delete { paths, .. }) = &app.dialog else { panic!("asks first") };
+        assert_eq!(paths, &[dir.join("b.txt")]);
+        app.dialog = None;
+        // The cursor went elsewhere, the file did not: back to it.
+        pick(&mut app, &["a.txt"]);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        pick(&mut app, &["b.txt"]);
+        app.run_menu_command(&ctx, Command::Trash);
+        let Some(Dialog::Trash { paths, .. }) = &app.dialog else { panic!("asks first") };
+        assert_eq!((paths.as_slice(), &app.tab.view.error), ([dir.join("a.txt")].as_slice(), &None));
+    }
+
+    #[test]
+    fn a_menu_on_an_outlined_row_never_acts_in_another_folder() {
+        let (ctx, mut app, dir) = app_in("app-menu-outlined");
+        std::fs::write(dir.join("sub/precious.txt"), "P").unwrap();
+        app.tab.view.select_row(1);
+        app.tab.view.unselect();
+        app.navigate(&ctx, dir.join("sub"), None);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        assert_eq!(selection_names(&app.tab.view), ["a.txt"], "a right click selects a row only outlined");
+        land(&mut app);
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        assert!(app.dialog.is_none());
+        // Nor with nothing to act on.
+        app.menu_entries.clear();
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn yes_deletes_only_what_the_menu_was_opened_on() {
+        let (ctx, mut app, dir) = app_in("app-menu-delete-yes");
+        std::fs::write(dir.join("c.txt"), "C").unwrap();
+        let entries = fs::lister::read_entries(&dir).unwrap();
+        app.tab.view.apply_refresh(Listing { id: 1, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO });
+        menu_then_gone(&mut app, &dir, &["a.txt", "b.txt"], "a.txt");
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        app.answer_dialog(&ctx, Confirm::Yes);
+        assert!(dir.join("c.txt").exists() && dir.join("sub").exists() && !dir.join("b.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_menu_waiting_for_the_shell_gives_way_to_one_shown_meanwhile() {
+        let (_ctx, mut app, _dir) = app_in("app-menu-superseded");
+        let at = egui::pos2(10.0, 10.0);
+        app.open_entry_menu(1, at);
+        app.context_menu = Some(ContextMenu::new(crate::menu::drives_column_menu(0), at));
+        app.context_on_entry = false;
+        app.poll_shell_menu();
+        assert!(app.menu_pending.is_none() && app.shell_menu.is_none());
+        assert!(menu_item(&app, &Command::FitColumn(0)).is_some(), "{:?}", menu_labels(&app));
+    }
+
+    #[test]
+    fn the_folders_own_menu_does_not_mind_the_selection() {
+        let (ctx, mut app, dir) = app_in("app-menu-folder-gone");
+        menu_then_gone(&mut app, &dir, &["a.txt"], "a.txt");
+        app.open_background_menu(egui::pos2(10.0, 10.0));
+        app.run_menu_command(&ctx, Command::Sort(SortColumn::Size));
+        assert_eq!((app.tab.view.sort.column, &app.tab.view.error), (SortColumn::Size, &None));
     }
 
     #[test]

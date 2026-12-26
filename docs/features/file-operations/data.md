@@ -132,6 +132,8 @@ Formato del registro `$I`: cabecera de 24 bytes (versión, tamaño, hora de borr
 | `menu::Device` | Dispositivo de la tailnet que recibe archivos: `name` (el `HostName`, solo etiqueta), `address` (su IP de Tailscale, el destino) y `online` | `src/menu.rs` |
 | `apps::Dirs` | Dónde viven los archivos freedesktop: `config`, `data`, `lang` | `src/apps.rs` |
 
+Un comando del menú de los archivos actúa sobre las entradas con las que se abrió (`LumenApp::menu_entries`), aunque la carpeta se haya releído y el cursor esté en otra: `run_menu_command` vuelve a seleccionar las que siguen ahí y, si no queda ninguna, no hace nada y muestra "No longer exists: {0}". `SendTo` y `Shell` llevan sus propias rutas y no pasan por ahí.
+
 ## Reglas de dinero
 
 No aplica: Lumen no maneja importes.
