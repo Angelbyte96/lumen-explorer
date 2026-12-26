@@ -18,9 +18,11 @@ Click 440 46; Shot b2-clicked-dimmed-deepest
 Keys '{BACKSPACE}'; Keys '{BACKSPACE}'
 Keys '^,'; Keys 'compact'; Shot b3-option-compact; Keys '{ENTER}'; Shot b4-option-compact-off; Keys '{ESC}'; Keys '{ESC}'; Shot b5-full-path
 Keys '^,'; Keys 'breadcrumb'; Keys '{ENTER}'; Shot b6-option-breadcrumbs-off; Keys '{ESC}'; Keys '{ESC}'; Shot b7-no-trail
+if ($p.HasExited) { throw "Lumen had closed or crashed: $($p.ExitCode)" }
 Keys '%{F4}'; Start-Sleep 3
 Copy-Item $cfg "$out\config-after.txt"
 if (!$p.HasExited) { Stop-Process $p; throw 'Alt+F4 did not close Lumen' }
+if ($p.ExitCode) { throw "Lumen quit with an error: $($p.ExitCode)" }
 # C: memory, against the latest release. Lumen frees the search index 5 minutes
 # after the path box closes, hence the long wait.
 if ($env:MEMORY -eq 'false') { return }
