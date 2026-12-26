@@ -7,6 +7,7 @@ Add-Type -Namespace U -Name W -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
 '@
 [U.W]::SetProcessDPIAware() | Out-Null
@@ -27,16 +28,22 @@ function Mem($p, $n) {
   $l; $l >> "$out\memory.txt"
 }
 # Opens C:\t\<build>\lumen.exe on a folder, always at the same place and size and
-# in English. The settings are written first: without them Lumen Setup opens.
+# in English, and returns once the window is in front: before that, clicks and
+# keys would go elsewhere. The settings are written first: without them Lumen Setup opens.
 function Open($build, $folder, $config) {
   New-Item -Force -ItemType Directory (Split-Path $cfg) | Out-Null
   Set-Content $cfg ("window = 960x640`nlanguage = en`n" + $config)
   $p = Start-Process "C:\t\$build\lumen.exe" -ArgumentList "`"$folder`"" -PassThru
-  Start-Sleep 6; $p.Refresh()
-  if ($p.HasExited) { throw "Lumen exited: $($p.ExitCode)" }
-  [U.W]::SetWindowPos($p.MainWindowHandle, 0, 0, 0, 960, 640, 0x40) | Out-Null
-  [U.W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-  Start-Sleep 1; $p
+  $h = [IntPtr]::Zero; $limit = (Get-Date).AddSeconds(30)
+  while ($h -eq 0 -or [U.W]::GetForegroundWindow() -ne $h) {
+    if ($p.HasExited) { throw "Lumen exited: $($p.ExitCode)" }
+    if ((Get-Date) -gt $limit) { throw "Lumen's window was not in front after 30 s (handle $h)" }
+    Start-Sleep -m 200; $p.Refresh(); $h = $p.MainWindowHandle
+    if ($h -ne 0) { [U.W]::SetForegroundWindow($h) | Out-Null }
+  }
+  if (![U.W]::SetWindowPos($h, 0, 0, 0, 960, 640, 0x40)) { throw "Lumen's window could not be placed" }
+  # Time to draw at its new size and to list the folder.
+  Start-Sleep 2; $p
 }
 # Fails when Lumen closed by itself.
 function Close-It($p) { if ($p.HasExited) { throw "Lumen had closed or crashed: $($p.ExitCode)" }; Stop-Process $p; $p.WaitForExit() }
