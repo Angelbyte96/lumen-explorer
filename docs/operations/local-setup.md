@@ -83,6 +83,20 @@ scripts/ui-sandbox.sh stop             # cierra todo y borra la carpeta de prueb
 - No muestra los problemas propios de Wayland, de Windows ni de la tarjeta gráfica.
 - `scripts/test-ui-sandbox.sh` comprueba el propio script. No corre en CI, porque allí no está `gentle-screen`.
 
+## Probar la interfaz en Windows sin un PC con Windows
+
+El workflow "Windows UI check" (`.github/workflows/windows-ui-check.yml`) compila la rama elegida, usa Lumen con ratón y teclado en un escritorio de Windows de GitHub y guarda capturas y cifras de memoria. Solo corre a mano: pestaña Actions ▸ "Windows UI check" ▸ Run workflow, o
+
+```sh
+gh workflow run windows-ui-check.yml --ref <rama>    # -f memory=false: sin medir memoria, unos 9 minutos menos
+gh run download <número de la corrida> -n windows-ui-check -D <carpeta vacía>
+```
+
+- **Hay que mirar las capturas.** Una corrida en verde solo indica que Lumen abrió, no se cerró solo y se cerró con Alt+F4. El nombre de cada captura dice lo que debe mostrar (`scripts/windows-ui-check/drive.ps1`).
+- `memory.txt` compara la memoria con la última versión publicada; `config-after.txt` es el archivo de ajustes tras cambiar opciones.
+- Las coordenadas del ratón son fijas: si cambia la disposición de la ventana, actualízalas en `drive.ps1`. Para probar algo nuevo, añade ahí su bloque.
+- No cubre la tarjeta gráfica (dibuja Mesa por software), el escalado de pantalla, Lumen Setup ni Defender.
+
 ## Problemas frecuentes
 
 | Síntoma | Causa y arreglo | Fuente |
