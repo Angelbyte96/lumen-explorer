@@ -7966,14 +7966,14 @@ mod tests {
         app.open_background_menu(egui::Pos2::ZERO);
         wait_for_menu(&mut app);
         assert!(menu_item(&app, &Command::Paste).expect("Paste").enabled);
-        // The folder's own Paste is in the Windows menu only.
+        // The folder's own Paste is in the Windows menu only: the shell puts it
+        // there by the real clipboard, and Lumen says whether it is enabled.
         #[cfg(windows)]
         {
             app.context_menu = None;
             let row = app.tab.view.row_of_name("sub").unwrap();
             app.open_entry_menu(row, egui::Pos2::ZERO);
-            wait_for_menu(&mut app);
-            assert!(menu_item(&app, &Command::PasteInto).expect("Paste").enabled);
+            assert!(matches!(app.menu_basis, Some(MenuBasis::Entries { can_paste: true, .. })));
         }
     }
 
@@ -8237,6 +8237,8 @@ mod tests {
             ("rename", Key::F2, Modifiers::NONE),
             ("tab search", Key::A, Modifiers::COMMAND | Modifiers::SHIFT),
             ("options", Key::Comma, Modifiers::COMMAND),
+            // On Windows it opens once the shell answers, not on the press.
+            #[cfg(not(windows))]
             ("menu", Key::F10, Modifiers::SHIFT),
         ];
         fn has(shape: &egui::Shape, word: &str) -> bool {
