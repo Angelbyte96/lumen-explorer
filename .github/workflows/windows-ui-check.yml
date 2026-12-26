@@ -1,0 +1,69 @@
+# Look at Lumen on a real Windows desktop without a Windows PC: build it, drive it
+# with the mouse and the keyboard (scripts/windows-ui-check/) and keep screenshots
+# and memory figures.
+# Only by hand: Actions tab -> "Windows UI check" -> Run workflow, on any branch.
+# Then open the run -> Artifacts -> windows-ui-check, and look at the screenshots:
+# a green run only says that Lumen started, never closed by itself and quit on Alt+F4.
+name: Windows UI check
+
+on:
+  workflow_dispatch:
+    inputs:
+      memory:
+        description: Measure memory against the latest release (about 9 more minutes)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  # The runner has no graphics card: Mesa draws OpenGL in software. A fixed
+  # version and its hash, as its DLLs run inside Lumen. To update, change both:
+  # https://github.com/pal1000/mesa-dist-win/releases
+  MESA: "26.3.3"
+  MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+
+jobs:
+  # The same job name as in windows.yml, so it reads the Rust cache main saved there.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Get Mesa and the latest release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir C:\t\new, C:\t\old, C:\t\mesa, C:\t\out | Out-Null
+          Copy-Item target\release\lumen.exe C:\t\new
+          $tag = gh release view --json tagName --jq .tagName
+          gh release download $tag -p '*windows*.exe' -O C:\t\old\lumen.exe
+          "OLD=$tag" >> $env:GITHUB_ENV
+          $file = "mesa3d-$env:MESA-release-msvc.7z"
+          gh release download $env:MESA -R pal1000/mesa-dist-win -p $file -D C:\t\mesa
+          $hash = (Get-FileHash "C:\t\mesa\$file").Hash
+          if ($hash -ne $env:MESA_SHA256) { throw "$file has another hash: $hash" }
+          7z x "C:\t\mesa\$file" -oC:\t\mesa\x | Out-Null
+          foreach ($d in 'new', 'old') { Copy-Item C:\t\mesa\x\x64\*.dll "C:\t\$d" }
+      - name: Drive Lumen
+        shell: pwsh
+        env:
+          MEMORY: ${{ inputs.memory }}
+        run: scripts\windows-ui-check\drive.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-ui-check
+          path: C:\t\out
