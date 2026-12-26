@@ -22,7 +22,12 @@ pub const SEPARATOR: &str = "›";
 /// What the buttons can do right now.
 pub struct Nav<'a> {
     pub current: &'a Path,
+    /// Where the crumbs start inside it: the home folder with Display Compact
+    /// Paths on, `None` for every path from the root.
     pub home: Option<&'a Path>,
+    /// Display Path Breadcrumbs: the deepest folder visited below `current`,
+    /// whose crumbs follow the current one dimmed; `None` with it off.
+    pub trail: Option<&'a Path>,
     pub can_back: bool,
     pub can_forward: bool,
     pub bookmarked: bool,
@@ -100,6 +105,32 @@ pub fn crumbs(path: &Path, home: Option<&Path>) -> Vec<Crumb> {
         crumbs.push(Crumb { label: part.as_os_str().to_string_lossy().into_owned(), path: at.clone() });
     }
     crumbs
+}
+
+/// The crumbs for `current` followed by those of the folders visited below it
+/// on the way to `trail`, and the index of the current folder's crumb. A
+/// trail not below `current` adds nothing.
+pub fn crumbs_with_trail(current: &Path, home: Option<&Path>, trail: Option<&Path>) -> (Vec<Crumb>, usize) {
+    let mut all = crumbs(current, home);
+    let at = all.len().saturating_sub(1);
+    if crate::places::is_marker(current) {
+        return (all, at);
+    }
+    let mut path = current.to_path_buf();
+    for part in trail.and_then(|t| t.strip_prefix(current).ok()).into_iter().flat_map(Path::components) {
+        path.push(part);
+        all.push(Crumb { label: part.as_os_str().to_string_lossy().into_owned(), path: path.clone() });
+    }
+    (all, at)
+}
+
+/// A tab's trail once it lands on `to`: kept while `to` is on it (the trail's
+/// end or a folder above it), else `to` starts a new one.
+pub fn trail_after(trail: Option<&Path>, to: &Path) -> PathBuf {
+    match trail {
+        Some(trail) if trail.starts_with(to) && !crate::places::is_marker(trail) && !crate::places::is_marker(to) => trail.to_path_buf(),
+        _ => to.to_path_buf(),
+    }
 }
 
 /// Whether the Up button has a folder to go to from `path`.
@@ -249,19 +280,23 @@ fn lock(ui: &mut egui::Ui, saved: &SavedView) -> Option<ToolbarEvent> {
 fn crumb_bar(ui: &mut egui::Ui, nav: &Nav<'_>) -> Option<ToolbarEvent> {
     let mut event = None;
     let height = ui.spacing().interact_size.y;
-    let crumbs = crumbs(nav.current, nav.home);
+    let (crumbs, current) = crumbs_with_trail(nav.current, nav.home, nav.trail);
     egui::ScrollArea::horizontal()
         .stick_to_right(true)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let last = crumbs.len().saturating_sub(1);
                 for (i, crumb) in crumbs.iter().enumerate() {
                     if i > 0 {
                         ui.weak(SEPARATOR);
                     }
                     let text = egui::RichText::new(&crumb.label);
-                    let text = if i == last { text.strong() } else { text };
+                    // The current folder bold, the visited ones below it dimmed.
+                    let text = match i.cmp(&current) {
+                        std::cmp::Ordering::Less => text,
+                        std::cmp::Ordering::Equal => text.strong(),
+                        std::cmp::Ordering::Greater => text.weak(),
+                    };
                     let hint = crumb.path.display().to_string();
                     // Not Tab stops: the bar is one, and Enter edits the path.
                     let button = egui::Button::new(text).frame(false).sense(egui::Sense::CLICK);
@@ -321,6 +356,7 @@ mod tests {
         let nav = Nav {
             current: Path::new("/home/u/Descargas"),
             home: Some(Path::new("/home/u")),
+            trail: None,
             can_back: false,
             can_forward: false,
             bookmarked: false,
@@ -339,6 +375,7 @@ mod tests {
         let nav = |empty_trash| Nav {
             current: trash,
             home: Some(Path::new("/home/u")),
+            trail: None,
             can_back: false,
             can_forward: false,
             bookmarked: false,
@@ -425,6 +462,81 @@ mod tests {
         assert_eq!(labels("/srv", None), [c("/", "/"), c("srv", "/srv")]);
     }
 
+    #[test]
+    fn without_compact_paths_a_folder_in_home_starts_at_the_root() {
+        assert_eq!(
+            labels("/home/u/Descargas", None),
+            [c("/", "/"), c("home", "/home"), c("u", "/home/u"), c("Descargas", "/home/u/Descargas")]
+        );
+        let ctx = egui::Context::default();
+        let nav = Nav { current: Path::new("/home/u/Descargas"), home: None, ..nav_with(SavedView::default()) };
+        bar(&ctx, &nav, vec![]);
+        let (_, texts) = bar(&ctx, &nav, vec![]);
+        assert!(at(&texts, "home").left() < at(&texts, "u").left(), "the full path is painted: {texts:?}");
+    }
+
+    #[test]
+    fn the_trail_is_kept_while_on_it_and_replaced_off_it() {
+        let p = PathBuf::from;
+        let trail = p("/home/u/a/b/c");
+        assert_eq!(trail_after(Some(&trail), Path::new("/home/u/a")), trail, "up two levels: kept");
+        assert_eq!(trail_after(Some(&trail), Path::new("/home/u/a/b/c")), trail, "back at its end: kept");
+        assert_eq!(trail_after(Some(&trail), Path::new("/")), trail, "up to the root: kept");
+        assert_eq!(trail_after(Some(&trail), Path::new("/home/u/a/x")), p("/home/u/a/x"), "another subfolder: replaced");
+        assert_eq!(trail_after(Some(&trail), Path::new("/home/u/a/b/c/d")), p("/home/u/a/b/c/d"), "deeper: it grows");
+        assert_eq!(trail_after(Some(&trail), Path::new("/srv")), p("/srv"), "elsewhere: replaced");
+        assert_eq!(trail_after(Some(&trail), Path::new("/home/u/a/bc")), p("/home/u/a/bc"), "a sibling sharing a prefix is off it");
+        assert_eq!(trail_after(None, Path::new("/home/u")), p("/home/u"), "a new tab starts its own");
+        let pc = crate::places::this_pc();
+        assert_eq!(trail_after(Some(&trail), &pc), pc, "This PC: replaced");
+        assert_eq!(trail_after(Some(&pc), Path::new("/home/u")), p("/home/u"), "out of This PC: replaced");
+    }
+
+    #[test]
+    fn the_trail_below_the_current_folder_follows_its_crumbs() {
+        let home = Some(Path::new("/home/u"));
+        let shown = |current: &str, trail: Option<&str>| {
+            let (crumbs, at) = crumbs_with_trail(Path::new(current), home, trail.map(Path::new));
+            (crumbs.into_iter().map(|c| (c.label, c.path)).collect::<Vec<_>>(), at)
+        };
+        let (crumbs, at) = shown("/home/u/a", Some("/home/u/a/b/c"));
+        assert_eq!(crumbs, [c("u", "/home/u"), c("a", "/home/u/a"), c("b", "/home/u/a/b"), c("c", "/home/u/a/b/c")]);
+        assert_eq!(at, 1, "a is the current folder");
+        assert_eq!(shown("/home/u/a", None), (vec![c("u", "/home/u"), c("a", "/home/u/a")], 1), "breadcrumbs off: no trail");
+        assert_eq!(shown("/home/u/a", Some("/home/u/a")).0.len(), 2, "at the trail's end: nothing more");
+        assert_eq!(shown("/home/u/a", Some("/srv/x")).0.len(), 2, "a trail off the current folder shows nothing");
+        let (crumbs, at) = crumbs_with_trail(Path::new("/home"), home, Some(Path::new("/home/u/a")));
+        let crumbs: Vec<_> = crumbs.into_iter().map(|c| (c.label, c.path)).collect();
+        assert_eq!(crumbs, [c("/", "/"), c("home", "/home"), c("u", "/home/u"), c("a", "/home/u/a")], "above home: from the root");
+        assert_eq!(at, 1);
+    }
+
+    #[test]
+    fn the_visited_crumbs_are_dimmed_after_the_bold_current_one_and_a_click_goes_there() {
+        let ctx = egui::Context::default();
+        let nav = Nav { current: Path::new("/home/u/a"), trail: Some(Path::new("/home/u/a/b/c")), ..nav_with(SavedView::default()) };
+        bar(&ctx, &nav, vec![]);
+        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        let output = ctx.run_ui(input, |root| {
+            egui::Panel::top("toolbar").show(root, |ui| show(ui, &nav));
+        });
+        let visuals = ctx.global_style().visuals.clone();
+        let ink = |text: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.job.sections[0].format.color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} not painted"))
+        };
+        assert_eq!(ink("a"), visuals.strong_text_color(), "the current folder is bold");
+        assert_eq!(ink("b"), visuals.weak_text_color(), "visited: dimmed");
+        assert_eq!(ink("c"), visuals.weak_text_color(), "visited: dimmed");
+        assert_ne!(ink("u"), visuals.weak_text_color(), "above the current folder: as before");
+        let (_, texts) = bar(&ctx, &nav, vec![]);
+        let (event, _) = bar(&ctx, &nav, pointer_click(at(&texts, "c").center()));
+        assert_eq!(event, Some(ToolbarEvent::Go(PathBuf::from("/home/u/a/b/c"))));
+    }
+
     /// Events and shapes of one frame of the tab bar and the toolbar, drawn
     /// in the window's order.
     #[derive(Debug, PartialEq)]
@@ -476,6 +588,7 @@ mod tests {
         let nav = Nav {
             current: Path::new("/home/u/Descargas"),
             home: Some(Path::new("/home/u")),
+            trail: None,
             can_back: true,
             can_forward: true,
             bookmarked: false,
@@ -612,7 +725,7 @@ mod tests {
     }
 
     fn nav_with(saved_view: SavedView) -> Nav<'static> {
-        Nav { current: Path::new("/home/u/Fotos"), home: Some(Path::new("/home/u")), can_back: false, can_forward: false, bookmarked: false, saved_view, empty_trash: None, folder: FolderState::default() }
+        Nav { current: Path::new("/home/u/Fotos"), home: Some(Path::new("/home/u")), trail: None, can_back: false, can_forward: false, bookmarked: false, saved_view, empty_trash: None, folder: FolderState::default() }
     }
 
     /// One frame of the bar with `events`; what it returned and the texts painted.

@@ -42,6 +42,8 @@ erDiagram
         bool reverse_scroll
         bool show_extensions
         bool show_system
+        bool compact_paths
+        bool path_breadcrumbs
     }
     APPEARANCE {
         u8 font_size
@@ -108,6 +110,8 @@ Los números se leen con `parse_range`: un entero fuera de rango se recorta al e
 | New Tab Show | `new_tab_show` | `NewTab` | `current` | `root`, `home`, `current` (`NewTab::from_key`) | `Options` |
 | Show File Extension | `show_file_extension` | `bool` | `true` | `true`/`false` | `Options` y el menú ⋮ (`FolderMenuEvent::ToggleExtensions`) |
 | Show System Files | `show_system_files` | `bool` | `false` | `true`/`false` | `Options` (solo Windows) y el menú ⋮ (`ToggleSystem`) |
+| Display Compact Paths | `compact_paths` | `bool` | `true` | `true`/`false` | `Options` |
+| Display Path Breadcrumbs | `path_breadcrumbs` | `bool` | `true` | `true`/`false` | `Options` |
 
 Las palabras de `CharKey`, `NewTab`, `InspectorLayout` y `Language` se comparan **tal cual, en minúsculas**; una palabra desconocida deja el valor por defecto (`unwrap_or(config.…)` en `Config::parse`). `Startup::Folder(ruta)` nace de la lista de la fila, que ofrece la carpeta de la pestaña actual y la ya elegida si es otra (`Opt::choices`).
 
@@ -127,7 +131,7 @@ Las palabras de `CharKey`, `NewTab`, `InspectorLayout` y `Language` se comparan 
 - **Cabecera**: la primera línea que escribe Lumen es el comentario `# Lumen settings, written by Lumen. Edit them while Lumen is closed.` (`Config::to_text`).
 - **Una sola línea por valor**: los valores que son rutas o nombres de familia deben caber en una línea y no empezar ni acabar con espacios; los que no, no se escriben (`one_line`, `one_line_value`).
 - **Combinación entre ventanas**: `Config::merge(disk, before, after)` copia sobre lo que hay en disco solo los campos que esta ventana cambió entre su última lectura (`before`) y ahora (`after`); las listas (`bookmarks`, familias añadidas) suman lo añadido y quitan lo quitado conservando lo que otra ventana añadió; `visited` se mezcla con `merge_visits`; `tabs` y `active_tab` se copian juntos.
-- **Valores de las opciones y quién los lee**: `overscroll` y `show_extensions` los consume la lista (`LumenApp::ui`, `ui::file_list`); `reverse_scroll` invierte `smooth_scroll_delta` al comienzo de cada fotograma; `char_key` se lee en `LumenApp::handle_action`; `new_tab` en `new_tab_folder`; `show_system` en `sync_show_system`; `startup` solo en `LumenApp::start`.
+- **Valores de las opciones y quién los lee**: `overscroll` y `show_extensions` los consume la lista (`LumenApp::ui`, `ui::file_list`); `reverse_scroll` invierte `smooth_scroll_delta` al comienzo de cada fotograma; `char_key` se lee en `LumenApp::handle_action`; `new_tab` en `new_tab_folder`; `show_system` en `sync_show_system`; `startup` solo en `LumenApp::start`; `compact_paths` y `path_breadcrumbs` al armar el `Nav` de la barra (`LumenApp::ui`: sin `home` las migas arrancan en la raíz; sin `trail` no hay rastro). El rastro de cada pestaña (`Tab::trail`) se actualiza al llegar cada listado correcto con `toolbar::trail_after` y no se guarda en la sesión.
 
 ## Preguntas abiertas
 

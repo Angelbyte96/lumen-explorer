@@ -117,6 +117,8 @@ impl Config {
                 "new_tab_show" => config.behavior.new_tab = NewTab::from_key(value).unwrap_or(config.behavior.new_tab),
                 "language" => config.behavior.language = Language::from_key(value).unwrap_or(config.behavior.language),
                 "show_file_extension" => config.behavior.show_extensions = parse_bool(value).unwrap_or(config.behavior.show_extensions),
+                "compact_paths" => config.behavior.compact_paths = parse_bool(value).unwrap_or(config.behavior.compact_paths),
+                "path_breadcrumbs" => config.behavior.path_breadcrumbs = parse_bool(value).unwrap_or(config.behavior.path_breadcrumbs),
                 "show_system_files" => config.behavior.show_system = parse_bool(value).unwrap_or(config.behavior.show_system),
                 "font_size" => config.appearance.font_size = parse_range(value, FONT_SIZES).unwrap_or(config.appearance.font_size),
                 "spacing" => config.appearance.spacing = parse_range(value, SPACINGS).unwrap_or(config.appearance.spacing),
@@ -203,6 +205,12 @@ impl Config {
         }
         if behavior.show_system != default.show_system {
             text += &format!("show_system_files = {}\n", behavior.show_system);
+        }
+        if behavior.compact_paths != default.compact_paths {
+            text += &format!("compact_paths = {}\n", behavior.compact_paths);
+        }
+        if behavior.path_breadcrumbs != default.path_breadcrumbs {
+            text += &format!("path_breadcrumbs = {}\n", behavior.path_breadcrumbs);
         }
         let (appearance, default) = (&self.appearance, Appearance::default());
         if appearance.font_size != default.font_size {
@@ -349,6 +357,12 @@ impl Config {
         }
         if was.show_system != now.show_system {
             kept.show_system = now.show_system;
+        }
+        if was.compact_paths != now.compact_paths {
+            kept.compact_paths = now.compact_paths;
+        }
+        if was.path_breadcrumbs != now.path_breadcrumbs {
+            kept.path_breadcrumbs = now.path_breadcrumbs;
         }
         if was.language != now.language {
             kept.language = now.language;
@@ -759,21 +773,23 @@ mod tests {
             language: Language::Spanish,
             show_extensions: false,
             show_system: true,
+            compact_paths: false,
+            path_breadcrumbs: false,
         };
-        let lines = "overscroll = true\nreverse_scroll = true\ncharacter_key_action = select_typed_item\nload_on_startup = folder /srv/my files\nnew_tab_show = root\nlanguage = spanish\nshow_file_extension = false\nshow_system_files = true\n";
+        let lines = "overscroll = true\nreverse_scroll = true\ncharacter_key_action = select_typed_item\nload_on_startup = folder /srv/my files\nnew_tab_show = root\nlanguage = spanish\nshow_file_extension = false\nshow_system_files = true\ncompact_paths = false\npath_breadcrumbs = false\n";
         assert_eq!(Config::parse(lines).behavior, behavior);
         let written = Config { behavior: behavior.clone(), ..Config::default() }.to_text();
         assert!(written.contains(lines), "{written}");
         assert_eq!(Config::parse(&written).behavior, behavior);
         let defaults = Config::default().to_text();
-        for key in ["overscroll", "reverse_scroll", "character_key_action", "load_on_startup", "new_tab_show", "language", "show_file_extension", "show_system_files"] {
+        for key in ["overscroll", "reverse_scroll", "character_key_action", "load_on_startup", "new_tab_show", "language", "show_file_extension", "show_system_files", "compact_paths", "path_breadcrumbs"] {
             assert!(!defaults.contains(key), "the defaults: no {key} line");
         }
         let others = Behavior { char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, ..Behavior::default() };
         let written = Config { behavior: others.clone(), ..Config::default() }.to_text();
         assert!(written.contains("character_key_action = trigger_hotkey\nload_on_startup = home\nnew_tab_show = home\n"), "{written}");
         assert_eq!(Config::parse(&written).behavior, others);
-        let broken = Config::parse("overscroll = maybe\nreverse_scroll =\ncharacter_key_action = Type In Filter\nload_on_startup = folder\nnew_tab_show = there\nshow_file_extension = no\nshow_system_files = maybe\n");
+        let broken = Config::parse("overscroll = maybe\nreverse_scroll =\ncharacter_key_action = Type In Filter\nload_on_startup = folder\nnew_tab_show = there\nshow_file_extension = no\nshow_system_files = maybe\ncompact_paths = off\npath_breadcrumbs = 0\n");
         assert_eq!(broken.behavior, Behavior::default(), "unknown words keep the defaults");
         assert_eq!(Config::parse("load_on_startup = sometimes\n").behavior.startup, Startup::LastSession);
     }
@@ -784,7 +800,10 @@ mod tests {
         let here = Config { behavior: Behavior { reverse_scroll: true, new_tab: NewTab::Home, language: Language::English, ..Behavior::default() }, ..before.clone() };
         let disk = Config { behavior: Behavior { overscroll: true, startup: Startup::Home, char_key: CharKey::TriggerHotkey, show_extensions: false, ..Behavior::default() }, ..before.clone() };
         let merged = Config::merge(&disk, &before, &here).behavior;
-        assert_eq!(merged, Behavior { overscroll: true, reverse_scroll: true, char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, language: Language::English, show_extensions: false, show_system: false });
+        assert_eq!(merged, Behavior { overscroll: true, reverse_scroll: true, char_key: CharKey::TriggerHotkey, startup: Startup::Home, new_tab: NewTab::Home, language: Language::English, show_extensions: false, show_system: false, compact_paths: true, path_breadcrumbs: true });
+        let paths_here = Config { behavior: Behavior { compact_paths: false, path_breadcrumbs: false, ..Behavior::default() }, ..before.clone() };
+        let merged = Config::merge(&disk, &before, &paths_here).behavior;
+        assert!(!merged.compact_paths && !merged.path_breadcrumbs && merged.overscroll, "the path switches changed here: kept, with the other window's");
         let hidden_here = Config { behavior: Behavior { show_extensions: false, ..Behavior::default() }, ..before.clone() };
         assert!(!Config::merge(&before, &before, &hidden_here).behavior.show_extensions, "hidden here: kept");
         let system_here = Config { behavior: Behavior { show_system: true, ..Behavior::default() }, ..before.clone() };

@@ -1456,6 +1456,9 @@ pub struct Tab {
     /// How the pending listing was started.
     pending_nav: NavKind,
     history: History,
+    /// The deepest folder visited on the way to the current one (Display
+    /// Path Breadcrumbs), this session only; `None` until the first listing.
+    trail: Option<PathBuf>,
     /// The view slider's position in this tab.
     view_size: ui::view_size::ViewSize,
     /// The folder whose saved view or default this tab shows, and that look
@@ -1499,6 +1502,7 @@ impl Tab {
             select_path_after_load: None,
             pending_nav: NavKind::New,
             history: History::default(),
+            trail: None,
             view_size: like.map_or_else(Default::default, |like| like.view_size),
             look_for: like.and_then(|like| like.look_for.clone()),
             rename_after_load: None,
@@ -3729,6 +3733,16 @@ impl LumenApp {
         }
     }
 
+    /// The home the address bar's crumbs start at (none: they start at the
+    /// root) and the trail it shows past the current folder (none: no
+    /// crumbs past it), as the compact paths and path breadcrumbs options
+    /// allow. The tab keeps its trail whatever the option says.
+    fn crumb_start(&self) -> (Option<PathBuf>, Option<PathBuf>) {
+        let home = fs::home_dir().filter(|_| self.behavior.compact_paths);
+        let trail = self.tab.trail.clone().filter(|_| self.behavior.path_breadcrumbs);
+        (home, trail)
+    }
+
     /// Shows a finished listing and settles what depended on it.
     fn apply(&mut self, listing: Listing) {
         self.keep_rule();
@@ -3753,6 +3767,9 @@ impl LumenApp {
             self.tab.view.apply_listing_at(listing, select.as_deref(), select_path.as_deref());
         }
         self.tab.history.settle(self.tab.pending_nav, &from, to.as_deref());
+        if let Some(to) = &to {
+            self.tab.trail = Some(ui::toolbar::trail_after(self.tab.trail.as_deref(), to));
+        }
         if to.is_some() {
             // This listing replaces what a re-read running would show.
             self.tab.refresher = None;
@@ -4447,10 +4464,11 @@ impl eframe::App for LumenApp {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
             let current = self.tab.view.current.clone();
-            let home = fs::home_dir();
+            let (home, trail) = self.crumb_start();
             let nav = Nav {
                 current: &current,
                 home: home.as_deref(),
+                trail: trail.as_deref(),
                 can_back: self.tab.history.back_target().is_some(),
                 can_forward: self.tab.history.forward_target().is_some(),
                 bookmarked: self.bookmarks.contains(&current),
@@ -7598,6 +7616,131 @@ mod tests {
         assert!(app.tab.view.show_hidden, "Ctrl+H carried over");
         assert!(app.tab.history.back_target().is_none(), "a fresh history");
         assert_eq!(app.tab_labels(), ["sub", "sub"]);
+    }
+
+    /// Goes to `folder` through the toolbar and lands its listing.
+    fn go_and_land(ctx: &egui::Context, app: &mut LumenApp, folder: &Path) {
+        app.handle_toolbar(ctx, ToolbarEvent::Go(folder.to_path_buf()));
+        land(app);
+        assert_eq!(app.tab.view.current, folder);
+    }
+
+    /// Goes up one folder through the toolbar's button and lands its listing.
+    fn up_and_land(ctx: &egui::Context, app: &mut LumenApp) {
+        app.handle_toolbar(ctx, ToolbarEvent::Up);
+        land(app);
+    }
+
+    #[test]
+    fn the_toolbar_shows_the_trail_left_by_going_up_while_the_tab_stays_on_it() {
+        let (ctx, mut app, dir) = app_in("app-trail-up");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        assert_eq!(app.crumb_start().1, None, "no trail before a listing lands");
+        go_and_land(&ctx, &mut app, &dir.join("sub"));
+        go_and_land(&ctx, &mut app, &deep);
+        assert_eq!(app.crumb_start().1, Some(deep.clone()));
+        up_and_land(&ctx, &mut app);
+        assert_eq!(app.tab.view.current, dir.join("sub"));
+        assert_eq!(app.crumb_start().1, Some(deep.clone()), "S2: going up keeps the deeper folder shown");
+        up_and_land(&ctx, &mut app);
+        assert_eq!(app.tab.view.current, dir);
+        assert_eq!(app.crumb_start().1, Some(deep.clone()), "S4: any folder of the trail keeps it");
+        go_and_land(&ctx, &mut app, &dir.join("sub"));
+        assert_eq!(app.crumb_start().1, Some(deep), "S4: going back down along it keeps it too");
+    }
+
+    #[test]
+    fn entering_another_folder_off_the_trail_replaces_it() {
+        let (ctx, mut app, dir) = app_in("app-trail-replace");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        std::fs::create_dir(dir.join("sub").join("other")).unwrap();
+        std::fs::create_dir(dir.join("elsewhere")).unwrap();
+        go_and_land(&ctx, &mut app, &deep);
+        up_and_land(&ctx, &mut app);
+        assert_eq!(app.crumb_start().1, Some(deep));
+        let other = dir.join("sub").join("other");
+        go_and_land(&ctx, &mut app, &other);
+        assert_eq!(app.crumb_start().1, Some(other), "S4: a sibling of the trail's folder starts a new trail");
+        up_and_land(&ctx, &mut app);
+        let elsewhere = dir.join("elsewhere");
+        go_and_land(&ctx, &mut app, &elsewhere);
+        assert_eq!(app.crumb_start().1, Some(elsewhere), "S4: so does a folder elsewhere");
+    }
+
+    #[test]
+    fn a_new_tab_starts_with_its_own_trail_and_leaves_the_old_one_alone() {
+        let (ctx, mut app, dir) = app_in("app-trail-tabs");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        go_and_land(&ctx, &mut app, &deep);
+        up_and_land(&ctx, &mut app);
+        assert_eq!(app.crumb_start().1, Some(deep.clone()));
+        app.handle_action(&ctx, Action::NewTab);
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        assert_eq!(app.tab.view.current, dir.join("sub"), "the new tab opens the same folder");
+        assert_eq!(app.crumb_start().1, None, "S4: the new tab has no trail before its listing lands");
+        land(&mut app);
+        assert_eq!(app.crumb_start().1, Some(dir.join("sub")), "S4: its trail starts at the folder it opened, not the old tab's");
+        app.handle_action(&ctx, Action::PrevTab);
+        land(&mut app);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.crumb_start().1, Some(deep), "S4: the first tab kept its own");
+    }
+
+    #[test]
+    fn a_listing_that_fails_leaves_the_trail_as_it_was() {
+        let (ctx, mut app, dir) = app_in("app-trail-failed");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        go_and_land(&ctx, &mut app, &deep);
+        up_and_land(&ctx, &mut app);
+        let gone = dir.join("gone");
+        app.handle_toolbar(&ctx, ToolbarEvent::Go(gone.clone()));
+        let id = app.tab.lister.latest_id();
+        app.apply(Listing { id, path: gone.clone(), result: Err(ListError::NotFound(gone)), elapsed: Duration::ZERO });
+        assert_eq!(app.crumb_start().1, Some(deep), "S4: a folder that could not be read starts no trail");
+    }
+
+    #[test]
+    fn the_breadcrumbs_option_hides_the_trail_without_forgetting_it() {
+        let (ctx, mut app, dir) = app_in("app-trail-option");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        go_and_land(&ctx, &mut app, &deep);
+        up_and_land(&ctx, &mut app);
+        app.behavior.path_breadcrumbs = false;
+        assert_eq!(app.crumb_start().1, None, "S2: off, the bar shows no trail");
+        assert_eq!(app.tab.trail, Some(deep.clone()), "but the tab keeps tracking it");
+        up_and_land(&ctx, &mut app);
+        go_and_land(&ctx, &mut app, &dir.join("sub"));
+        assert_eq!(app.crumb_start().1, None);
+        app.behavior.path_breadcrumbs = true;
+        assert_eq!(app.crumb_start().1, Some(deep), "S2: on again, the trail walked meanwhile shows");
+    }
+
+    #[test]
+    fn the_compact_paths_option_decides_whether_the_crumbs_start_at_home() {
+        let (_, mut app, _) = app_in("app-compact-paths");
+        app.behavior.compact_paths = true;
+        assert_eq!(app.crumb_start().0, fs::home_dir(), "S1: on, the crumbs start at home");
+        app.behavior.compact_paths = false;
+        assert_eq!(app.crumb_start().0, None, "S1: off, they start at the root");
+    }
+
+    #[test]
+    fn the_trail_is_not_saved() {
+        let (ctx, mut app, dir) = app_in("app-session-unsaved");
+        let deep = dir.join("sub").join("deep");
+        std::fs::create_dir(&deep).unwrap();
+        go_and_land(&ctx, &mut app, &deep);
+        up_and_land(&ctx, &mut app);
+        assert_eq!(app.tab.trail, Some(deep));
+        let saved = app.settings(true).to_text();
+        assert!(!saved.contains("trail"), "S5: no trail key in the settings file:\n{saved}");
+        let tabs: Vec<_> = saved.lines().filter(|line| line.starts_with("tab = ")).collect();
+        assert_eq!(tabs, [format!("tab = {}", dir.join("sub").display())], "S5: a tab is saved as the folder it shows, not where its trail ends");
     }
 
     #[test]

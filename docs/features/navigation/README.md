@@ -93,7 +93,7 @@ flowchart TB
 | `ViewSize` | Posición 0–100 del control deslizante; elige la vista (`Layout`) y el crecimiento de los iconos. | `src/ui/view_size.rs:ViewSize`, `STOPS`, `Zoom` |
 | `view_picker` | Botón de la vista en la barra de estado y su panel con el control deslizante. | `src/ui/view_picker.rs:show` |
 | Vistas de la lista | Detalles (tabla), Lista (columnas), Iconos (tarjetas); solo se dibujan las filas visibles. | `src/ui/file_list.rs:show`, `src/ui/list_view.rs:show`, `src/ui/icon_grid.rs:show`, `src/ui/grid.rs:GridShape` |
-| `toolbar` | Botones atrás/adelante/arriba, candado de vista guardada, estrella de marcador, migas de pan y menú de carpeta (⋮). | `src/ui/toolbar.rs:show`, `crumbs`, `ToolbarEvent` |
+| `toolbar` | Botones atrás/adelante/arriba, candado de vista guardada, estrella de marcador, migas de pan y menú de carpeta (⋮). | `src/ui/toolbar.rs:show`, `crumbs`, `crumbs_with_trail`, `trail_after`, `ToolbarEvent` |
 | `tabs` | Barra de pestañas (también barra de título de la ventana). | `src/ui/tabs.rs:show`, `TabEvent` |
 | `status_bar` | Islas flotantes: filtro, conteos, posición, avisos, errores, progreso y botón de vista. | `src/ui/status_bar.rs:show`, `Status` |
 | `PathPopup` (modo carpeta) | Cuadro de ruta (Ctrl+L): lista lo que hay en la carpeta escrita y la abre. Su modo de salto rápido se documenta en [Búsqueda](../search/README.md). | `src/ui/path_popup.rs:PathPopup::show`, `typed_target` |
