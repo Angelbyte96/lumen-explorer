@@ -1,10 +1,13 @@
-# Build and test Lumen on Windows, and keep the .exe as a download.
+# Build and test Lumen on Windows. On main, and when run by hand on any branch,
+# also build the release .exe and keep it as a download:
 # Actions tab -> a run of "Windows build" -> Artifacts -> lumen-windows.
+# Pull requests skip it: its link-time optimization takes about 2 minutes on
+# every run, and no cache helps.
 name: Windows build
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -15,21 +18,33 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves: a pull request reads main's cache, but nothing else
+          # could read its own copy, which would push main's out of the 10 GB limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test
         run: cargo test --locked
+      - name: Build debug
+        if: github.event_name == 'pull_request'
+        run: cargo build --locked
       - name: Build release
+        if: github.event_name != 'pull_request'
         run: cargo build --release --locked
       - name: Check the .exe carries Lumen's icon
         shell: pwsh
+        env:
+          # build.rs embeds the icon in both profiles.
+          EXE: ${{ github.event_name == 'pull_request' && 'target\debug\lumen.exe' || 'target\release\lumen.exe' }}
         run: |
           $shell = Add-Type -Name Shell -Namespace Lumen -PassThru -MemberDefinition @'
           [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
           public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
           '@
-          $icons = $shell::ExtractIconEx("target\release\lumen.exe", -1, $null, $null, 0)
-          if ($icons -lt 1) { throw "lumen.exe has no icon resource" }
-          "lumen.exe holds $icons icon(s)"
+          $icons = $shell::ExtractIconEx($env:EXE, -1, $null, $null, 0)
+          if ($icons -lt 1) { throw "$env:EXE has no icon resource" }
+          "$env:EXE holds $icons icon(s)"
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
         with:
           name: lumen-windows
           path: target/release/lumen.exe

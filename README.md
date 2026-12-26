@@ -167,11 +167,12 @@ which the binary uses as its window icon, and `assets/lumen.ico`, which
 
 ## Windows
 
-Every push to `main` or a `feat/*` branch runs the "Windows build" workflow in
-GitHub Actions: it runs the tests on Windows and keeps `lumen.exe` as a
-download (Actions tab, open a run, Artifacts, `lumen-windows`). The `.exe`
-needs no installer; double-click it to start Lumen. To check the code compiles
-for Windows locally:
+Every pull request and every push to `main` runs the "Windows build" workflow in
+GitHub Actions, which runs the tests on Windows. On `main` it also keeps
+`lumen.exe` as a download (Actions tab, open a run, Artifacts, `lumen-windows`);
+to get one from another branch, run the workflow by hand on it (Run workflow).
+The `.exe` needs no installer; double-click it to start Lumen. To check the code
+compiles for Windows locally:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu

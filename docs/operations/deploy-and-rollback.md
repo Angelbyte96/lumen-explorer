@@ -19,7 +19,7 @@ status: current
 
 ## Publicar
 
-1. En `Cargo.toml` sube `version` y haz commit. Las pruebas de Windows ya corren en cada push a `main` o `feat/**` y en cada pull request (`.github/workflows/windows.yml`).
+1. En `Cargo.toml` sube `version` y haz commit. Las pruebas de Windows ya corren en cada pull request y en cada push a `main` (`.github/workflows/windows.yml`); el push a `main` compila además en release, así que espera a que termine en verde antes de crear el tag.
 2. Crea y empuja un tag **anotado** cuyo nombre sea `v` + la versión de `Cargo.toml` (`.github/workflows/release.yml`; `README.md`: "Releases"):
 
    ```sh
