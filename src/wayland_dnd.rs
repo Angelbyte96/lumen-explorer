@@ -18,6 +18,9 @@
 //! compositor only starts a drag for the serial of the button press that holds
 //! the implicit grab, which winit does not give out, so the thread keeps its
 //! own `wl_pointer` on the seat for that.
+//!
+//! The data device also carries the clipboard: it is lent to
+//! `wayland_clipboard` (see `borrow`).
 
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -37,6 +40,7 @@ use crate::ui::dnd::Outside;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::backend::{Backend, ObjectId, WaylandError};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
@@ -50,7 +54,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_n
 /// The kind of data a file manager offers for the files it drags.
 const URI_LIST: &str = "text/uri-list";
 /// The most of a list that is read: a drop of a few thousand files fits.
-const MAX_LIST: u64 = 4 << 20;
+pub(crate) const MAX_LIST: u64 = 4 << 20;
 /// How long the thread waits on the socket before it looks at the stop flag and
 /// at events another reader filed in its queue.
 const TICK: Duration = Duration::from_millis(50);
@@ -117,14 +121,14 @@ fn read_list(source: impl Read) -> std::io::Result<Vec<PathBuf>> {
 /// ahead of it so an app that takes both asks for the files.
 pub(crate) const OFFERED: [&str; 5] = [URI_LIST, portal::FILE_TRANSFER, portal::FILES, "text/plain;charset=utf-8", "text/plain"];
 /// How long a receiving app has to read what is written to it.
-const WRITE_LIMIT: Duration = Duration::from_secs(10);
+pub(crate) const WRITE_LIMIT: Duration = Duration::from_secs(10);
 /// The left button of the pointer, in Linux input codes.
 const BTN_LEFT: u32 = 0x110;
 
 /// `paths` as a `text/uri-list`: one `file://` URI per line, every byte that
 /// is not a letter, digit or one of `-._~/` percent-encoded. A path that is
 /// not absolute names no file for another app and is left out.
-fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
+pub(crate) fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
     const UNRESERVED: &[u8] = b"-._~/";
     let mut out = Vec::new();
     for path in paths {
@@ -146,7 +150,7 @@ fn uri_list(paths: &[PathBuf]) -> Vec<u8> {
 }
 
 /// `paths` as text, one per line, the raw bytes of the names.
-fn path_list(paths: &[PathBuf]) -> Vec<u8> {
+pub(crate) fn path_list(paths: &[PathBuf]) -> Vec<u8> {
     paths.iter().map(|path| path.as_os_str().as_bytes()).collect::<Vec<_>>().join(&b'\n')
 }
 
@@ -193,7 +197,7 @@ fn goes_out(left_window: bool, alt: bool) -> bool {
 
 /// Writes all of `data` to `fd` (a receiving app's pipe) without ever
 /// waiting longer than `limit` for a slow reader.
-fn write_within(fd: OwnedFd, data: &[u8], limit: Duration) -> std::io::Result<()> {
+pub(crate) fn write_within(fd: OwnedFd, data: &[u8], limit: Duration) -> std::io::Result<()> {
     let raw = fd.as_raw_fd();
     // SAFETY: `raw` is open for as long as `fd` is.
     unsafe {
@@ -631,6 +635,145 @@ impl Worker {
     }
 }
 
+// GNOME hands the selection, as a drag, to one data device of a client only,
+// the newest: with a device of its own `wayland_clipboard` would leave one of
+// the two deaf. So it borrows this thread's, and hears the selection from it.
+
+/// What the clipboard is told by this thread, in the order the compositor said it.
+pub(crate) enum Told {
+    /// The clipboard changed: its offer and the offer's kinds, `None` when empty.
+    Selection(Option<(WlDataOffer, Vec<String>)>),
+    /// The compositor answered the `Borrowed::sync` of this number.
+    Settled(u64),
+    /// This thread ended.
+    Gone,
+}
+
+type Listener = Arc<dyn Fn(Told) + Send + Sync>;
+
+enum Loan<D> {
+    NotYet,
+    /// There is no device and there will be none.
+    Gone,
+    /// The device, and the selection told before anyone listened.
+    Lent(D, Option<Told>),
+}
+
+/// Who has the device and who listens. Nothing is called under its lock: the
+/// listener to call is handed back.
+struct Lending<D> {
+    device: Option<D>,
+    ended: bool,
+    listener: Option<Listener>,
+    held: Option<Told>,
+}
+
+impl<D: Clone> Lending<D> {
+    const fn new() -> Self {
+        Lending { device: None, ended: false, listener: None, held: None }
+    }
+
+    fn up(&mut self, device: D) {
+        self.device = Some(device);
+        self.ended = false;
+    }
+
+    fn borrow(&mut self, listener: Listener) -> Loan<D> {
+        match &self.device {
+            _ if self.ended => Loan::Gone,
+            None => Loan::NotYet,
+            Some(device) => {
+                self.listener = Some(listener);
+                Loan::Lent(device.clone(), self.held.take())
+            }
+        }
+    }
+
+    /// The call to make with `told`, or `None` with nobody listening, when a
+    /// selection is held for whoever comes.
+    fn tell(&mut self, told: Told) -> Option<(Listener, Told)> {
+        if let Some(listener) = &self.listener {
+            return Some((listener.clone(), told));
+        }
+        if matches!(told, Told::Selection(_))
+            && let Some(Told::Selection(Some((old, _)))) = self.held.replace(told)
+        {
+            old.destroy();
+        }
+        None
+    }
+
+    fn end(&mut self) -> Option<(Listener, Told)> {
+        self.ended = true;
+        self.device = None;
+        self.listener.take().map(|listener| (listener, Told::Gone))
+    }
+}
+
+type Device = (Connection, WlDataDevice, QueueHandle<State>);
+
+static LENDING: Mutex<Lending<Device>> = Mutex::new(Lending::new());
+
+fn lending() -> std::sync::MutexGuard<'static, Lending<Device>> {
+    LENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn call(told: Option<(Listener, Told)>) {
+    if let Some((listener, told)) = told {
+        listener(told);
+    }
+}
+
+/// The data device as the clipboard has it.
+pub(crate) struct Borrowed {
+    pub conn: Connection,
+    pub device: WlDataDevice,
+    qh: QueueHandle<State>,
+}
+
+/// The number of a `Borrowed::sync`.
+struct SyncNumber(u64);
+
+impl Borrowed {
+    /// A `wl_display.sync` answered on this thread's queue, so that
+    /// `Told::Settled` comes in order among the selections.
+    pub fn sync(&self, number: u64) {
+        self.conn.display().sync(&self.qh, SyncNumber(number));
+    }
+}
+
+pub(crate) enum Borrow {
+    /// The thread has not bound its device yet.
+    NotYet,
+    Gone,
+    Lent(Borrowed, Option<Told>),
+}
+
+/// Borrows the data device; `listener` is called on this module's thread and
+/// must not block.
+pub(crate) fn borrow(listener: impl Fn(Told) + Send + Sync + 'static) -> Borrow {
+    match lending().borrow(Arc::new(listener)) {
+        Loan::NotYet => Borrow::NotYet,
+        Loan::Gone => Borrow::Gone,
+        Loan::Lent((conn, device, qh), held) => Borrow::Lent(Borrowed { conn, device, qh }, held),
+    }
+}
+
+/// The borrower is going: nobody listens from here.
+pub(crate) fn give_back() {
+    lending().listener = None;
+}
+
+/// Ends the loan however the thread ends.
+struct Lender;
+
+impl Drop for Lender {
+    fn drop(&mut self) {
+        let told = lending().end();
+        call(told);
+    }
+}
+
 /// What the dispatch handlers keep between events.
 struct State {
     shared: Arc<Shared>,
@@ -683,6 +826,7 @@ fn run(display: usize, shared: Arc<Shared>, stop: Arc<AtomicBool>) {
     // in `Receiver::stop` before the window is closed.
     let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display as *mut _) });
     let _ = shared.conn.set(conn.clone());
+    let _lender = Lender;
     let mut state = State { shared, conn: conn.clone(), last: 0, pointer: None };
     let (globals, mut queue) = match registry_queue_init::<State>(&conn) {
         Ok(init) => init,
@@ -693,6 +837,7 @@ fn run(display: usize, shared: Arc<Shared>, stop: Arc<AtomicBool>) {
         return eprintln!("[lumen] drag and drop from other apps is off: the compositor has no seat or data device manager");
     };
     let device = manager.get_data_device(&seat, &qh, ());
+    lending().up((conn.clone(), device.clone(), qh.clone()));
     let _ = state.shared.wire.set(Wire { manager, device, qh: qh.clone() });
 
     while !stop.load(Ordering::Relaxed) {
@@ -940,7 +1085,7 @@ fn answer_of(verdict: Option<Mode>) -> (bool, DndAction, DndAction) {
 }
 
 /// A pipe: the end to read from, and the end the dragging app writes to.
-fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+pub(crate) fn pipe() -> Option<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: `fds` has room for the two descriptors pipe2 fills in.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -968,8 +1113,14 @@ impl Dispatch<WlDataDevice, ()> for State {
             wl_data_device::Event::Motion { x, y, .. } => state.moved((x, y)),
             wl_data_device::Event::Leave => state.left(),
             wl_data_device::Event::Drop => state.dropped(),
-            // The clipboard's offer is of no use here.
-            wl_data_device::Event::Selection { id: Some(offer) } => offer.destroy(),
+            wl_data_device::Event::Selection { id } => {
+                let offer = id.map(|offer| {
+                    let kinds = offer.data::<OfferData>().and_then(|data| data.mimes.lock().ok().map(|mimes| mimes.clone()));
+                    (offer, kinds.unwrap_or_default())
+                });
+                let told = lending().tell(Told::Selection(offer));
+                call(told);
+            }
             _ => {}
         }
     }
@@ -1043,6 +1194,15 @@ impl Dispatch<WlDataSource, SourceData> for State {
             wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => state.shared.end_source(data.id),
             wl_data_source::Event::DndDropPerformed => state.shared.dropped(data.id),
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlCallback, SyncNumber> for State {
+    fn event(_: &mut Self, _: &WlCallback, event: wl_callback::Event, number: &SyncNumber, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = event {
+            let told = lending().tell(Told::Settled(number.0));
+            call(told);
         }
     }
 }
@@ -1554,5 +1714,52 @@ mod tests {
         drop(read);
         let err = write_within(write, b"file:///a\r\n", Duration::from_secs(1)).expect_err("nobody to read");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    fn listener() -> (Listener, Arc<Mutex<Vec<&'static str>>>) {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let told = heard.clone();
+        let listener: Listener = Arc::new(move |event| {
+            told.lock().unwrap().push(match event {
+                Told::Selection(None) => "empty",
+                Told::Selection(Some(_)) => "offer",
+                Told::Settled(_) => "settled",
+                Told::Gone => "gone",
+            })
+        });
+        (listener, heard)
+    }
+
+    fn say(what: Option<(Listener, Told)>) {
+        if let Some((listener, told)) = what {
+            listener(told);
+        }
+    }
+
+    #[test]
+    fn the_device_is_lent_once_it_is_there_with_the_selection_that_came_first() {
+        let mut lending = Lending::<u32>::new();
+        let (listen, heard) = listener();
+        assert!(matches!(lending.borrow(listen.clone()), Loan::NotYet));
+        lending.up(7);
+        say(lending.tell(Told::Selection(None)));
+        let Loan::Lent(device, held) = lending.borrow(listen) else { panic!("lent") };
+        assert_eq!(device, 7);
+        assert!(matches!(held, Some(Told::Selection(None))), "nobody listened yet: held");
+        say(lending.tell(Told::Settled(1)));
+        say(lending.tell(Told::Selection(None)));
+        assert_eq!(*heard.lock().unwrap(), ["settled", "empty"]);
+    }
+
+    #[test]
+    fn a_thread_that_ends_tells_the_borrower_and_lends_no_more() {
+        let mut lending = Lending::<u32>::new();
+        let (listen, heard) = listener();
+        lending.up(7);
+        let _ = lending.borrow(listen.clone());
+        say(lending.end());
+        assert_eq!(*heard.lock().unwrap(), ["gone"]);
+        assert!(matches!(lending.borrow(listen), Loan::Gone));
+        assert!(lending.tell(Told::Selection(None)).is_none());
     }
 }

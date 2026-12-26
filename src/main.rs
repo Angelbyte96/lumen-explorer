@@ -20,6 +20,8 @@ mod icon_names;
 #[cfg(not(windows))]
 mod icon_theme;
 mod clipboard;
+#[cfg(target_os = "linux")]
+mod file_clip;
 mod fs;
 mod i18n;
 mod input;
