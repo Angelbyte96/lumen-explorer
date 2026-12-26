@@ -39,10 +39,12 @@ pub struct ContextMenu {
 }
 
 /// What the open menu did this frame.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum MenuEvent {
     Run(Command),
     Closed,
+    /// Closed by a right click outside it, there: meant for what is under it.
+    RightClickOutside(egui::Pos2),
 }
 
 impl ContextMenu {
@@ -129,6 +131,12 @@ impl ContextMenu {
             });
         let drawn = modal.response.rect;
         self.room = Some(if drawn.top() < self.pos.y - 0.5 { -1.0 } else { ctx.content_rect().bottom() - drawn.bottom() });
+        if event.is_none()
+            && modal.backdrop_response.secondary_clicked()
+            && let Some(at) = modal.backdrop_response.interact_pointer_pos()
+        {
+            event = Some(MenuEvent::RightClickOutside(at));
+        }
         if event.is_none() && modal.should_close() {
             event = Some(MenuEvent::Closed);
         }
