@@ -4,6 +4,7 @@ owner: Angelbyte96
 sources:
   - src/fs/ops.rs
   - src/fs/transfer.rs
+  - src/clipboard.rs
   - src/recycle_bin.rs
   - src/apps.rs
   - src/tailscale.rs
@@ -23,7 +24,7 @@ Todo lo que modifica o abre entradas del sistema de archivos a pedido del usuari
 
 Casos de uso principales:
 
-- Pegar (Ctrl+V) entradas copiadas o cortadas; cada entrada corre como un trabajo en segundo plano y un nombre ya ocupado se consulta antes de reemplazarlo (`LumenApp::next_paste`).
+- Pegar (Ctrl+V) entradas copiadas o cortadas en Lumen o en otra app (el portapapeles se comparte con el del sistema, `clipboard::Board`); cada entrada corre como un trabajo en segundo plano y un nombre ya ocupado se consulta antes de reemplazarlo (`LumenApp::next_paste`).
 - Soltar entradas arrastradas sobre una carpeta: se ejecuta como un pegado sin tocar el portapapeles (`LumenApp::drop_into`; el gesto de arrastre se documenta en [drag-and-drop](../drag-and-drop/README.md)).
 - Eliminar con Delete (a la papelera, tras confirmar) o con Shift+Delete (definitivo, tras confirmar) (`LumenApp::ask_trash`, `ask_delete_forever`).
 - Renombrar en el lugar con F2, y crear carpeta o archivo nuevo desde el menú New (`fs::ops::rename`, `create_folder`, `create_file`).
@@ -79,6 +80,7 @@ flowchart TB
 | `fs::ops` | Primitivas síncronas: `trash` (nunca borra de forma definitiva), `delete_forever`, `rename`, `create_folder`, `create_file`, `validate_name`, `empty_trash`, `trash_count`, `open_with_default_app`, `same_entry`. | `src/fs/ops.rs` |
 | `fs::transfer` | Copiar y mover: `plan` decide el destino sin tocar nada, `run` ejecuta, `Job` lo corre en un hilo con progreso y cancelación. | `src/fs/transfer.rs` |
 | `recycle_bin` | Lee, restaura y purga la Papelera de reciclaje de Windows (pares `$I`/`$R`); `Reader` la lee en un hilo aparte. | `src/recycle_bin.rs` |
+| `clipboard` | `Board`: donde la ventana y el backend del portapapeles del sistema se dejan lo copiado o cortado (`Clip`). | `src/clipboard.rs` |
 | `LumenApp` (parte de operaciones) | Orquesta: `Dialog`, `Clip`, `Batch`, `Running`, `start_batch`, `next_paste`, `finish_job`, `answer_dialog`, `remove_all`, `finish_rename`. | `src/app.rs` |
 | `ui::confirm` | Diálogo modal sí/no y su tarjeta `Subject` (qué se va a eliminar). | `src/ui/confirm.rs` |
 | `ui::context_menu` + `menu` | Menú contextual como datos (`Command`) y su dibujo. En Windows el menú lo completan los ítems del shell (`shell_menu.rs`). | `src/menu.rs`, `src/ui/context_menu.rs` |
