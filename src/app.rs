@@ -2480,7 +2480,8 @@ impl LumenApp {
     /// that row unless the row is already part of it.
     fn open_entry_menu(&mut self, row: usize, pos: egui::Pos2) {
         let view = &mut self.tab.view;
-        let in_selection = if view.picked_count() > 0 { view.is_picked(row) } else { view.selected == Some(row) };
+        // A row only outlined is not selected: the click selects it.
+        let in_selection = view.is_highlighted(row);
         if !in_selection {
             view.select_row(row);
         }
@@ -2599,6 +2600,12 @@ impl LumenApp {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shell_run = None,
             }
         }
+        // Another menu opened meanwhile (a header's): this one is not shown over it.
+        if self.menu_pending.is_some() && self.context_menu.is_some() {
+            self.menu_pending = None;
+            self.shell_menu = None;
+            self.menu_basis = None;
+        }
         let (Some(loader), Some(pos), Some(basis)) = (&self.shell_menu, self.menu_pending, &self.menu_basis) else {
             return;
         };
@@ -2652,7 +2659,8 @@ impl LumenApp {
     fn run_menu_command(&mut self, ctx: &egui::Context, command: Command) {
         // These two carry their own paths; every other one reads the selection.
         let reads_selection = self.context_on_entry && !matches!(command, Command::SendTo(_) | Command::Shell(_));
-        if reads_selection && let Some(first) = self.menu_entries.first() {
+        if reads_selection {
+            let Some(first) = self.menu_entries.first() else { return };
             let gone = tr!("No longer exists: {0}", first.path.display());
             let paths: Vec<PathBuf> = self.menu_entries.iter().map(|e| e.path.clone()).collect();
             if !self.tab.view.select_paths(&paths) {
@@ -7093,6 +7101,49 @@ mod tests {
         app.run_menu_command(&ctx, Command::Trash);
         let Some(Dialog::Trash { paths, .. }) = &app.dialog else { panic!("asks first") };
         assert_eq!((paths.as_slice(), &app.tab.view.error), ([dir.join("a.txt")].as_slice(), &None));
+    }
+
+    #[test]
+    fn a_menu_on_an_outlined_row_never_acts_in_another_folder() {
+        let (ctx, mut app, dir) = app_in("app-menu-outlined");
+        std::fs::write(dir.join("sub/precious.txt"), "P").unwrap();
+        app.tab.view.select_row(1);
+        app.tab.view.unselect();
+        app.navigate(&ctx, dir.join("sub"), None);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        assert_eq!(selection_names(&app.tab.view), ["a.txt"], "a right click selects a row only outlined");
+        land(&mut app);
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        assert!(app.dialog.is_none());
+        // Nor with nothing to act on.
+        app.menu_entries.clear();
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn yes_deletes_only_what_the_menu_was_opened_on() {
+        let (ctx, mut app, dir) = app_in("app-menu-delete-yes");
+        std::fs::write(dir.join("c.txt"), "C").unwrap();
+        let entries = fs::lister::read_entries(&dir).unwrap();
+        app.tab.view.apply_refresh(Listing { id: 1, path: dir.clone(), result: Ok(entries), elapsed: Duration::ZERO });
+        menu_then_gone(&mut app, &dir, &["a.txt", "b.txt"], "a.txt");
+        app.run_menu_command(&ctx, Command::DeleteForever);
+        app.answer_dialog(&ctx, Confirm::Yes);
+        assert!(dir.join("c.txt").exists() && dir.join("sub").exists() && !dir.join("b.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_menu_waiting_for_the_shell_gives_way_to_one_shown_meanwhile() {
+        let (_ctx, mut app, _dir) = app_in("app-menu-superseded");
+        let at = egui::pos2(10.0, 10.0);
+        app.open_entry_menu(1, at);
+        app.context_menu = Some(ContextMenu::new(crate::menu::drives_column_menu(0), at));
+        app.context_on_entry = false;
+        app.poll_shell_menu();
+        assert!(app.menu_pending.is_none() && app.shell_menu.is_none());
+        assert!(menu_item(&app, &Command::FitColumn(0)).is_some(), "{:?}", menu_labels(&app));
     }
 
     #[test]
