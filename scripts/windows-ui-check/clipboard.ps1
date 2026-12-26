@@ -74,9 +74,9 @@ Check 'Lumen cut moves to Explorer' ((Wait-For { (Names $to) -eq $both }) -and (
 Start-Sleep 1; Say "after Explorer pasted it: $(Clip-State)"
 foreach ($f in $two) { [IO.File]::WriteAllText("$from\$f", 'a new file of the same name') }
 Front $p.MainWindowHandle; Start-Sleep 1; Shot clip-lumen-after-explorer-moved-its-cut
-foreach ($f in $two) { Remove-Item -LiteralPath "$from\$f" }
-Start-Sleep 1; Keys '^v'
-Check 'Lumen cut that Explorer moved pastes nothing in Lumen' (!(Names $from) -and (Names $to) -eq $both -and !$p.HasExited)
+$c = Clip-State; Say "after Lumen saw its cut was gone: $c"
+Close-It $p; $p = Open new (New-Dir 'lum-cut-again') ''; Keys '^v'; Start-Sleep 2
+Check 'Lumen cut that Explorer moved is over, new files of its names stay' ($c -eq 'empty' -and (Names $from) -eq $both -and !(Names "$root\lum-cut-again"))
 Close-It $p; $w.Quit()
 
 $from = New-Dir 'text' $two; $to = New-Dir 'text-to'
@@ -85,8 +85,9 @@ $p = Open new $to ''; Keys '^v'; Start-Sleep 2
 Check 'Text copied after the files pastes nothing' (!(Names $to))
 Close-It $p
 
+# The first Esc drops the selection of several, the second the cut.
 $from = New-Dir 'esc' $two
-$p = Open new $from ''; Keys '^a'; Keys '^x'; Keys '{ESC}'; $c = Clip-State; Say "after Esc on Lumen's cut: $c"
+$p = Open new $from ''; Keys '^a'; Keys '^x'; Keys '{ESC}'; Keys '{ESC}'; $c = Clip-State; Say "after Esc on Lumen's cut: $c"
 Check 'Esc takes a cut of Lumen off the clipboard' ($c -eq 'empty')
 Close-It $p
 

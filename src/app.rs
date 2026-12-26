@@ -3083,6 +3083,18 @@ impl LumenApp {
         self.clipboard.is_some() || self.clip_reading
     }
 
+    /// Forgets a cut of Lumen's once another app moved all of it: File Explorer
+    /// leaves it on the clipboard, and new files of the same names were not cut.
+    fn drop_gone_cut(&mut self) {
+        // Lumen's own paste of it ends it itself.
+        if self.batch.is_some() || self.cut_paths().is_empty() || self.cut_paths().iter().any(|path| fs::ops::exists(path)) {
+            return;
+        }
+        self.clipboard = None;
+        self.clip_serial += 1;
+        self.board.publish(Order::Clear(Whose::Lumen));
+    }
+
     /// Entries cut and waiting to be pasted: the list greys them.
     fn cut_paths(&self) -> &[PathBuf] {
         match &self.clipboard {
@@ -3854,6 +3866,7 @@ impl LumenApp {
 
     /// Shows a finished listing and settles what depended on it.
     fn apply(&mut self, listing: Listing) {
+        self.drop_gone_cut();
         self.keep_rule();
         // Another folder opens with its saved view and order, or the default;
         // set before the listing lands so it is sorted with them.
@@ -4488,6 +4501,10 @@ impl eframe::App for LumenApp {
         self.windows_clipboard.poll(frame, &ctx, &self.board);
         // Before the keys, the menus and the list read the clipboard.
         self.take_news();
+        // Back from the app that may have pasted it.
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.drop_gone_cut();
+        }
         // Files dragged over the window from another app, if any.
         #[cfg(target_os = "linux")]
         {
@@ -8071,6 +8088,35 @@ mod tests {
         wait_paste(&ctx, &mut app);
         assert!(app.clipboard.is_some());
         assert_eq!(board.take_order(), None);
+    }
+
+    /// File Explorer leaves a cut of Lumen's on the clipboard once it moved the files.
+    #[test]
+    fn a_cut_another_app_moved_is_forgotten_before_new_files_take_its_names() {
+        for refocus in [true, false] {
+            let (ctx, mut app, dir) = app_in("app-clip-moved-elsewhere");
+            run_frame(&ctx, &mut app, vec![]);
+            let board = backend(&app);
+            pick(&mut app, &["a.txt", "b.txt"]);
+            app.handle_action(&ctx, Action::Cut);
+            board.take_order();
+            let seen = |app: &mut LumenApp| {
+                if refocus {
+                    run_frame(&ctx, app, vec![egui::Event::WindowFocused(true)]);
+                } else {
+                    app.handle_action(&ctx, Action::Reload);
+                    land(app);
+                }
+            };
+            std::fs::remove_file(dir.join("a.txt")).unwrap();
+            seen(&mut app);
+            assert_eq!((app.cut_paths().len(), board.take_order()), (2, None), "one is still there to paste");
+            std::fs::remove_file(dir.join("b.txt")).unwrap();
+            seen(&mut app);
+            assert_eq!(board.take_order(), Some(Order::Clear(Whose::Lumen)), "refocus: {refocus}");
+            std::fs::write(dir.join("a.txt"), "another file").unwrap();
+            assert!(app.cut_paths().is_empty() && !app.can_paste(), "refocus: {refocus}");
+        }
     }
 
     /// GNOME tells the selection again each time the window gets the focus.
