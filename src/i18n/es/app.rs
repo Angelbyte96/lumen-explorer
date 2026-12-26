@@ -28,6 +28,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("1 item cut", "1 elemento cortado"),
     ("{0} items cut", "{0} elementos cortados"),
     ("Nothing to paste: Ctrl+C or Ctrl+X first", "No hay nada que pegar: pulsa antes Ctrl+C o Ctrl+X"),
+    ("Paste cancelled: press Ctrl+V again", "Pegado cancelado: pulsa Ctrl+V otra vez"),
     ("“{0}” is already in this folder", "“{0}” ya está en esta carpeta"),
     ("These items are already in this folder", "Estos elementos ya están en esta carpeta"),
     ("Copy cancelled", "Copia cancelada"),

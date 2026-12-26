@@ -1031,12 +1031,10 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.modifiers, active_key) {
-                    if let Some(contents) = self.clipboard.get() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
-                    }
+                    // Lumen patch: see `paste_events`.
+                    let text_field = self.egui_ctx.text_edit_focused();
+                    let events = paste_events(text_field, || self.clipboard.get(), active_key, physical_key, self.modifiers);
+                    self.egui_input.events.extend(events);
                     return;
                 }
             }
@@ -1456,6 +1454,28 @@ fn key_from_winit_key(key: &winit::keyboard::Key) -> Option<egui::Key> {
         winit::keyboard::Key::Character(str) => egui::Key::from_name(str.as_str()),
         winit::keyboard::Key::Unidentified(_) | winit::keyboard::Key::Dead(_) => None,
     }
+}
+
+/// Lumen patch: upstream sends only the clipboard's text, so with none (files)
+/// the press was dropped, and a held key looked like one press after another.
+/// The key press goes first (egui marks its repeats), for the app to paste files
+/// on; then the text, as upstream, for text fields.
+///
+/// The text is only read while a text field has the keyboard: reading waits for
+/// the app that owns the clipboard, and a press handled after such a wait pastes
+/// whatever was copied or cut during it.
+fn paste_events(
+    text_field: bool,
+    read: impl FnOnce() -> Option<String>,
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+) -> Vec<egui::Event> {
+    // egui fills in `repeat`.
+    let press = egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers };
+    let contents = text_field.then(read).flatten().unwrap_or_default().replace("\r\n", "\n");
+    let paste = (!contents.is_empty()).then_some(egui::Event::Paste(contents));
+    std::iter::once(press).chain(paste).collect()
 }
 
 /// Lumen patch: egui has no key for the Menu key (next to the right Ctrl), so
@@ -2374,5 +2394,27 @@ mod lumen_patch_tests {
         assert_eq!(menu_key_event(&menu, true, egui::Modifiers::CTRL), Some(expected(true, ctrl_shift)), "held keys stay");
         assert_eq!(menu_key_event(&Key::Named(NamedKey::F10), true, egui::Modifiers::NONE), None);
         assert_eq!(menu_key_event(&Key::Character("a".into()), true, egui::Modifiers::NONE), None);
+    }
+
+    fn press() -> egui::Event {
+        let modifiers = egui::Modifiers::COMMAND;
+        egui::Event::Key { key: egui::Key::V, physical_key: Some(egui::Key::V), pressed: true, repeat: false, modifiers }
+    }
+
+    fn pasted(text_field: bool, read: impl FnOnce() -> Option<String>) -> Vec<egui::Event> {
+        paste_events(text_field, read, egui::Key::V, Some(egui::Key::V), egui::Modifiers::COMMAND)
+    }
+
+    #[test]
+    fn a_paste_into_a_text_field_sends_the_key_press_and_then_the_text_if_any() {
+        let events = |contents: Option<&str>| pasted(true, || contents.map(str::to_owned));
+        assert_eq!(events(Some("a\r\nb")), [press(), egui::Event::Paste("a\nb".into())]);
+        assert_eq!(events(None), [press()]);
+        assert_eq!(events(Some("")), [press()]);
+    }
+
+    #[test]
+    fn with_no_text_field_the_clipboard_is_not_read() {
+        assert_eq!(pasted(false, || panic!("waits for the app that owns it")), [press()]);
     }
 }

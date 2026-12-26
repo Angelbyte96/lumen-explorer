@@ -59,7 +59,7 @@ pub enum Action {
     Rename,
     /// Create a folder here and start renaming it (Ctrl+Shift+N).
     NewFolder,
-    /// Put the selected entry in Lumen's clipboard (Ctrl+C / Ctrl+X).
+    /// Put the selected entries on the clipboard (Ctrl+C / Ctrl+X).
     Copy,
     Cut,
     /// Ctrl+Shift+C: the selected entries' paths as text, one per line.
@@ -90,7 +90,8 @@ pub enum Action {
     /// whatever Character Key Action says.
     FilterMode,
     /// Escape: clears the filter, else drops the picks, else stops a running count,
-    /// else a Ctrl+E walk, else the copy or move, else forgets a cut, else unselects.
+    /// else a Ctrl+E walk, else the copy or move, else forgets a cut of Lumen's, else
+    /// unselects. A paste waiting for another app's list is dropped too, using up the press.
     Cancel,
     /// Escape held down (key repeat).
     CancelHeld,
@@ -393,37 +394,30 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
     })
 }
 
-/// egui-winit turns Ctrl+C / Ctrl+X into `Copy` / `Cut` events, but Ctrl+V
-/// becomes a `Paste` event only when the system clipboard holds text; with
-/// anything else only the V release arrives. Lumen's clipboard is its own, so
-/// paste on either, and not twice for the same keystroke.
+/// egui-winit turns Ctrl+C / Ctrl+X into `Copy` / `Cut` events. Ctrl+V is read
+/// from its key press: a `Paste` event carries only the system clipboard's
+/// text, which text fields take and the app does not (it pastes its own
+/// `clipboard`). It comes only while a field has the keyboard and there is
+/// text, and again on every repeat of a held key.
 fn clipboard_actions(ctx: &Context, events: &[Event]) -> Vec<Action> {
-    let pasted_id = Id::new("lumen_paste_event_seen");
-    let mut pasted = ctx.data(|d| d.get_temp::<bool>(pasted_id)).unwrap_or(false);
-    let mut actions = Vec::new();
-    for event in events {
-        match event {
-            Event::Copy if ctx.input(|i| i.modifiers.shift) => actions.push(Action::CopyPath),
-            Event::Copy => actions.push(Action::Copy),
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Copy if ctx.input(|i| i.modifiers.shift) => Some(Action::CopyPath),
+            Event::Copy => Some(Action::Copy),
             // On Windows egui-winit turns Shift+Delete into a cut (its old
             // shortcut) and sends no Delete press: here it deletes, as in Explorer.
-            Event::Cut if ctx.input(|i| i.modifiers.shift && !i.modifiers.command) => actions.push(Action::DeleteForever),
-            Event::Cut => actions.push(Action::Cut),
-            Event::Paste(_) => {
-                actions.push(Action::Paste);
-                pasted = true;
-            }
-            Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command => {
-                if !pasted {
-                    actions.push(Action::Paste);
-                }
-                pasted = false;
-            }
-            _ => {}
-        }
-    }
-    ctx.data_mut(|d| d.insert_temp(pasted_id, pasted));
-    actions
+            Event::Cut if ctx.input(|i| i.modifiers.shift && !i.modifiers.command) => Some(Action::DeleteForever),
+            Event::Cut => Some(Action::Cut),
+            Event::Key { key, pressed: true, repeat: false, modifiers, .. } if is_paste(*key, *modifiers) => Some(Action::Paste),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The keys egui-winit takes for a paste (its `is_paste_command`).
+fn is_paste(key: Key, modifiers: Modifiers) -> bool {
+    key == Key::Paste || (modifiers.command && key == Key::V) || (cfg!(windows) && modifiers.shift && key == Key::Insert)
 }
 
 #[cfg(test)]
@@ -714,7 +708,7 @@ mod tests {
 
     #[test]
     fn clipboard_events_become_copy_cut_and_paste() {
-        let actions = actions_for(vec![Event::Copy, Event::Cut, Event::Paste("any".into())]);
+        let actions = actions_for(vec![Event::Copy, Event::Cut, key(Key::V, Modifiers::COMMAND)]);
         assert_eq!(actions, [Action::Copy, Action::Cut, Action::Paste]);
     }
 
@@ -728,21 +722,90 @@ mod tests {
         actions
     }
 
-    #[test]
-    fn ctrl_v_with_no_text_in_the_system_clipboard_pastes_on_release() {
-        // egui-winit sends no press event then, only the release.
-        let ctx = Context::default();
-        assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::COMMAND)]), [Action::Paste]);
-        assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::NONE)]), []);
+    /// Ctrl+V as egui-winit sends it, with `text` on the system clipboard or none.
+    fn ctrl_v(text: Option<&str>) -> Vec<Event> {
+        std::iter::once(key(Key::V, Modifiers::COMMAND)).chain(text.map(|text| Event::Paste(text.into()))).collect()
     }
 
     #[test]
-    fn a_paste_event_is_not_repeated_by_its_release() {
+    fn ctrl_v_pastes_on_the_press_with_or_without_text_on_the_system_clipboard() {
+        for text in [None, Some("t")] {
+            let ctx = Context::default();
+            assert_eq!(frames(&ctx, ctrl_v(text)), [Action::Paste], "{text:?}");
+            assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::COMMAND)]), [], "not again: {text:?}");
+            assert_eq!(frames(&ctx, ctrl_v(text)), [Action::Paste], "the next one: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_with_no_ctrl_v_press_pastes_no_files() {
         let ctx = Context::default();
-        assert_eq!(frames(&ctx, vec![Event::Paste("t".into())]), [Action::Paste]);
+        assert_eq!(frames(&ctx, vec![Event::Paste("t".into())]), []);
         assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::COMMAND)]), []);
-        // The next Ctrl+V with an empty system clipboard works again.
-        assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::COMMAND)]), [Action::Paste]);
+        assert_eq!(frames(&ctx, vec![key(Key::V, Modifiers::NONE), Event::Text("v".into())]), [Action::TypeChar('v')]);
+    }
+
+    #[test]
+    fn the_other_paste_keys_paste_too() {
+        assert_eq!(actions_for(vec![key(Key::Paste, Modifiers::NONE)]), [Action::Paste]);
+        let shift_insert = vec![Event::ModifiersChanged(Modifiers::SHIFT), key(Key::Insert, Modifiers::SHIFT)];
+        let expected: &[Action] = if cfg!(windows) { &[Action::Paste] } else { &[] };
+        assert_eq!(actions_for(shift_insert), expected);
+    }
+
+    /// B3: with text on the system clipboard (our files are offered as text
+    /// too) every key repeat arrives as a paste.
+    #[test]
+    fn a_held_ctrl_v_pastes_once() {
+        let ctx = Context::default();
+        let mut actions = frames(&ctx, ctrl_v(Some("/tmp/a")));
+        for _ in 0..3 {
+            actions.extend(frames(&ctx, ctrl_v(Some("/tmp/a"))));
+        }
+        actions.extend(frames(&ctx, vec![release(Key::V, Modifiers::COMMAND)]));
+        assert_eq!(actions, [Action::Paste]);
+    }
+
+    #[test]
+    fn ctrl_released_before_v_does_not_swallow_the_next_ctrl_v() {
+        let ctx = Context::default();
+        assert_eq!(frames(&ctx, ctrl_v(Some("t"))), [Action::Paste]);
+        assert_eq!(frames(&ctx, vec![release(Key::V, Modifiers::NONE)]), []);
+        assert_eq!(frames(&ctx, ctrl_v(None)), [Action::Paste]);
+    }
+
+    #[test]
+    fn focus_lost_with_v_down_does_not_eat_the_next_ctrl_v() {
+        let ctx = Context::default();
+        assert_eq!(frames(&ctx, ctrl_v(None)), [Action::Paste]);
+        assert_eq!(frames(&ctx, vec![Event::WindowFocused(false)]), []);
+        assert_eq!(frames(&ctx, ctrl_v(None)), [Action::Paste]);
+    }
+
+    #[test]
+    fn ctrl_v_in_a_text_field_pastes_no_files() {
+        let ctx = Context::default();
+        let field = egui::Id::new("a text field");
+        let mut text = String::new();
+        let mut frame = |events: Vec<Event>| {
+            let mut actions = Vec::new();
+            ctx.run_ui(RawInput { events, ..RawInput::default() }, |ui| {
+                actions = read_actions(ui.ctx());
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                ui.memory_mut(|m| m.request_focus(field));
+            })
+            .drop_without_applying_deltas();
+            actions
+        };
+        frame(vec![]);
+        frame(vec![]);
+        assert_eq!(frame(ctrl_v(Some("file:///tmp/a"))), []);
+        assert_eq!(frame(vec![release(Key::V, Modifiers::COMMAND)]), []);
+        // The field takes the text, again on a repeat of the held key.
+        assert_eq!(frame(ctrl_v(Some("b"))), []);
+        assert_eq!(frame(ctrl_v(Some("b"))), []);
+        frame(vec![]);
+        assert_eq!(text, "file:///tmp/abb");
     }
 
     #[test]
@@ -868,6 +931,7 @@ mod tests {
             key(Key::A, Modifiers::COMMAND),
             Event::Text("a".into()),
             Event::Copy,
+            key(Key::V, Modifiers::COMMAND),
             Event::Paste("t".into()),
         ];
         assert_eq!(with_button(&ctx, keys, false), []);

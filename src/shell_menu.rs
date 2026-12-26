@@ -107,7 +107,7 @@ fn with_lumen_rules(items: Vec<Item>, adjust: &impl Fn(&mut Item, &Command)) -> 
 
 /// The menu for the selection on Windows: the shell's items (`shell`, empty
 /// when the shell could not be asked), then what only Lumen offers.
-/// `can_paste`: Lumen's clipboard holds something, for a folder's own Paste.
+/// `can_paste`: the app has files to paste, for a folder's own Paste.
 pub fn entry_menu(shell: Vec<Item>, selection: &[&Entry], bookmarked: bool, can_paste: bool) -> Vec<Item> {
     if shell.is_empty() {
         return menu::entry_menu(selection, bookmarked, &[]);
@@ -185,7 +185,7 @@ pub fn background_menu(shell: Vec<Item>, can_paste: bool, sort: Sort) -> Vec<Ite
     if shell.is_empty() {
         return menu::background_menu(can_paste, sort, &[]);
     }
-    // Paste is Lumen's: what matters is Lumen's clipboard, not the system's.
+    // Paste is Lumen's: what matters is what the app has to paste, not what the shell would.
     let mut items = tidy(with_lumen_rules(shell, &|item, command| {
         if *command == Command::Paste {
             item.enabled = can_paste;
