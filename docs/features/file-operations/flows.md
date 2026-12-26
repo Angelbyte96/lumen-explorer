@@ -62,6 +62,8 @@ Casos fuera del camino feliz, tomados del código:
 - **Pegar una carpeta dentro de sí misma** (o dentro de un enlace que apunta a ella): `plan` devuelve error `Cannot paste “{0}” into itself`.
 - **Origen desaparecido.** `plan` y `run` fallan con `No longer exists: {0}`.
 - **Archivos especiales** (pipes, sockets, dispositivos): `Copier::copy` no los abre y devuelve `Cannot copy {0}: not a regular file, folder or link`; lo copiado antes permanece.
+- **Pegar mientras se lee la lista de otra app.** `paste_into` guarda en `waiting_paste` el id de la selección y la carpeta; cuando llega la lista de esa selección, `run_waiting_paste` pega allí (o avisa `Nothing to paste` si no había archivos). Esc o un Ctrl+C / Ctrl+X nuevo lo descartan, y otra selección también (`take_news`, aviso `Paste cancelled: press Ctrl+V again`): nunca pega otra lista.
+- **Ctrl+V mantenido.** El pegado de archivos sale de la pulsación de la tecla, no de sus repeticiones (`input::clipboard_actions`); un campo de texto sí repite el texto.
 - **Otra operación en curso.** Un segundo pegado o suelta se rechaza con `Another operation is still running` (`refuse_when_busy`).
 - **El usuario navega o cambia de pestaña a mitad de un pegado.** `Batch.dest` guarda la carpeta original: el resto sigue yendo allí (tests `navigating_mid_paste_keeps_the_rest_in_the_paste_folder`, `switching_tabs_mid_paste_keeps_the_rest_in_the_paste_folder`).
 

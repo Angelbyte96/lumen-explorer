@@ -32,3 +32,6 @@ jobs:
         # Each case waits a few seconds at most: a stuck one fails fast, not at the job's limit.
         timeout-minutes: 8
         run: scripts/test-x11-dnd.sh target/debug/lumen
+      - name: Copy, cut and paste with a GTK app on X11
+        timeout-minutes: 8
+        run: scripts/test-x11-clipboard.sh target/debug/lumen

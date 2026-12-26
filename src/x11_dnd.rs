@@ -1004,7 +1004,7 @@ impl DragOut {
 /// The X11 target names that carry `kind`, the mime a Wayland receiver knows:
 /// GTK asks `UTF8_STRING` and `STRING` where Wayland says the text kinds, and a
 /// browser asks the portal kinds by their own names.
-fn targets_for(kind: &str) -> &'static [&'static str] {
+pub(crate) fn targets_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "text/uri-list" => &["text/uri-list"],
         "text/plain;charset=utf-8" => &["text/plain;charset=utf-8", "UTF8_STRING"],
@@ -1063,7 +1063,7 @@ fn targets_reply(kinds: &[(u32, &'static str)], targets: u32) -> Vec<u32> {
 /// server's maximum request length is the rest. Nothing is sent in increments
 /// (`INCR`), as Lumen's own dropping side refuses an incremental list too: a
 /// payload past this is refused whole.
-fn fits(payload: usize, maximum: usize) -> bool {
+pub(crate) fn fits(payload: usize, maximum: usize) -> bool {
     payload.saturating_add(24) <= maximum
 }
 
@@ -1073,11 +1073,11 @@ fn fits(payload: usize, maximum: usize) -> bool {
 const MAX_SERVING: usize = 4;
 
 /// A place among the threads serving requests: given back when it is dropped.
-struct Slot(Arc<AtomicUsize>);
+pub(crate) struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
     /// A place, unless `most` are taken.
-    fn take(serving: &Arc<AtomicUsize>, most: usize) -> Option<Slot> {
+    pub(crate) fn take(serving: &Arc<AtomicUsize>, most: usize) -> Option<Slot> {
         let mut taken = serving.load(Ordering::Acquire);
         loop {
             if taken >= most {
@@ -1170,10 +1170,10 @@ impl Drop for Undone<'_> {
 /// slow tick. An eventfd, polled beside the connection: Linux only, like the
 /// rest of this module. With none (the call failed) the thread is still woken by
 /// its tick, as before.
-struct Wake(Mutex<Option<OwnedFd>>);
+pub(crate) struct Wake(Mutex<Option<OwnedFd>>);
 
 impl Wake {
-    fn new() -> Wake {
+    pub(crate) fn new() -> Wake {
         // SAFETY: eventfd takes no pointers; the fd it returns is ours alone.
         let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         // SAFETY: a non-negative fd just made and owned by nobody else.
@@ -1182,7 +1182,7 @@ impl Wake {
 
     /// Makes the wait return now, or at once when it is next entered: the count
     /// stays until `drain`, so a wake sent while the thread works is not lost.
-    fn notify(&self) {
+    pub(crate) fn notify(&self) {
         let Ok(fd) = self.0.lock() else { return };
         if let Some(fd) = fd.as_ref() {
             let one = 1u64.to_ne_bytes();
@@ -1193,12 +1193,12 @@ impl Wake {
     }
 
     /// The fd to poll, or -1 (which `poll` skips) once closed or when none was made.
-    fn fd(&self) -> RawFd {
+    pub(crate) fn fd(&self) -> RawFd {
         self.0.lock().ok().and_then(|fd| fd.as_ref().map(AsRawFd::as_raw_fd)).unwrap_or(-1)
     }
 
     /// Takes the wakes that came: the wait blocks again until the next one.
-    fn drain(&self) {
+    pub(crate) fn drain(&self) {
         let Ok(fd) = self.0.lock() else { return };
         if let Some(fd) = fd.as_ref() {
             let mut count = [0u8; 8];
@@ -1209,7 +1209,7 @@ impl Wake {
     }
 
     /// The thread ended: the fd is closed, and a later `notify` finds none.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         if let Ok(mut fd) = self.0.lock() {
             *fd = None;
         }
@@ -1218,7 +1218,7 @@ impl Wake {
 
 /// Waits for the connection (`conn`) to have something to read, a wake (`wake`)
 /// or `tick`, whichever is first. Returns whether it was the wake.
-fn wait(conn: RawFd, wake: RawFd, tick: Duration) -> bool {
+pub(crate) fn wait(conn: RawFd, wake: RawFd, tick: Duration) -> bool {
     let mut fds = [libc::pollfd { fd: conn, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
     // SAFETY: two valid pollfds, and a count of two.
     unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, tick.as_millis() as i32) };

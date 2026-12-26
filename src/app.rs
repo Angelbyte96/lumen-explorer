@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::clipboard::{Board, Clip, Content, Order, Whose};
 use crate::config::{Config, Settings};
 use crate::i18n::tr;
 use crate::folder_views::{FolderViews, Look};
@@ -1381,13 +1382,6 @@ fn file_name(path: &Path) -> Option<String> {
     path.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
-/// Lumen's own clipboard (not the system one): the entries copied or cut.
-#[derive(Clone)]
-struct Clip {
-    paths: Vec<PathBuf>,
-    mode: Mode,
-}
-
 /// A paste of the clipboard: its entries go one at a time, each as a [`Job`]
 /// or a question about a taken name.
 struct Batch {
@@ -1596,7 +1590,36 @@ pub struct LumenApp {
     templates: Option<PathBuf>,
     dialog: Option<Dialog>,
     rename: Option<RenameEdit>,
+    /// What Paste pastes: Lumen's own Copy or Cut, or another app's files.
     clipboard: Option<Clip>,
+    /// `clipboard` came from another app: not greyed, and not Lumen's to cancel or publish.
+    clip_outside: bool,
+    /// Grows each time `clipboard` is set, to tell a cut from an equal one set since.
+    clip_serial: u64,
+    /// `clip_serial` when the batch started.
+    batch_clip: u64,
+    /// `clip_outside` when the batch started.
+    batch_outside: bool,
+    /// The last entries a paste moved away, all of them.
+    moved_away: Vec<PathBuf>,
+    /// How many more times their cut is taken off if it comes back: a
+    /// clipboard manager may put back whatever is emptied.
+    clears_left: u8,
+    /// The id of the last selection of another app the backend told of.
+    clip_id: u64,
+    /// Another app's list is still being read.
+    clip_reading: bool,
+    /// A paste asked for while it was: the selection it was pressed for, and
+    /// the folder.
+    waiting_paste: Option<(u64, PathBuf)>,
+    /// Shares `clipboard` with the system's, through the backends below.
+    board: Board,
+    #[cfg(target_os = "linux")]
+    wayland_clipboard: crate::wayland_clipboard::Backend,
+    #[cfg(target_os = "linux")]
+    x11_clipboard: crate::x11_clipboard::Backend,
+    #[cfg(windows)]
+    windows_clipboard: crate::windows_clipboard::Backend,
     /// Copy or move running in the background; one at a time.
     job: Option<Running>,
     /// The paste that job belongs to, with the entries still to go.
@@ -1790,6 +1813,22 @@ impl LumenApp {
             dialog: None,
             rename: None,
             clipboard: None,
+            clip_outside: false,
+            clip_serial: 0,
+            batch_clip: 0,
+            batch_outside: false,
+            moved_away: Vec::new(),
+            clears_left: 0,
+            clip_id: 0,
+            clip_reading: false,
+            waiting_paste: None,
+            board: Board::default(),
+            #[cfg(target_os = "linux")]
+            wayland_clipboard: Default::default(),
+            #[cfg(target_os = "linux")]
+            x11_clipboard: Default::default(),
+            #[cfg(windows)]
+            windows_clipboard: Default::default(),
             batch: None,
             job: None,
             counting: None,
@@ -2489,6 +2528,8 @@ impl LumenApp {
     /// Right click on row `row`: the menu for the selection, which becomes
     /// that row unless the row is already part of it.
     fn open_entry_menu(&mut self, row: usize, pos: egui::Pos2) {
+        #[cfg(windows)]
+        let can_paste = self.can_paste();
         let view = &mut self.tab.view;
         // A row only outlined is not selected: the click selects it.
         let in_selection = view.is_highlighted(row);
@@ -2523,7 +2564,7 @@ impl LumenApp {
             // The shell binds every item to one folder: entries spread over
             // several (unfolded children) get Lumen's own menu.
             let Some(folder) = shared_parent(&paths).map(Path::to_path_buf) else {
-                let items = crate::shell_menu::entry_menu(Vec::new(), &selection, bookmarked, self.clipboard.is_some());
+                let items = crate::shell_menu::entry_menu(Vec::new(), &selection, bookmarked, can_paste);
                 self.context_menu = Some(ContextMenu::new(items, pos));
                 self.context_on_entry = true;
                 return;
@@ -2535,7 +2576,7 @@ impl LumenApp {
             self.menu_basis = Some(MenuBasis::Entries {
                 selection: selection.iter().map(|&e| e.clone()).collect(),
                 bookmarked,
-                can_paste: self.clipboard.is_some(),
+                can_paste,
             });
             self.context_menu = None;
             self.menu_pending = Some(pos);
@@ -2555,7 +2596,7 @@ impl LumenApp {
         #[cfg(not(windows))]
         let items = {
             let templates = self.templates.as_deref().map(places::templates).unwrap_or_default();
-            menu::background_menu(self.clipboard.is_some(), self.tab.view.sort, &templates)
+            menu::background_menu(self.can_paste(), self.tab.view.sort, &templates)
         };
         #[cfg(windows)]
         {
@@ -2563,7 +2604,7 @@ impl LumenApp {
             self.shell_menu = Some(crate::shell_menu::native::Loader::folder(self.tab.view.current.clone(), self.hwnd, move || {
                 repaint.request_repaint()
             }));
-            self.menu_basis = Some(MenuBasis::Background { can_paste: self.clipboard.is_some(), sort: self.tab.view.sort });
+            self.menu_basis = Some(MenuBasis::Background { can_paste: self.can_paste(), sort: self.tab.view.sort });
             self.context_menu = None;
             self.menu_pending = Some(pos);
         }
@@ -3004,10 +3045,60 @@ impl LumenApp {
         }
     }
 
+    /// Takes what another app put on the system clipboard since the last call.
+    fn take_news(&mut self) {
+        let Some((id, news)) = self.board.news() else { return };
+        // A paste pressed for one selection never takes another's files.
+        if self.waiting_paste.as_ref().is_some_and(|(pressed, _)| *pressed != id) {
+            self.waiting_paste = None;
+            self.notice = Some(tr!("Paste cancelled: press Ctrl+V again").into());
+        }
+        self.clip_id = id;
+        self.clip_reading = news == Content::Reading;
+        self.clipboard = match news {
+            // A cut already pasted: the system did not take it off (GNOME only does for the focused window).
+            Content::Files(clip) if clip.mode == Mode::Move && clip.paths == self.moved_away && !clip.paths.iter().any(|path| fs::ops::exists(path)) => {
+                if self.clears_left > 0 {
+                    self.clears_left -= 1;
+                    self.board.publish(Order::Clear(Whose::Other(id)));
+                }
+                None
+            }
+            Content::Files(clip) => Some(clip),
+            Content::Reading | Content::Nothing => None,
+        };
+        self.clip_outside = true;
+        self.clip_serial += 1;
+    }
+
+    /// Runs the paste asked for while another app's list was read, once it is.
+    fn run_waiting_paste(&mut self, ctx: &egui::Context) {
+        if !self.clip_reading && let Some((_, dest)) = self.waiting_paste.take() {
+            self.paste_into(ctx, dest);
+        }
+    }
+
+    /// Whether the menus offer Paste: something to paste, or a list on its way.
+    fn can_paste(&self) -> bool {
+        self.clipboard.is_some() || self.clip_reading
+    }
+
+    /// Forgets a cut of Lumen's once another app moved all of it: File Explorer
+    /// leaves it on the clipboard, and new files of the same names were not cut.
+    fn drop_gone_cut(&mut self) {
+        // Lumen's own paste of it ends it itself.
+        if self.batch.is_some() || self.cut_paths().is_empty() || self.cut_paths().iter().any(|path| fs::ops::exists(path)) {
+            return;
+        }
+        self.clipboard = None;
+        self.clip_serial += 1;
+        self.board.publish(Order::Clear(Whose::Lumen));
+    }
+
     /// Entries cut and waiting to be pasted: the list greys them.
     fn cut_paths(&self) -> &[PathBuf] {
         match &self.clipboard {
-            Some(Clip { paths, mode: Mode::Move }) => paths,
+            Some(Clip { paths, mode: Mode::Move }) if !self.clip_outside => paths,
             _ => &[],
         }
     }
@@ -3024,7 +3115,13 @@ impl LumenApp {
             (Mode::Move, 1) => tr!("1 item cut").into(),
             (Mode::Move, _) => tr!("{0} items cut", count),
         });
-        self.clipboard = Some(Clip { paths, mode });
+        let clip = Clip { paths, mode };
+        self.board.publish(Order::Put(clip.clone()));
+        self.clipboard = Some(clip);
+        self.clip_outside = false;
+        self.clip_serial += 1;
+        self.clip_reading = false;
+        self.waiting_paste = None;
     }
 
     /// Copies or moves `paths` into `dest` as a paste does (the same
@@ -3061,6 +3158,12 @@ impl LumenApp {
     /// own Paste in the Windows menu.
     fn paste_into(&mut self, ctx: &egui::Context, dest: PathBuf) {
         if places::is_marker(&dest) || self.refuse_when_busy() {
+            return;
+        }
+        // A paste asked for now replaces the one waiting.
+        self.waiting_paste = None;
+        if self.clip_reading {
+            self.waiting_paste = Some((self.clip_id, dest));
             return;
         }
         let Some(Clip { paths, mode }) = self.clipboard.clone() else {
@@ -3102,6 +3205,8 @@ impl LumenApp {
         self.notice = None;
         self.tab.view.error = None;
         let total = paths.len();
+        self.batch_clip = self.clip_serial;
+        self.batch_outside = self.clip_outside;
         self.batch = Some(Batch {
             mode,
             dest,
@@ -3179,14 +3284,27 @@ impl LumenApp {
     /// moved leaves the clipboard, and the folder is listed again.
     fn end_paste(&mut self, ctx: &egui::Context) {
         let Some(batch) = self.batch.take() else { return };
-        // Only while the clipboard is still this cut: a newer Ctrl+C or Ctrl+X stays whole.
-        if let Some(clip) = self.clipboard.as_mut()
+        // News not seen yet are newer than the cut too.
+        self.take_news();
+        if batch.mode == Mode::Move && !batch.sources.iter().any(|path| fs::ops::exists(path)) {
+            self.moved_away = batch.sources.clone();
+            self.clears_left = 2;
+        }
+        // Only while the clipboard is still this cut: a newer one, even of the same entries, stays whole.
+        // Another app's may be told again meanwhile: GNOME does when the window gets the focus.
+        if (self.clip_serial == self.batch_clip || (self.clip_outside && self.batch_outside))
+            && let Some(clip) = self.clipboard.as_mut()
             && clip.mode == Mode::Move
             && clip.paths == batch.sources
         {
             clip.paths.retain(|path| fs::ops::exists(path));
             if clip.paths.is_empty() {
                 self.clipboard = None;
+                let whose = if self.clip_outside { Whose::Other(self.clip_id) } else { Whose::Lumen };
+                self.board.publish(Order::Clear(whose));
+            } else if clip.paths.len() < batch.total && !self.clip_outside {
+                // Another app's selection is not Lumen's to take over.
+                self.board.publish(Order::Rest(clip.clone()));
             }
         }
         if batch.in_place.len() == batch.total {
@@ -3748,6 +3866,7 @@ impl LumenApp {
 
     /// Shows a finished listing and settles what depended on it.
     fn apply(&mut self, listing: Listing) {
+        self.drop_gone_cut();
         self.keep_rule();
         // Another folder opens with its saved view and order, or the default;
         // set before the listing lands so it is sorted with them.
@@ -4311,7 +4430,8 @@ impl LumenApp {
                 let seen = self.tab.view.picked_count() > 0;
                 // Leaving the filter mode is softer still: it uses up the press too.
                 let left_mode = self.filter_mode.take().is_some();
-                self.hold_absorbed = self.tab.view.clear_filter() || left_mode || (self.tab.view.drop_picks() && seen);
+                let waited = self.waiting_paste.take().is_some();
+                self.hold_absorbed = self.tab.view.clear_filter() || left_mode || (self.tab.view.drop_picks() && seen) || waited;
                 if !self.hold_absorbed && self.cancel_count() {
                     self.notice = Some(tr!("Calculation cancelled").into());
                     self.hold_absorbed = true;
@@ -4321,11 +4441,14 @@ impl LumenApp {
                     self.hold_absorbed = true;
                 }
                 if !self.hold_absorbed {
+                    // A selection not seen yet is not Lumen's cut.
+                    self.take_news();
                     if self.job.is_some() {
                         self.cancel_job();
-                    } else if self.clipboard.as_ref().is_some_and(|clip| clip.mode == Mode::Move) {
-                        // Last: a cut waiting to be pasted is forgotten, as in other explorers.
+                    } else if !self.cut_paths().is_empty() {
+                        // Last: a cut of Lumen's waiting to be pasted is forgotten, as in other explorers.
                         self.clipboard = None;
+                        self.board.publish(Order::Clear(Whose::Lumen));
                         self.notice = Some(tr!("Cut cancelled").into());
                     } else {
                         // With nothing else to undo, the cursor keeps only its outline.
@@ -4367,6 +4490,20 @@ impl eframe::App for LumenApp {
         if self.behavior.reverse_scroll {
             // What every scroll area reads; the wheel events stay, so Ctrl+wheel zoom keeps its direction.
             ctx.input_mut(|i| i.smooth_scroll_delta = -i.smooth_scroll_delta);
+        }
+        // Each is off on a display that is not its own.
+        #[cfg(target_os = "linux")]
+        {
+            self.wayland_clipboard.poll(frame, &ctx, &self.board);
+            self.x11_clipboard.poll(frame, &ctx, &self.board);
+        }
+        #[cfg(windows)]
+        self.windows_clipboard.poll(frame, &ctx, &self.board);
+        // Before the keys, the menus and the list read the clipboard.
+        self.take_news();
+        // Back from the app that may have pasted it.
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.drop_gone_cut();
         }
         // Files dragged over the window from another app, if any.
         #[cfg(target_os = "linux")]
@@ -4438,6 +4575,7 @@ impl eframe::App for LumenApp {
         {
             self.finish_job(&ctx, running, result);
         }
+        self.run_waiting_paste(&ctx);
 
         // The window has no system frame: its edges resize it, on every screen.
         ui::caption::resize_edges(&ctx);
@@ -4735,11 +4873,16 @@ impl eframe::App for LumenApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "linux")]
         {
+            self.wayland_clipboard.stop();
+            self.x11_clipboard.stop();
             self.wayland_dnd.stop();
             self.x11_dnd.stop();
         }
         #[cfg(windows)]
-        self.windows_drop.stop();
+        {
+            self.windows_clipboard.stop();
+            self.windows_drop.stop();
+        }
         self.save_settings(true);
     }
 }
@@ -4876,6 +5019,7 @@ mod tests {
     use super::*;
     use crate::fs::lister::ListError;
     use crate::fs::preview::Content;
+    use crate::clipboard::{Content as Clipped, Order, Whose};
     use crate::fs::watch::tests::eventually;
     use crate::ui::drives_view::DriveColumn;
     use std::path::Path;
@@ -7609,6 +7753,603 @@ mod tests {
         app.handle_action(&ctx, Action::Cancel);
         assert!(app.job.as_ref().unwrap().job.cancel_requested());
         assert!(app.clipboard.is_some(), "one Esc, one thing undone");
+    }
+
+    /// Plays a backend on the app's board.
+    fn backend(app: &LumenApp) -> Board {
+        app.board.connect(|| {});
+        app.board.clone()
+    }
+
+    /// Another app puts `content` up, told to the board as a new selection,
+    /// unless it ends the `Reading` before it. Returns the selection's id.
+    fn post(board: &Board, content: Clipped) -> u64 {
+        thread_local!(static LAST: std::cell::Cell<(u64, bool)> = const { std::cell::Cell::new((0, false)) });
+        let (mut id, reading) = LAST.get();
+        if !reading || content == Clipped::Reading {
+            id += 1;
+        }
+        LAST.set((id, content == Clipped::Reading));
+        assert!(board.post(id, content));
+        id
+    }
+
+    /// The same, and a frame sees it.
+    fn another_app(app: &mut LumenApp, board: &Board, content: Clipped) -> u64 {
+        let id = post(board, content);
+        app.take_news();
+        id
+    }
+
+    fn files(paths: &[PathBuf], mode: Mode) -> Clipped {
+        Clipped::Files(Clip { paths: paths.to_vec(), mode })
+    }
+
+    /// A folder outside the one on screen, holding what another app copies.
+    fn elsewhere(name: &str, names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+        let dir = crate::fs::ops::tests::fresh_fixture(name);
+        let paths = names.iter().map(|n| dir.join(n)).collect::<Vec<_>>();
+        for path in &paths {
+            std::fs::write(path, "X").unwrap();
+        }
+        (dir, paths)
+    }
+
+    fn go_to(ctx: &egui::Context, app: &mut LumenApp, dir: PathBuf) {
+        app.navigate(ctx, dir, None);
+        land(app);
+    }
+
+    fn run_frame(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) {
+        let mut frame = eframe::Frame::_new_kittest();
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame))
+            .drop_without_applying_deltas();
+    }
+
+    /// Ctrl+V pressed and let go, as egui-winit sends it with no text on the clipboard.
+    fn ctrl_v() -> Vec<egui::Event> {
+        [true, false]
+            .map(|pressed| egui::Event::Key { key: egui::Key::V, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND })
+            .into()
+    }
+
+    const NOTHING_TO_PASTE: &str = "Nothing to paste: Ctrl+C or Ctrl+X first";
+
+    #[test]
+    fn what_lumen_copies_or_cuts_is_put_on_the_system_clipboard() {
+        let (ctx, mut app, dir) = app_in("app-clip-put");
+        let board = backend(&app);
+        pick(&mut app, &["a.txt", "b.txt"]);
+        let paths = vec![dir.join("a.txt"), dir.join("b.txt")];
+        for (action, mode) in [(Action::Copy, Mode::Copy), (Action::Cut, Mode::Move)] {
+            app.handle_action(&ctx, action);
+            assert_eq!(board.take_order(), Some(Order::Put(Clip { paths: paths.clone(), mode })));
+        }
+        app.handle_action(&ctx, Action::Cancel);
+        app.handle_action(&ctx, Action::Cancel);
+        app.handle_action(&ctx, Action::Cancel);
+        board.take_order();
+        assert!(app.tab.view.selection().is_empty());
+        app.handle_action(&ctx, Action::Copy);
+        assert_eq!(board.take_order(), None, "nothing selected, nothing put up");
+    }
+
+    #[test]
+    fn files_copied_in_another_app_replace_lumens_and_paste() {
+        let (ctx, mut app, dir) = app_in("app-clip-outside");
+        let (from, paths) = elsewhere("app-clip-outside-from", &["x.txt"]);
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        another_app(&mut app, &board, files(&paths, Mode::Copy));
+        assert!(app.cut_paths().is_empty(), "Lumen's cut was replaced");
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        wait_paste(&ctx, &mut app);
+        assert_eq!(names_in(&dir.join("sub")), ["x.txt"]);
+        assert_eq!(names_in(&from), ["x.txt"], "a copy");
+        assert_eq!(board.take_order(), None);
+    }
+
+    #[test]
+    fn text_copied_elsewhere_or_by_copy_path_leaves_nothing_to_paste() {
+        let (ctx, mut app, _dir) = app_in("app-clip-text");
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Copy);
+        app.handle_action(&ctx, Action::CopyPath);
+        board.take_order();
+        // The backend finds the text Lumen copied, as any other app's.
+        another_app(&mut app, &board, Clipped::Nothing);
+        app.handle_action(&ctx, Action::Paste);
+        assert_eq!(app.notice.as_deref(), Some(NOTHING_TO_PASTE));
+        assert!(app.batch.is_none());
+    }
+
+    #[test]
+    fn a_paste_while_the_list_is_read_goes_into_the_folder_it_was_pressed_in() {
+        let (ctx, mut app, dir) = app_in("app-clip-reading");
+        std::fs::create_dir(dir.join("other")).unwrap();
+        let (_from, paths) = elsewhere("app-clip-reading-from", &["x.txt"]);
+        let board = backend(&app);
+        another_app(&mut app, &board, Clipped::Reading);
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        app.run_waiting_paste(&ctx);
+        assert!(app.batch.is_none() && app.notice.is_none(), "still being read");
+        go_to(&ctx, &mut app, dir.join("other"));
+        another_app(&mut app, &board, files(&paths, Mode::Copy));
+        app.run_waiting_paste(&ctx);
+        wait_paste(&ctx, &mut app);
+        assert_eq!(names_in(&dir.join("sub")), ["x.txt"]);
+        assert_eq!(names_in(&dir.join("other")), Vec::<String>::new());
+        app.run_waiting_paste(&ctx);
+        assert!(app.batch.is_none(), "once");
+    }
+
+    #[test]
+    fn a_paste_waiting_for_a_list_that_holds_no_files_says_there_is_nothing() {
+        let (ctx, mut app, _dir) = app_in("app-clip-reading-nothing");
+        let board = backend(&app);
+        another_app(&mut app, &board, Clipped::Reading);
+        app.handle_action(&ctx, Action::Paste);
+        assert!(app.notice.is_none() && app.can_paste(), "still being read");
+        another_app(&mut app, &board, Clipped::Nothing);
+        app.run_waiting_paste(&ctx);
+        assert_eq!(app.notice.as_deref(), Some(NOTHING_TO_PASTE));
+        assert!(app.batch.is_none() && !app.can_paste());
+    }
+
+    #[test]
+    fn a_new_copy_or_cut_or_escape_drops_the_waiting_paste() {
+        let (ctx, mut app, dir) = app_in("app-clip-drop-waiting");
+        let (_from, paths) = elsewhere("app-clip-drop-waiting-from", &["x.txt"]);
+        let board = backend(&app);
+        go_to(&ctx, &mut app, dir.join("sub"));
+        for action in [Action::Copy, Action::Cut] {
+            another_app(&mut app, &board, Clipped::Reading);
+            app.handle_action(&ctx, Action::Paste);
+            go_to(&ctx, &mut app, dir.clone());
+            pick(&mut app, &["a.txt"]);
+            app.handle_action(&ctx, action);
+            board.take_order();
+            app.run_waiting_paste(&ctx);
+            assert!(app.batch.is_none(), "{action:?}");
+            assert_eq!(app.clipboard.as_ref().map(|c| c.paths.clone()), Some(vec![dir.join("a.txt")]));
+            go_to(&ctx, &mut app, dir.join("sub"));
+        }
+        another_app(&mut app, &board, Clipped::Reading);
+        app.handle_action(&ctx, Action::Paste);
+        go_to(&ctx, &mut app, dir.clone());
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cancel);
+        assert!(app.tab.view.selected_entry().is_some(), "one Esc, one thing undone");
+        another_app(&mut app, &board, files(&paths, Mode::Copy));
+        app.run_waiting_paste(&ctx);
+        assert!(app.batch.is_none(), "Esc");
+        assert_eq!(names_in(&dir.join("sub")), Vec::<String>::new());
+    }
+
+    /// B2: cut elsewhere while the list asked for is still on its way.
+    #[test]
+    fn a_waiting_paste_never_takes_a_later_list() {
+        let (ctx, mut app, dir) = app_in("app-clip-later-list");
+        let (from, paths) = elsewhere("app-clip-later-list-from", &["x.txt"]);
+        let board = backend(&app);
+        go_to(&ctx, &mut app, dir.join("sub"));
+        for reading_seen in [true, false] {
+            another_app(&mut app, &board, Clipped::Reading);
+            app.handle_action(&ctx, Action::Paste);
+            if reading_seen {
+                another_app(&mut app, &board, Clipped::Reading);
+                another_app(&mut app, &board, files(&paths, Mode::Move));
+            } else {
+                // The frames missed the newer `Reading`: only its list is left to take.
+                post(&board, Clipped::Reading);
+                another_app(&mut app, &board, files(&paths, Mode::Move));
+            }
+            app.run_waiting_paste(&ctx);
+            wait_paste(&ctx, &mut app);
+            assert_eq!(names_in(&from), ["x.txt"], "not moved with no key press: {reading_seen}");
+            assert_eq!(names_in(&dir.join("sub")), Vec::<String>::new());
+            assert_eq!(app.notice.take().as_deref(), Some("Paste cancelled: press Ctrl+V again"));
+            assert_eq!(app.cut_paths(), Vec::<PathBuf>::new());
+        }
+    }
+
+    #[test]
+    fn a_waiting_paste_is_refused_when_something_else_runs_by_then() {
+        let (ctx, mut app, dir) = app_in("app-clip-waiting-busy");
+        let (_from, paths) = elsewhere("app-clip-waiting-busy-from", &["x.txt"]);
+        let board = backend(&app);
+        another_app(&mut app, &board, Clipped::Reading);
+        app.handle_action(&ctx, Action::Paste);
+        app.drop_into(&ctx, vec![dir.join("a.txt")], dir.join("sub"), Mode::Copy);
+        another_app(&mut app, &board, files(&paths, Mode::Copy));
+        app.run_waiting_paste(&ctx);
+        assert_eq!(app.tab.view.error.as_deref(), Some("Another operation is still running"));
+        wait_paste(&ctx, &mut app);
+        app.run_waiting_paste(&ctx);
+        assert!(app.batch.is_none(), "not retried");
+        assert!(!dir.join("x.txt").exists());
+    }
+
+    #[test]
+    fn the_menus_offer_paste_while_the_list_is_read() {
+        let (_ctx, mut app, _dir) = app_in("app-clip-menu");
+        let board = backend(&app);
+        another_app(&mut app, &board, Clipped::Reading);
+        app.open_background_menu(egui::Pos2::ZERO);
+        wait_for_menu(&mut app);
+        assert!(menu_item(&app, &Command::Paste).expect("Paste").enabled);
+        // The folder's own Paste is in the Windows menu only: the shell puts it
+        // there by the real clipboard, and Lumen says whether it is enabled.
+        #[cfg(windows)]
+        {
+            app.context_menu = None;
+            let row = app.tab.view.row_of_name("sub").unwrap();
+            app.open_entry_menu(row, egui::Pos2::ZERO);
+            assert!(matches!(app.menu_basis, Some(MenuBasis::Entries { can_paste: true, .. })));
+        }
+    }
+
+    #[test]
+    fn the_frame_sees_the_news_before_the_keys_and_runs_a_waiting_paste_after_them() {
+        let (ctx, mut app, dir) = app_in("app-clip-frame");
+        let (_from, paths) = elsewhere("app-clip-frame-from", &["x.txt", "y.txt"]);
+        let board = backend(&app);
+        run_frame(&ctx, &mut app, vec![]);
+        post(&board, files(&paths[..1], Mode::Copy));
+        run_frame(&ctx, &mut app, ctrl_v());
+        wait_paste(&ctx, &mut app);
+        assert!(dir.join("x.txt").exists(), "pasted in the frame the files arrived in");
+        post(&board, Clipped::Reading);
+        run_frame(&ctx, &mut app, ctrl_v());
+        assert!(app.batch.is_none());
+        post(&board, files(&paths[1..], Mode::Copy));
+        run_frame(&ctx, &mut app, vec![]);
+        wait_paste(&ctx, &mut app);
+        assert!(dir.join("y.txt").exists());
+    }
+
+    #[test]
+    fn news_never_disturbs_a_running_batch() {
+        let (ctx, mut app, dir) = app_in("app-clip-news-batch");
+        let (_from, paths) = elsewhere("app-clip-news-batch-from", &["x.txt"]);
+        let board = backend(&app);
+        pick(&mut app, &["a.txt", "b.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        another_app(&mut app, &board, files(&paths, Mode::Move));
+        wait_paste(&ctx, &mut app);
+        assert_eq!(names_in(&dir.join("sub")), ["a.txt", "b.txt"]);
+        assert_eq!(app.clipboard, Some(Clip { paths, mode: Mode::Move }), "the newer files stay whole");
+        assert_eq!(board.take_order(), None, "and on the system clipboard");
+    }
+
+    #[test]
+    fn a_cut_fully_moved_is_taken_off_the_system_clipboard() {
+        for own in [true, false] {
+            let (ctx, mut app, dir) = app_in("app-clip-moved");
+            let board = backend(&app);
+            let mut selection = 0;
+            if own {
+                pick(&mut app, &["a.txt"]);
+                app.handle_action(&ctx, Action::Cut);
+                board.take_order();
+            } else {
+                selection = another_app(&mut app, &board, files(&[dir.join("a.txt")], Mode::Move));
+            }
+            go_to(&ctx, &mut app, dir.join("sub"));
+            app.handle_action(&ctx, Action::Paste);
+            wait_paste(&ctx, &mut app);
+            assert_eq!(names_in(&dir.join("sub")), ["a.txt"]);
+            assert_eq!(app.clipboard, None, "own: {own}");
+            let whose = if own { Whose::Lumen } else { Whose::Other(selection) };
+            assert_eq!(board.take_order(), Some(Order::Clear(whose)), "own: {own}");
+        }
+    }
+
+    #[test]
+    fn what_stayed_of_a_cut_is_published_again_only_for_lumens_own() {
+        for own in [true, false] {
+            let (ctx, mut app, dir) = app_in("app-clip-stayed");
+            std::fs::write(dir.join("sub/a.txt"), "OLD").unwrap();
+            let board = backend(&app);
+            if own {
+                pick(&mut app, &["a.txt", "b.txt"]);
+                app.handle_action(&ctx, Action::Cut);
+                board.take_order();
+            } else {
+                another_app(&mut app, &board, files(&[dir.join("a.txt"), dir.join("b.txt")], Mode::Move));
+            }
+            go_to(&ctx, &mut app, dir.join("sub"));
+            app.handle_action(&ctx, Action::Paste);
+            app.answer_dialog(&ctx, Confirm::No);
+            wait_paste(&ctx, &mut app);
+            let rest = Clip { paths: vec![dir.join("a.txt")], mode: Mode::Move };
+            assert_eq!(app.clipboard, Some(rest.clone()), "own: {own}");
+            assert_eq!(board.take_order(), own.then_some(Order::Rest(rest)), "own: {own}");
+            assert_eq!(app.cut_paths().is_empty(), !own, "still another app's: {own}");
+        }
+    }
+
+    #[test]
+    fn a_cut_that_did_not_move_is_not_published_again() {
+        let (ctx, mut app, _dir) = app_in("app-clip-unmoved");
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        app.handle_action(&ctx, Action::Paste);
+        wait_paste(&ctx, &mut app);
+        assert!(app.clipboard.is_some());
+        assert_eq!(board.take_order(), None);
+    }
+
+    /// File Explorer leaves a cut of Lumen's on the clipboard once it moved the files.
+    #[test]
+    fn a_cut_another_app_moved_is_forgotten_before_new_files_take_its_names() {
+        for refocus in [true, false] {
+            let (ctx, mut app, dir) = app_in("app-clip-moved-elsewhere");
+            run_frame(&ctx, &mut app, vec![]);
+            let board = backend(&app);
+            pick(&mut app, &["a.txt", "b.txt"]);
+            app.handle_action(&ctx, Action::Cut);
+            board.take_order();
+            let seen = |app: &mut LumenApp| {
+                if refocus {
+                    run_frame(&ctx, app, vec![egui::Event::WindowFocused(true)]);
+                } else {
+                    app.handle_action(&ctx, Action::Reload);
+                    land(app);
+                }
+            };
+            std::fs::remove_file(dir.join("a.txt")).unwrap();
+            seen(&mut app);
+            assert_eq!((app.cut_paths().len(), board.take_order()), (2, None), "one is still there to paste");
+            std::fs::remove_file(dir.join("b.txt")).unwrap();
+            seen(&mut app);
+            assert_eq!(board.take_order(), Some(Order::Clear(Whose::Lumen)), "refocus: {refocus}");
+            std::fs::write(dir.join("a.txt"), "another file").unwrap();
+            assert!(app.cut_paths().is_empty() && !app.can_paste(), "refocus: {refocus}");
+        }
+    }
+
+    /// GNOME tells the selection again each time the window gets the focus.
+    #[test]
+    fn a_cut_told_again_while_it_is_pasted_is_still_taken_off() {
+        let (ctx, mut app, dir) = app_in("app-clip-told-again");
+        std::fs::write(dir.join("sub/a.txt"), "OLD").unwrap();
+        let board = backend(&app);
+        let cut = files(&[dir.join("a.txt")], Mode::Move);
+        another_app(&mut app, &board, cut.clone());
+        go_to(&ctx, &mut app, dir.join("sub"));
+        // The question about the taken name holds the paste.
+        app.handle_action(&ctx, Action::Paste);
+        another_app(&mut app, &board, Clipped::Reading);
+        let again = another_app(&mut app, &board, cut);
+        app.answer_dialog(&ctx, Confirm::Yes);
+        wait_paste(&ctx, &mut app);
+        assert_eq!(app.clipboard, None);
+        assert_eq!(board.take_order(), Some(Order::Clear(Whose::Other(again))), "the selection up now");
+        crate::fs::ops::tests::purge_trashed_from(&dir.join("sub"));
+    }
+
+    /// GNOME ignores a `Clear` while the window has no focus.
+    #[test]
+    fn a_pasted_cut_that_comes_back_is_taken_off_again() {
+        let (ctx, mut app, dir) = app_in("app-clip-comes-back");
+        let board = backend(&app);
+        let cut = files(&[dir.join("a.txt")], Mode::Move);
+        let first = another_app(&mut app, &board, cut.clone());
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        wait_paste(&ctx, &mut app);
+        assert_eq!(board.take_order(), Some(Order::Clear(Whose::Other(first))));
+        let back = another_app(&mut app, &board, cut.clone());
+        assert!(!app.can_paste(), "its files are gone");
+        assert_eq!(board.take_order(), Some(Order::Clear(Whose::Other(back))));
+        std::fs::write(dir.join("a.txt"), "NEW").unwrap();
+        another_app(&mut app, &board, cut);
+        assert!(app.can_paste(), "cut again, with files there again");
+        assert_eq!(board.take_order(), None);
+    }
+
+    /// B4: a clipboard manager that puts back whatever is emptied.
+    #[test]
+    fn a_pasted_cut_that_keeps_coming_back_is_cleared_twice_and_then_left() {
+        let (ctx, mut app, dir) = app_in("app-clip-restored-forever");
+        let board = backend(&app);
+        let cut = files(&[dir.join("a.txt")], Mode::Move);
+        another_app(&mut app, &board, cut.clone());
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        wait_paste(&ctx, &mut app);
+        assert!(board.take_order().is_some());
+        let mut cleared = 0;
+        for _ in 0..10 {
+            another_app(&mut app, &board, cut.clone());
+            cleared += usize::from(board.take_order().is_some());
+            assert!(!app.can_paste(), "nothing to paste all the same");
+        }
+        assert_eq!(cleared, 2);
+    }
+
+    #[test]
+    fn an_equal_looking_newer_cut_is_left_whole() {
+        for own in [true, false] {
+            let (ctx, mut app, dir) = app_in("app-clip-newer");
+            std::fs::write(dir.join("sub/a.txt"), "OLD").unwrap();
+            let board = backend(&app);
+            let cut = Clip { paths: vec![dir.join("a.txt")], mode: Mode::Move };
+            pick(&mut app, &["a.txt"]);
+            app.handle_action(&ctx, Action::Cut);
+            board.take_order();
+            go_to(&ctx, &mut app, dir.join("sub"));
+            // The question about the taken name holds the paste while the clipboard changes.
+            app.handle_action(&ctx, Action::Paste);
+            if own {
+                go_to(&ctx, &mut app, dir.clone());
+                pick(&mut app, &["a.txt"]);
+                app.handle_action(&ctx, Action::Cut);
+                board.take_order();
+            } else {
+                another_app(&mut app, &board, Clipped::Files(cut.clone()));
+            }
+            app.answer_dialog(&ctx, Confirm::Yes);
+            wait_paste(&ctx, &mut app);
+            assert!(!dir.join("a.txt").exists());
+            assert_eq!(app.clipboard, Some(cut), "own: {own}");
+            assert_eq!(board.take_order(), None, "own: {own}");
+            crate::fs::ops::tests::purge_trashed_from(&dir.join("sub"));
+        }
+    }
+
+    #[test]
+    fn a_selection_not_seen_yet_is_not_cleared_by_a_finished_cut_or_by_escape() {
+        let (ctx, mut app, dir) = app_in("app-clip-unseen");
+        let (_from, paths) = elsewhere("app-clip-unseen-from", &["x.txt"]);
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        go_to(&ctx, &mut app, dir.join("sub"));
+        app.handle_action(&ctx, Action::Paste);
+        post(&board, files(&paths, Mode::Move));
+        wait_paste(&ctx, &mut app);
+        assert_eq!(board.take_order(), None);
+        assert_eq!(app.clipboard, Some(Clip { paths: paths.clone(), mode: Mode::Move }));
+        land(&mut app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        post(&board, files(&paths, Mode::Move));
+        app.handle_action(&ctx, Action::Cancel);
+        assert_eq!(board.take_order(), None);
+        assert!(app.clipboard.is_some());
+    }
+
+    /// B1: a newer copy is only known to be on its way: no older cut is pasted
+    /// or cancelled, from the menus either.
+    #[test]
+    fn a_newer_selection_still_read_takes_lumens_cut_away() {
+        let (ctx, mut app, dir) = app_in("app-clip-newer-reading");
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        go_to(&ctx, &mut app, dir.join("sub"));
+        post(&board, Clipped::Reading);
+        app.take_news();
+        app.run_command(&ctx, Command::Paste);
+        app.run_waiting_paste(&ctx);
+        assert!(app.batch.is_none(), "it waits for the newer list");
+        app.handle_action(&ctx, Action::Cancel);
+        assert_eq!(board.take_order(), None, "nothing is emptied");
+        assert!(dir.join("a.txt").exists());
+    }
+
+    #[test]
+    fn escape_takes_lumens_cut_off_the_system_clipboard_but_leaves_another_apps() {
+        let (ctx, mut app, dir) = app_in("app-clip-escape");
+        let board = backend(&app);
+        pick(&mut app, &["a.txt"]);
+        app.handle_action(&ctx, Action::Cut);
+        board.take_order();
+        app.handle_action(&ctx, Action::Cancel);
+        assert_eq!((app.clipboard.is_none(), board.take_order()), (true, Some(Order::Clear(Whose::Lumen))));
+        assert!(app.tab.view.selected_entry().is_some());
+        another_app(&mut app, &board, files(&[dir.join("b.txt")], Mode::Move));
+        assert!(app.cut_paths().is_empty(), "another app's cut is not greyed");
+        app.handle_action(&ctx, Action::Cancel);
+        assert!(app.tab.view.selected_entry().is_none(), "Esc goes on to unselect");
+        assert!(app.clipboard.is_some());
+        assert_eq!(board.take_order(), None);
+    }
+
+    /// The patched egui-winit reads the clipboard's text for a Ctrl+V only
+    /// while `text_edit_focused`. That loses no paste: a field takes one from
+    /// the frame after it gets the keyboard, and it is then focused.
+    #[test]
+    fn a_field_takes_a_paste_only_once_it_has_the_keyboard() {
+        use egui::{Key, Modifiers};
+        let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let openers = [
+            ("path box", Key::L, Modifiers::COMMAND),
+            ("rename", Key::F2, Modifiers::NONE),
+            ("tab search", Key::A, Modifiers::COMMAND | Modifiers::SHIFT),
+            ("options", Key::Comma, Modifiers::COMMAND),
+            // On Windows it opens once the shell answers, not on the press.
+            #[cfg(not(windows))]
+            ("menu", Key::F10, Modifiers::SHIFT),
+        ];
+        fn has(shape: &egui::Shape, word: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(word),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has(shape, word)),
+                _ => false,
+            }
+        }
+        // A frame on a window of a real size; whether it drew `word`.
+        let shows = |ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>, word: &str| {
+            let mut frame = eframe::Frame::_new_kittest();
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)));
+            let input = egui::RawInput { screen_rect, events, ..Default::default() };
+            let output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            let shown = output.shapes.iter().any(|clipped| has(&clipped.shape, word));
+            output.drop_without_applying_deltas();
+            shown
+        };
+        for (field, key, modifiers) in openers {
+            for together in [true, false] {
+                let (ctx, mut app, _dir) = app_in("app-clip-field-focus");
+                shows(&ctx, &mut app, vec![], "");
+                pick(&mut app, &["a.txt"]);
+                shows(&ctx, &mut app, vec![], "");
+                assert!(!ctx.text_edit_focused(), "{field}");
+                let mut events = vec![egui::Event::ModifiersChanged(modifiers), press(key, modifiers)];
+                if together {
+                    events.push(egui::Event::Paste("zzz".into()));
+                }
+                shows(&ctx, &mut app, events, "");
+                assert!(ctx.text_edit_focused(), "{field}: asked for, and so read for");
+                if !together {
+                    shows(&ctx, &mut app, vec![egui::Event::ModifiersChanged(Modifiers::NONE), egui::Event::Paste("zzz".into())], "");
+                }
+                // Two frames: a box just opened may spend one measuring itself.
+                let shown = (0..2).any(|_| shows(&ctx, &mut app, vec![], "zzz"));
+                assert_eq!(shown, !together, "{field}, in the same frame: {together}");
+            }
+        }
+    }
+
+    #[test]
+    fn files_from_another_app_are_planned_like_lumens_own() {
+        let (ctx, mut app, dir) = app_in("app-clip-plan");
+        let board = backend(&app);
+        let paste = |app: &mut LumenApp, source: PathBuf, mode, into: PathBuf| {
+            another_app(app, &board, files(&[source], mode));
+            go_to(&ctx, app, into);
+            app.handle_action(&ctx, Action::Paste);
+            wait_paste(&ctx, app);
+            land(app);
+            (app.tab.view.error.take(), app.notice.take(), board.take_order())
+        };
+        let (error, ..) = paste(&mut app, dir.clone(), Mode::Copy, dir.join("sub"));
+        assert_eq!(error, Some(format!("Cannot paste “{}” into itself", file_name(&dir).unwrap())), "a parent of the destination");
+        let (error, ..) = paste(&mut app, dir.join("sub"), Mode::Move, dir.join("sub"));
+        assert_eq!(error.as_deref(), Some("Cannot paste “sub” into itself"), "the destination itself");
+        let (_, notice, order) = paste(&mut app, dir.join("a.txt"), Mode::Move, dir.clone());
+        assert_eq!(notice.as_deref(), Some("“a.txt” is already in this folder"));
+        assert_eq!(order, None, "still cut over there");
+        paste(&mut app, dir.join("a.txt"), Mode::Copy, dir.clone());
+        assert!(dir.join("a (copy).txt").exists(), "already there");
+        let (error, ..) = paste(&mut app, dir.join("gone"), Mode::Copy, dir.clone());
+        assert_eq!(error, Some(format!("No longer exists: {}", dir.join("gone").display())));
     }
 
     #[test]

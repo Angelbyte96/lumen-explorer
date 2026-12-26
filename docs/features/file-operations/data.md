@@ -4,6 +4,7 @@ owner: Angelbyte96
 sources:
   - src/fs/ops.rs
   - src/fs/transfer.rs
+  - src/clipboard.rs
   - src/recycle_bin.rs
   - src/ui/confirm.rs
   - src/menu.rs
@@ -16,7 +17,7 @@ status: current
 
 Las operaciones de archivos no tienen base de datos ni archivo de configuración propio: todo su estado vive en memoria dentro de `LumenApp` (`src/app.rs`) y se pierde al cerrar la ventana. Los únicos datos persistentes que tocan son los del sistema de archivos y de la papelera del sistema, que Lumen lee y modifica pero no define.
 
-> Inferred: el portapapeles de Lumen (`Clip`) no se guarda en disco. No hay ninguna referencia a él en `src/config.rs`; se confirma a medias con el comentario de `Clip`, "Lumen's own clipboard (not the system one)".
+> Inferred: el portapapeles de Lumen (`Clip`) no se guarda en disco. No hay ninguna referencia a él en `src/config.rs`. Mientras Lumen corre se comparte con el portapapeles del sistema a través de `clipboard::Board`.
 
 ## Modelo
 
@@ -64,12 +65,21 @@ erDiagram
 
 ## Diccionario de datos
 
-### Portapapeles y pegado (`src/app.rs`, `src/fs/transfer.rs`)
+### Portapapeles y pegado (`src/app.rs`, `src/clipboard.rs`, `src/fs/transfer.rs`)
 
 | Entidad.campo | Tipo | Significado | Valores válidos | Unidades / precisión | Escrito por |
 |---|---|---|---|---|---|
-| `Clip.paths` | `Vec<PathBuf>` | Entradas copiadas o cortadas | rutas de la selección al pulsar Ctrl+C / Ctrl+X | — | `LumenApp::set_clipboard` |
-| `Clip.mode` | `transfer::Mode` | Si el pegado copia o mueve | `Copy`, `Move` | — | `LumenApp::set_clipboard` |
+| `Clip.paths` | `Vec<PathBuf>` | Entradas copiadas o cortadas | rutas de la selección al pulsar Ctrl+C / Ctrl+X, o los archivos de otra app | — | `LumenApp::set_clipboard`, `take_news` |
+| `Clip.mode` | `transfer::Mode` | Si el pegado copia o mueve | `Copy`, `Move` | — | `LumenApp::set_clipboard`, `take_news` |
+| `LumenApp.clip_outside` | `bool` | El portapapeles es de otra app: un corte suyo no se atenúa, Esc no lo cancela y Lumen no lo vuelve a publicar | — | — | `set_clipboard`, `take_news` |
+| `LumenApp.clip_reading` | `bool` | La lista de archivos de otra app aún se está leyendo | — | — | `take_news`, `set_clipboard` |
+| `LumenApp.clip_id` | `u64` | Id de la última selección de otra app que avisó el backend | crece con cada cambio | — | `take_news` |
+| `LumenApp.waiting_paste` | `Option<(u64, PathBuf)>` | Pegado pedido mientras se leía la lista: id de la selección y carpeta | carpeta real | — | `paste_into`; lo consumen `run_waiting_paste`, `set_clipboard`, Esc y `take_news` (otra selección) |
+| `LumenApp.moved_away` | `Vec<PathBuf>` | Entradas del último pegado que las movió todas, para reconocer su corte si vuelve | — | — | `end_paste` |
+| `LumenApp.clears_left` | `u8` | Cuántas veces más se vacía ese corte si vuelve | 0–2 | veces | `end_paste`, `take_news` |
+| `LumenApp.batch_outside` | `bool` | `clip_outside` al empezar el lote: un corte de otra app avisado de nuevo cuenta como el mismo | — | — | `start_batch` |
+| `clipboard::Order` | enum | Lo que la ventana pide al backend: `Put` (siempre), `Rest` (solo si lo de Lumen sigue puesto), `Clear(Whose)` (solo si eso sigue puesto) | `Whose` = `Lumen` u `Other(id)` | — | `set_clipboard`, `end_paste`, `take_news`, Esc |
+| `LumenApp.clip_serial` / `batch_clip` | `u64` | Cuántas veces se fijó el portapapeles, y su valor al empezar el lote: distingue un corte de otro igual posterior | — | — | `set_clipboard`, `take_news` / `start_batch` |
 | `Batch.mode` | `Mode` | Modo del pegado en curso | `Copy`, `Move` | — | `LumenApp::start_batch` |
 | `Batch.dest` | `PathBuf` | Carpeta que estaba en pantalla al pulsar Ctrl+V; navegar después no la cambia | carpeta real (nunca un marcador, ver `places::is_marker`) | — | `start_batch` |
 | `Batch.sources` | `Vec<PathBuf>` | Todas las entradas del pegado; sirve para distinguir su corte de un portapapeles posterior | — | — | `start_batch`, leído en `end_paste` |

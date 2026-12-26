@@ -39,7 +39,7 @@ stateDiagram-v2
 
 | De | A | Disparador | Guarda | Código |
 |---|---|---|---|---|
-| Inactivo | Planificando | Ctrl+V (`Action::Paste`), `Command::Paste`, `Command::PasteInto` o una suelta (`drop_into`) | `paste_into`: destino no es marcador (`places::is_marker`) y `refuse_when_busy` es falso (ni `job` ni `batch`, si no error "Another operation is still running"); hay `Clip` (si no, aviso "Nothing to paste: Ctrl+C or Ctrl+X first"). `drop_into`: destino distinto de This PC, fuera de la papelera (error "Nothing can be dropped into the trash") y no ocupado | `LumenApp::paste_into`, `drop_into`, `start_batch` |
+| Inactivo | Planificando | Ctrl+V (`Action::Paste`), `Command::Paste`, `Command::PasteInto` o una suelta (`drop_into`) | `paste_into`: destino no es marcador (`places::is_marker`) y `refuse_when_busy` es falso (ni `job` ni `batch`, si no error "Another operation is still running"); hay `Clip` (si no, aviso "Nothing to paste: Ctrl+C or Ctrl+X first"; si la lista de otra app aún se lee, el pegado espera en `waiting_paste`). `drop_into`: destino distinto de This PC, fuera de la papelera (error "Nothing can be dropped into the trash") y no ocupado | `LumenApp::paste_into`, `drop_into`, `start_batch` |
 | Planificando | Corriendo | `transfer::plan` devuelve `Plan::Ready(target)` | — | `LumenApp::next_paste`, `start_job` |
 | Planificando | Planificando | `Plan::Nothing`: es un corte pegado en la carpeta donde ya vive | modo `Move` y misma carpeta (incluye bind mount e inodo igual, `same_entry`) | `next_paste` (`batch.in_place.push`) |
 | Planificando | Preguntando | `Plan::TargetExists` | — | `next_paste` guarda `Dialog::Paste` en `batch.parked`; `raise_parked_question` lo muestra cuando `keys_taken()` es falso |
@@ -50,7 +50,7 @@ stateDiagram-v2
 | Corriendo | Planificando | El trabajo termina `Ok(Outcome::Done)` | — | `finish_job` (guarda `landed`) → `next_paste` |
 | Corriendo | Planificando | `Ok(Outcome::Cancelled)` o `Err(_)` | — | `finish_job` vacía la cola (aviso "Copy cancelled" / "Move cancelled", o el error), y `next_paste` cierra |
 | Corriendo | Corriendo | Esc | solo si ni filtro, ni selección múltiple, ni cuenta Alt+R, ni listado plano lo absorben primero | `Action::Cancel` / `CancelHeld` → `cancel_job` (marca la bandera y vacía `batch.queue`) |
-| Terminando | Inactivo | — | — | `end_paste`: limpia el portapapeles si el corte ya se movió y relista (`reload_changed`) salvo que haya una navegación en vuelo |
+| Terminando | Inactivo | — | — | `end_paste`: actualiza el portapapeles si el corte se movió y relista (`reload_changed`) salvo que haya una navegación en vuelo |
 
 ## Trabajo de transferencia (`transfer::Job`)
 
@@ -124,7 +124,16 @@ stateDiagram-v2
     Copiado --> Cortado: Ctrl+X con seleccion
     Cortado --> Copiado: Ctrl+C con seleccion
     Copiado --> Copiado: pegado, se conserva
-    Cortado --> Vacio: Esc, aviso Cut cancelled
+    Vacio --> Leyendo: otra app pone archivos
+    Copiado --> Leyendo: otra app pone archivos
+    Cortado --> Leyendo: otra app pone archivos
+    Leyendo --> Copiado: llega la lista, copia
+    Leyendo --> Cortado: llega la lista, corte
+    Leyendo --> Vacio: no habia archivos
+    Leyendo --> Leyendo: otra seleccion, se descarta el pegado en espera
+    Copiado --> Vacio: otra app pone texto u otra cosa
+    Cortado --> Vacio: otra app pone texto u otra cosa
+    Cortado --> Vacio: Esc (corte de Lumen), aviso Cut cancelled
     Cortado --> Vacio: end_paste, todo lo cortado ya se movio
     Cortado --> Cortado: end_paste, quedan entradas que existen
 ```
@@ -132,8 +141,13 @@ stateDiagram-v2
 | De | A | Disparador | Guarda | Código |
 |---|---|---|---|---|
 | Vacío / Copiado / Cortado | Copiado / Cortado | `Action::Copy` / `Action::Cut`, `Command::Copy` / `Command::Cut` | selección no vacía (`set_clipboard` no hace nada con selección vacía) | `LumenApp::set_clipboard` |
-| Cortado | Vacío | `Action::Cancel` | no hay filtro, selección múltiple, cuenta ni listado plano que absorban primero, y no hay `job` en curso (con un `job`, Esc lo cancela en su lugar) | `handle_action` (rama `Action::Cancel`) |
-| Cortado | Vacío o Cortado | Fin del pegado | solo si `clip.paths == batch.sources` (un Ctrl+C o Ctrl+X posterior queda intacto); se retiran las rutas que ya no existen (`fs::ops::exists`) | `LumenApp::end_paste` |
+| Cortado | Vacío | `Action::Cancel` | el corte es de Lumen (no `clip_outside`); no hay filtro, selección múltiple, cuenta, listado plano ni pegado en espera que absorban primero, y no hay `job` en curso (con un `job`, Esc lo cancela en su lugar); publica `Order::Clear(Whose::Lumen)`, que el backend cumple solo si lo de Lumen sigue puesto | `handle_action` (rama `Action::Cancel`) |
+| Cortado | Vacío o Cortado | Fin del pegado | solo si el portapapeles sigue siendo ese corte: mismas rutas y `clip_serial == batch_clip` (un corte de Lumen posterior, aunque igual, queda intacto). Excepción: si el pegado era de un corte de otra app y lo que hay ahora es de otra app con las mismas rutas, cuenta como el mismo (GNOME vuelve a avisar la selección al recibir el foco). Se retiran las rutas que ya no existen (`fs::ops::exists`). Sin ninguna, publica `Order::Clear`; si quedan menos, un corte de Lumen se publica de nuevo (`Order::Rest`) y uno de otra app solo se recorta en Lumen | `LumenApp::end_paste` |
+| Vacío | Vacío | Vuelve un corte ya pegado cuyos archivos no existen (un gestor de portapapeles lo repone) | publica `Order::Clear(Whose::Other(id))` como mucho dos veces por pegado (`clears_left`); después solo no hay nada que pegar | `LumenApp::take_news` |
+
+Un corte de Lumen cuyos archivos ya no existen (otra app lo pegó y lo dejó en el portapapeles, como el Explorador) se olvida al volver el foco a la ventana o al leerse la carpeta (`drop_gone_cut`), así unos archivos nuevos con esos nombres no quedan cortados.
+
+Lo que pone otra app llega por `Board::news` una vez por cuadro (`LumenApp::take_news`), sea cual sea el estado, y no toca un lote en curso. Gana lo último copiado. Cada selección de otra app trae un id propio, y el backend avisa `Reading` en cuanto cambia el dueño, antes de pedirle nada. Un pegado pedido mientras se lee solo se ejecuta con la lista de esa selección; si otra ocupa su lugar se descarta con el aviso `Paste cancelled: press Ctrl+V again`. `Order::Put` siempre se cumple; `Order::Rest` y `Order::Clear` solo si aquello sobre lo que actúan sigue puesto cuando el backend actúa.
 
 Una soltada (`drop_into`) deja el portapapeles como estaba (`src/app.rs`, test `a_drop_moves_into_the_folder_and_leaves_the_clipboard_alone`).
 

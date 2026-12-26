@@ -19,6 +19,9 @@ mod format;
 mod icon_names;
 #[cfg(not(windows))]
 mod icon_theme;
+mod clipboard;
+#[cfg(target_os = "linux")]
+mod file_clip;
 mod fs;
 mod i18n;
 mod input;
@@ -33,9 +36,15 @@ mod portal;
 #[cfg(target_os = "linux")]
 mod tailscale;
 #[cfg(target_os = "linux")]
+mod wayland_clipboard;
+#[cfg(target_os = "linux")]
 mod wayland_dnd;
 #[cfg(target_os = "linux")]
+mod x11_clipboard;
+#[cfg(target_os = "linux")]
 mod x11_dnd;
+#[cfg(windows)]
+mod windows_clipboard;
 #[cfg(windows)]
 mod windows_drag;
 #[cfg(windows)]

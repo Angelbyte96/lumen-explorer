@@ -3,7 +3,8 @@
 # and memory figures.
 # Only by hand: Actions tab -> "Windows UI check" -> Run workflow, on any branch.
 # Then open the run -> Artifacts -> windows-ui-check, and look at the screenshots:
-# a green run only says that Lumen started, never closed by itself and quit on Alt+F4.
+# a green run only says that Lumen started, never closed by itself and quit on Alt+F4,
+# and that files copied and cut went both ways between Lumen and File Explorer.
 name: Windows UI check
 
 on:
@@ -62,6 +63,10 @@ jobs:
         env:
           MEMORY: ${{ inputs.memory }}
         run: scripts\windows-ui-check\drive.ps1
+      - name: Copy, cut and paste with File Explorer
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\clipboard.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:

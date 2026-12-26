@@ -17,13 +17,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
-use windows::Win32::Foundation::{HWND, POINT, POINTL};
+use windows::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, POINT, POINTL};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl,
     RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows::core::{Ref, implement};
 
 use crate::drag::{Drag, Keys};
@@ -175,7 +177,6 @@ fn aimed(ctx: &egui::Context, at: egui::Pos2, keys: Keys, paths: &[PathBuf]) -> 
 
 /// The paths of `object`'s file drop (`CF_HDROP`), none if it has none.
 fn file_drop(object: &IDataObject) -> Vec<PathBuf> {
-    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
     let format = FORMATETC {
         cfFormat: CF_HDROP.0,
         ptd: std::ptr::null_mut(),
@@ -186,17 +187,43 @@ fn file_drop(object: &IDataObject) -> Vec<PathBuf> {
     // SAFETY: the medium is read while held and released once.
     unsafe {
         let Ok(mut medium) = object.GetData(&format) else { return Vec::new() };
-        let drop = HDROP(medium.u.hGlobal.0);
-        let count = DragQueryFileW(drop, u32::MAX, None);
-        let paths = (0..count)
-            .map(|i| {
-                let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
-                let len = DragQueryFileW(drop, i, Some(&mut name)) as usize;
-                PathBuf::from(String::from_utf16_lossy(&name[..len]))
-            })
+        let paths = drop_names(HDROP(medium.u.hGlobal.0))
+            .map(|name| PathBuf::from(String::from_utf16_lossy(&name)))
             .collect();
         ReleaseStgMedium(&mut medium);
         paths
+    }
+}
+
+/// The names in a file drop.
+///
+/// # Safety
+/// `drop` is a `CF_HDROP` block, alive while the iterator is.
+pub(crate) unsafe fn drop_names(drop: HDROP) -> impl Iterator<Item = Vec<u16>> {
+    // SAFETY: the caller's block; the name's buffer is as long as it asked for.
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+    (0..count).map(move |i| unsafe {
+        let mut name = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+        let len = DragQueryFileW(drop, i, Some(&mut name)) as usize;
+        name.truncate(len);
+        name
+    })
+}
+
+/// A moveable global block holding `bytes`, to hand to the clipboard or a data
+/// object; the caller frees it if that refuses it.
+pub(crate) fn global_block(bytes: &[u8]) -> Option<HGLOBAL> {
+    // SAFETY: a new block at least as long as `bytes`, filled while locked.
+    unsafe {
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+        let at = GlobalLock(handle);
+        if at.is_null() {
+            let _ = GlobalFree(Some(handle));
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(handle);
+        Some(handle)
     }
 }
 
@@ -205,21 +232,12 @@ fn file_drop(object: &IDataObject) -> Vec<PathBuf> {
 /// deletes the originals, which Lumen's move may still be copying.
 /// Whether the dragging app took the word: without it, the drop must not move.
 fn moved_here(object: &IDataObject) -> bool {
-    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::core::w;
-    // SAFETY: a moveable block of four bytes, filled while locked, and handed
-    // to the dragging app's data object, which releases it.
+    let Some(handle) = global_block(&DROPEFFECT_NONE.0.to_le_bytes()) else { return false };
+    // SAFETY: the block is handed to the dragging app's data object, which
+    // releases it.
     unsafe {
-        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>()) else { return false };
-        let at = GlobalLock(handle);
-        if at.is_null() {
-            let _ = GlobalFree(Some(handle));
-            return false;
-        }
-        at.cast::<u32>().write(DROPEFFECT_NONE.0);
-        let _ = GlobalUnlock(handle);
         let format = FORMATETC {
             cfFormat: RegisterClipboardFormatW(w!("Performed DropEffect")) as u16,
             ptd: std::ptr::null_mut(),
@@ -460,7 +478,6 @@ mod tests {
     /// The "Performed DropEffect" `object` was told, if any.
     fn performed(object: &IDataObject) -> Option<u32> {
         use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
-        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
         use windows::core::w;
         // SAFETY: the medium is read while held and released once.
         unsafe {
