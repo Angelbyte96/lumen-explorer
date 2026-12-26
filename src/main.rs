@@ -31,6 +31,8 @@ mod ui;
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(target_os = "linux")]
+mod tailscale;
+#[cfg(target_os = "linux")]
 mod wayland_dnd;
 #[cfg(target_os = "linux")]
 mod x11_dnd;

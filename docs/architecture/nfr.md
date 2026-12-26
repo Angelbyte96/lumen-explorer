@@ -36,7 +36,7 @@ Lumen es una aplicación de escritorio de un solo usuario: no tiene SLO de dispo
 | Throughput de copia | TBD (owner: Angelbyte96) | — | — | sin medición registrada |
 | Retención de datos | No aplica; lo guardado es solo configuración local ([config.md](../operations/config.md)) | — | — | `visited` conserva como máximo 200 carpetas (`src/places.rs:VISIT_LIMIT`) |
 | Copias de seguridad (RPO/RTO) | No aplica | — | — | — |
-| Privacidad | Sin telemetría ni comprobación de actualizaciones | — | `README.md`: "Code signing policy" | `Cargo.lock` no contiene cliente HTTP ni TLS (`reqwest`, `ureq`, `hyper`, `rustls`, `openssl`); `zbus` solo habla con el bus de sesión local |
+| Privacidad | Sin telemetría ni comprobación de actualizaciones | — | `README.md`: "Code signing policy" | `Cargo.lock` no contiene cliente HTTP ni TLS (`reqwest`, `ureq`, `hyper`, `rustls`, `openssl`); `zbus` solo habla con el bus de sesión local. "Send with Tailscale" envía archivos solo a pedido, a través de la CLI `tailscale` |
 
 ## Plataformas soportadas
 

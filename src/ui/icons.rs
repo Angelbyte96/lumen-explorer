@@ -356,6 +356,10 @@ pub fn menu_icon(painter: &egui::Painter, rect: Rect, icon: crate::menu::MenuIco
             frame(0.1, 0.58, 0.42, 0.9);
             frame(0.58, 0.58, 0.9, 0.9);
         }
+        I::Send => {
+            line(&[(0.1, 0.45), (0.9, 0.1), (0.6, 0.9), (0.45, 0.58), (0.1, 0.45)]);
+            line(&[(0.45, 0.58), (0.9, 0.1)]);
+        }
         I::NewTab => {
             frame(0.1, 0.2, 0.9, 0.85);
             line(&[(0.1, 0.38), (0.9, 0.38)]);

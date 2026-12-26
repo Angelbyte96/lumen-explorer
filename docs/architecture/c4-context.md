@@ -39,7 +39,7 @@ flowchart LR
     shell["Escritorio y shell<br/>Abrir con la app por defecto,<br/>menú contextual (Windows)"]
     bus["Bus de sesión D-Bus<br/>FileManager1 y portal de documentos<br/>(solo Linux)"]
     win["Servidor gráfico<br/>Wayland, X11, Windows<br/>arrastrar y soltar"]
-    tools["Herramientas del sistema<br/>pdftoppm, ffmpeg, heif-thumbnailer,<br/>gio, gdbus, gsettings"]
+    tools["Herramientas del sistema<br/>pdftoppm, ffmpeg, heif-thumbnailer,<br/>gio, gdbus, gsettings, tailscale"]
     reg["Configuración de usuario del SO<br/>HKCU, accesos, mimeapps.list, PATH"]
     gh["GitHub Releases<br/>(distribución)"]
 
@@ -49,7 +49,7 @@ flowchart LR
     lumen -->|"Abre archivos, menú del shell"| shell
     lumen -->|"Sirve FileManager1, abre transferencias"| bus
     lumen -->|"Arrastra y recibe archivos"| win
-    lumen -->|"Procesos hijo con límite de tiempo"| tools
+    lumen -->|"Procesos hijo"| tools
     lumen -->|"Setup escribe interruptores"| reg
     usuario -->|"Descarga e instala"| gh
 ```
@@ -61,7 +61,7 @@ flowchart LR
 | Escritorio y shell | Abrir un archivo con su aplicación por defecto; menú contextual del shell | `open` en Linux, `ShellExecuteExW` y COM en Windows (`src/fs/ops.rs:open_with_default_app`, `src/shell_menu.rs`) | — |
 | Bus de sesión D-Bus (Linux) | Recibe llamadas de otras apps y entrega archivos a apps en sandbox | `src/file_manager1.rs`, `src/portal.rs` (`zbus`) | — |
 | Servidor gráfico | Entrega y recibe archivos arrastrados | `src/wayland_dnd.rs`, `src/windows_drag.rs`, `src/ui/dnd.rs` | — |
-| Herramientas del sistema | Vistas previas de PDF, vídeo y HEIC/AVIF; temas de iconos; terminal | Procesos hijo (`src/fs/preview.rs:run_for`, `src/fs/video.rs`, `src/fs/heif.rs`, `src/apps.rs`) | — |
+| Herramientas del sistema | Vistas previas de PDF, vídeo y HEIC/AVIF; temas de iconos; terminal; envío de archivos por Tailscale | Procesos hijo (`src/fs/preview.rs:run_for`, `src/fs/video.rs`, `src/fs/heif.rs`, `src/apps.rs`, `src/tailscale.rs`) | — |
 | Configuración de usuario del SO | Lo que modifica Lumen Setup | `src/setup/linux.rs`, `src/setup/windows.rs` | — |
 | GitHub Releases | Único canal de distribución de binarios | `.github/workflows/release.yml`; ver [deployment.md](deployment.md) | Angelbyte96 |
 

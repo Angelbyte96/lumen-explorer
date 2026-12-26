@@ -9,6 +9,7 @@ sources:
   - src/drag.rs
   - src/shell_menu.rs
   - src/apps.rs
+  - src/tailscale.rs
   - src/open_here.rs
   - src/fs/**
   - src/setup/**
@@ -127,6 +128,7 @@ Archivos hostiles pueden intentar agotar memoria o tiempo, o explotar un decodif
 | E | Abrir con doble clic un `.exe`, `.bat`… descargado | En Windows `open_with_default_app` usa `ShellExecuteExW` como el Explorador: el aviso de zona se omite solo si `AssocIsDangerous` dice que el tipo es seguro (`skip_zone_check`); un archivo sin extensión, con punto o espacio final o con `:` conserva la comprobación (`assoc_key`) | Ninguna conocida |
 | E | En Linux abrir un ejecutable o `.desktop` descargado | `open_with_default_app` delega en el crate `open` (`open::that_detached`) | > Inferred: Lumen no añade una comprobación equivalente a la de Windows; el comportamiento es el del escritorio. TBD (owner: Angelbyte96) |
 | E | "Abrir con" ejecuta un `.desktop` de una carpeta controlada por otro | `apps_for` solo lee archivos de las carpetas XDG (`XDG_DATA_HOME`, `XDG_DATA_DIRS`) "sin ejecutar nada"; ejecutar es `gio launch <desktop> <archivo>` (`open_with`) con la ruta como argumento aparte, no por shell | Si un atacante controla `XDG_DATA_DIRS` o una carpeta de aplicaciones del usuario ya tiene el mismo poder que el usuario |
+| I / T | "Send with Tailscale" manda un archivo a quien no corresponde, o un nombre se lee como opción | Solo a pedido y a dispositivos que Tailscale acepta como destino; el destino es la IP, no el nombre visible; los archivos van sin shell y tras `--`; el submenú abierto no se reordena (`src/tailscale.rs`, `Menu::set_send_items`) | `tailscale` se resuelve por el `PATH` del propio usuario; sin acción |
 | E | Variable `TERMINAL` apunta a un programa del atacante | `open_terminal` prueba `$TERMINAL` primero y lo ejecuta sin shell, con la carpeta como directorio de trabajo | Entorno del propio usuario; sin acción |
 | E | En Windows `powershell.exe` o `wt.exe` se resuelven desde la carpeta del `.exe` (descargas) | `open_here.rs:consoles` usa rutas completas desde `%LOCALAPPDATA%` y `%SystemRoot%` (comentario del código) | Ninguna conocida |
 
