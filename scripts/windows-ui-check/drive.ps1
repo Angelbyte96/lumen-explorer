@@ -26,8 +26,8 @@ if ($p.ExitCode) { throw "Lumen quit with an error: $($p.ExitCode)" }
 # C: memory, against the latest release. Lumen frees the search index 5 minutes
 # after the path box closes, hence the long wait.
 if ($env:MEMORY -eq 'false') { return }
-$p = Open old "$s" ''; Start-Sleep 45; Mem $p "$env:OLD, open 50 s"; Close-It $p
-$p = Open new "$s" ''; Start-Sleep 45; Mem $p 'new, open 50 s'
+$p = Open old "$s" ''; Start-Sleep 45; Mem $p "$env:OLD, open 45 s"; Close-It $p
+$p = Open new "$s" ''; Start-Sleep 45; Mem $p 'new, open 45 s'
 Keys '^l'; Keys 'deep'; Shot c1-search-early; Start-Sleep 40; Shot c2-search-40s-later; Mem $p 'new, path box open 40 s'
 Keys '{ESC}'; Keys '{ESC}'; $t = Get-Date; Shot c3-closed
 Start-Sleep 270; Mem $p ("new, {0:n0} s after closing" -f ((Get-Date) - $t).TotalSeconds)
