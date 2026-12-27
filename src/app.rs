@@ -1970,9 +1970,6 @@ impl LumenApp {
     /// Load On Startup says (the last session's tabs, home, or a chosen
     /// folder); `home` stands in for folders that are gone.
     pub fn start(ctx: &egui::Context, start: Start, home: &Path, log: bool, settings: Settings) -> Self {
-        // The layout marked active belongs to the session it was saved with.
-        let last_session = start == Start::Restore && settings.config.behavior.startup == Startup::LastSession;
-        let active_layout = settings.config.layout.clone().filter(|_| last_session);
         let (tabs, active) = match start {
             Start::Folder(path) => (vec![path], 0),
             Start::Restore => match &settings.config.behavior.startup {
@@ -2003,7 +2000,6 @@ impl LumenApp {
             .map(|(i, path)| (i != active).then(|| Tab::new(path.clone(), Some(&app.tab), log)))
             .collect();
         app.active = active;
-        app.active_layout = active_layout;
         app
     }
 
@@ -2030,7 +2026,6 @@ impl LumenApp {
             column_order: self.column_order,
             tabs: if with_window { self.session().0 } else { self.saved.tabs.clone() },
             active_tab: if with_window { self.session().1 } else { self.saved.active_tab },
-            layout: if with_window { self.active_layout.clone() } else { self.saved.layout.clone() },
             visited: if with_window { self.visits.list().to_vec() } else { self.saved.visited.clone() },
             folder_views: self.folder_views.clone(),
             schemes: self.schemes,
@@ -2053,7 +2048,7 @@ impl LumenApp {
         let merged = Config::load(&path).and_then(|disk| {
             let mut merged = Config::merge(&disk, &self.saved, &settings);
             if with_window {
-                (merged.tabs, merged.active_tab, merged.layout) = (settings.tabs.clone(), settings.active_tab, settings.layout.clone());
+                (merged.tabs, merged.active_tab) = (settings.tabs.clone(), settings.active_tab);
             }
             merged.save(&path).map(|()| merged)
         });
@@ -3611,7 +3606,12 @@ impl LumenApp {
         let layout = Layout { name, window: self.window, maximized: self.maximized, active: self.active, tabs: tabs.collect() };
         match layouts::save(&path, layout) {
             Ok(saved) => {
-                self.notice = Some(if saved.updated { tr!("Layout “{0}” updated", saved.name) } else { tr!("Layout “{0}” saved", saved.name) });
+                let done = if saved.updated { tr!("Layout “{0}” updated", saved.name) } else { tr!("Layout “{0}” saved", saved.name) };
+                self.notice = Some(match saved.omitted {
+                    0 => done,
+                    1 => tr!("{0}; 1 tab could not be kept", done),
+                    n => tr!("{0}; {1} tabs could not be kept", done, n),
+                });
                 self.active_layout = Some(saved.name);
             }
             Err(err) => self.tab.view.error = Some(tr!("Cannot save layouts: {0}", err)),
@@ -3627,7 +3627,11 @@ impl LumenApp {
                 self.notice = Some(tr!("Layout “{0}” deleted", name));
                 self.open_load_box();
             }
-            Err(err) => self.tab.view.error = Some(tr!("Cannot save layouts: {0}", err)),
+            Err(err) => {
+                // The list comes back too; the delete's own error goes last.
+                self.open_load_box();
+                self.tab.view.error = Some(tr!("Cannot save layouts: {0}", err));
+            }
         }
     }
 
@@ -14209,25 +14213,93 @@ mod tests {
     }
 
     #[test]
-    fn the_active_layout_is_kept_for_the_restored_session_alone() {
+    fn the_active_layout_is_forgotten_on_closing() {
         let (ctx, mut app, dir) = layouts_app("app-layout-restart");
         through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Work");
         app.save_settings(true);
+        let written = std::fs::read_to_string(dir.join("config")).unwrap();
+        assert!(!written.contains("layout ="), "{written}");
+        // A restored session has no searches: updating from it would erase the saved ones.
         let config = Config::load(&dir.join("config")).unwrap();
-        assert_eq!(config.layout.as_deref(), Some("Work"));
-        let started = |start: Start, startup: Startup| {
-            let mut config = config.clone();
-            config.behavior.startup = startup;
-            LumenApp::start(&ctx, start, &dir, false, Settings { config, path: None, error: None }).active_layout
-        };
-        assert_eq!(started(Start::Restore, Startup::LastSession).as_deref(), Some("Work"));
-        assert_eq!(started(Start::Restore, Startup::Home), None);
-        assert_eq!(started(Start::Restore, Startup::Folder(dir.clone())), None);
-        assert_eq!(started(Start::Folder(dir.clone()), Startup::LastSession), None);
-        app.handle_layout(&ctx, LayoutEvent::Delete("Work".into()));
+        let settings = Settings { config, path: Some(dir.join("config")), error: None };
+        let mut restarted = LumenApp::start(&ctx, Start::Restore, &dir, false, settings);
+        assert_eq!(restarted.active_layout, None);
+        restarted.handle_menu(&ctx, AppMenuEvent::LoadLayout);
+        window_frame(&ctx, &mut restarted, vec![]);
+        let texts = window_frame(&ctx, &mut restarted, vec![]);
+        assert!(texts.iter().any(|t| t == "Work") && !texts.iter().any(|t| t == "Active"), "{texts:?}");
+    }
+
+    /// Enter going down, or repeating while held; no release.
+    fn enter_down(repeat: bool) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::NONE }]
+    }
+
+    #[test]
+    fn an_enter_held_since_the_question_or_the_menu_loads_nothing() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-held-enter");
+        put_layout(&dir, "A", vec![kept(dir.join("sub"), "", &[])], 0);
+        put_layout(&dir, "B", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.handle_layout(&ctx, LayoutEvent::Delete("A".into()));
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, enter_down(false));
+        assert_eq!(stored(&dir).len(), 1, "that Enter answered the question");
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, enter_down(true));
+        }
+        assert!(app.layout_box.is_open());
+        assert_eq!(app.tab_folders(), std::slice::from_ref(&dir));
+        window_frame(&ctx, &mut app, tap(egui::Key::Escape));
+
+        let (ctx, mut app, dir) = layouts_app("app-layout-held-menu-enter");
+        put_layout(&dir, "A", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.handle_action(&ctx, Action::AppMenu);
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, tap(egui::Key::ArrowDown));
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, enter_down(false));
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, enter_down(true));
+        }
+        assert!(app.layout_box.is_open(), "Load Layout opened and nothing was chosen in it");
+        assert_eq!(app.tab_folders(), [dir]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tabs_that_cannot_be_kept_are_told() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-omitted");
+        let bad = dir.join("bad\nname");
+        std::fs::create_dir(&bad).unwrap();
+        app.new_tab_at(&ctx, bad.clone());
+        land(&mut app);
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "W");
+        assert_eq!(app.notice.as_deref(), Some("Layout “W” saved; 1 tab could not be kept"));
+        app.new_tab_at(&ctx, bad);
+        land(&mut app);
+        app.handle_layout(&ctx, LayoutEvent::Save("W".into()));
+        assert_eq!(app.notice.as_deref(), Some("Layout “W” updated; 2 tabs could not be kept"));
+        assert_eq!(stored(&dir)[0].tabs, [kept(dir, "", &[])]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_that_fails_brings_the_list_back_with_its_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (ctx, mut app, dir) = app_in("app-layout-delete-fails");
+        let settings = dir.join("settings");
+        std::fs::create_dir(&settings).unwrap();
+        app.config_path = Some(settings.join("config"));
+        put_layout(&settings, "Kept", vec![kept(dir.clone(), "", &[])], 0);
+        let before = std::fs::read(settings.join("layouts")).unwrap();
+        app.handle_layout(&ctx, LayoutEvent::Delete("Kept".into()));
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o500)).unwrap();
         app.answer_dialog(&ctx, Confirm::Yes);
-        app.save_settings(true);
-        assert_eq!(Config::load(&dir.join("config")).unwrap().layout, None);
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(app.layout_box.is_open());
+        let error = app.tab.view.error.clone().unwrap_or_default();
+        assert!(error.starts_with("Cannot save layouts: "), "{error}");
+        assert_eq!(std::fs::read(settings.join("layouts")).unwrap(), before);
     }
 
     #[test]

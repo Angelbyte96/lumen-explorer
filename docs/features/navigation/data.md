@@ -212,12 +212,14 @@ Las claves de Opciones (`load_on_startup`, `new_tab_show`, `character_key_action
 
 ## Archivo de diseños
 
-`layouts`, junto a `config`: líneas `clave = valor`; las desconocidas y las rotas se ignoran, y se toleran la marca de orden de bytes y los bytes que no son UTF-8 (`src/layouts.rs:parse`).
+`layouts`, junto a `config`: líneas `clave = valor` en UTF-8, con o sin marca de orden de bytes. Un archivo que no es UTF-8 es un error de lectura y no se sobrescribe (`src/layouts.rs:read`). Las líneas desconocidas y las rotas se ignoran (`parse`).
+
+Si el archivo tenía algo que la lectura no conserva (una línea desconocida o rota, una clave repetida, un diseño sin pestañas), la siguiente escritura copia antes el archivo anterior a `layouts.bak`, y no escribe nada si la copia falla. Las líneas en blanco y las que empiezan por `#` no cuentan.
 
 | Clave | Pertenece a | Valor |
 |---|---|---|
-| `layout` | inicia un diseño | Nombre: una línea, sin espacios en los extremos, único sin distinguir mayúsculas |
-| `window` | diseño | `ANCHOxALTO` sin zoom (opcional) |
+| `layout` | inicia un diseño | Nombre: una línea, sin espacios en los extremos, único sin distinguir mayúsculas; uno que repite otro anterior se lee como «NOMBRE (2)», «NOMBRE (3)»… |
+| `window` | diseño | `ANCHOxALTO` sin zoom (opcional); no menor que el mínimo de la ventana |
 | `maximized` | diseño | `true` o `false` |
 | `active_tab` | diseño | Índice de la pestaña en pantalla |
 | `tab` | inicia una pestaña | Ruta de la carpeta |

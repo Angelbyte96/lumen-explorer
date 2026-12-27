@@ -33,8 +33,6 @@ pub struct Config {
     /// one on screen: what `--restore` opens.
     pub tabs: Vec<PathBuf>,
     pub active_tab: usize,
-    /// The name of the layout last loaded or saved in that window.
-    pub layout: Option<String>,
     /// The list's column widths, in the list's column order.
     pub columns: Widths,
     /// Which of the list's columns are shown.
@@ -67,7 +65,6 @@ impl Default for Config {
             view: ViewSize::default(),
             tabs: Vec::new(),
             active_tab: 0,
-            layout: None,
             columns: DEFAULT_WIDTHS,
             shown_columns: ALL_SHOWN,
             column_order: DEFAULT_ORDER,
@@ -104,7 +101,6 @@ impl Config {
                 "bookmark" if !value.is_empty() => config.bookmarks.push(PathBuf::from(value)),
                 "tab" if !value.is_empty() => config.tabs.push(PathBuf::from(value)),
                 "active_tab" => config.active_tab = value.parse().unwrap_or(config.active_tab),
-                "layout" if !value.is_empty() => config.layout = Some(value.to_owned()),
                 "columns" => config.columns = parse_widths(value).unwrap_or(config.columns),
                 "hidden_columns" => config.shown_columns = parse_hidden(value),
                 "column_order" => config.column_order = parse_order(value).unwrap_or(config.column_order),
@@ -262,9 +258,6 @@ impl Config {
                 text += &format!("tab = {path}\n");
             }
             text += &format!("active_tab = {}\n", self.active_tab);
-            if let Some(name) = self.layout.as_deref().and_then(one_line_value) {
-                text += &format!("layout = {name}\n");
-            }
         }
         for visit in &self.visited {
             if let Some(path) = one_line(&visit.path) {
@@ -404,8 +397,8 @@ impl Config {
         }
         merge_list(&mut merged.appearance.custom_fonts, &before.appearance.custom_fonts, &after.appearance.custom_fonts);
         merge_list(&mut merged.appearance.custom_inspector_fonts, &before.appearance.custom_inspector_fonts, &after.appearance.custom_inspector_fonts);
-        if (&before.tabs, before.active_tab, &before.layout) != (&after.tabs, after.active_tab, &after.layout) {
-            (merged.tabs, merged.active_tab, merged.layout) = (after.tabs.clone(), after.active_tab, after.layout.clone());
+        if (&before.tabs, before.active_tab) != (&after.tabs, after.active_tab) {
+            (merged.tabs, merged.active_tab) = (after.tabs.clone(), after.active_tab);
         }
         if before.visited != after.visited {
             merged.visited = merge_visits(&disk.visited, &after.visited);
@@ -715,7 +708,6 @@ mod tests {
             view: ViewSize::new(65),
             tabs: vec![PathBuf::from("/home/u"), PathBuf::from("/srv/my files")],
             active_tab: 1,
-            layout: Some("My = work".into()),
             columns: [250.0, 90.0, 140.0, 55.0, 60.0, 95.0],
             shown_columns: [true, false, true, true, false, true],
             column_order: [1, 0, 2, 3, 5, 4],
@@ -1060,20 +1052,6 @@ bookmark =
     #[test]
     fn a_byte_order_mark_does_not_hide_the_first_line() {
         assert!(!Config::parse("\u{feff}sidebar = false\n").sidebar);
-    }
-
-    #[test]
-    fn the_active_layout_is_written_and_merged_as_the_tabs_are() {
-        let named = |name: &str| Config { tabs: vec!["/a".into()], layout: Some(name.into()), ..Config::default() };
-        assert_eq!(Config::parse(&named("My work").to_text()), named("My work"));
-        assert_eq!(Config::parse("layout =\n").layout, None);
-        let no_tabs = Config { layout: Some("W".into()), ..Config::default() };
-        assert!(!no_tabs.to_text().contains("layout ="), "with the tabs alone");
-        let (disk, before) = (named("Other window"), named("Mine"));
-        assert_eq!(Config::merge(&disk, &before, &before).layout.as_deref(), Some("Other window"), "nothing changed here");
-        assert_eq!(Config::merge(&disk, &before, &named("New")).layout.as_deref(), Some("New"));
-        let deleted = Config { layout: None, ..before.clone() };
-        assert_eq!(Config::merge(&disk, &before, &deleted).layout, None);
     }
 
     #[cfg(unix)]

@@ -47,6 +47,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Layout “{0}” saved", "Diseño “{0}” guardado"),
     ("Layout “{0}” updated", "Diseño “{0}” actualizado"),
     ("Layout “{0}” deleted", "Diseño “{0}” eliminado"),
+    ("{0}; 1 tab could not be kept", "{0}; no se pudo conservar 1 pestaña"),
+    ("{0}; {1} tabs could not be kept", "{0}; no se pudieron conservar {1} pestañas"),
     ("Layout “{0}” loaded; folders that are gone were replaced", "Diseño “{0}” cargado; las carpetas que ya no existen se reemplazaron"),
     // app.rs: errors.
     ("Cannot save settings: {0}", "No se pudo guardar la configuración: {0}"),
@@ -55,6 +57,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Cannot save layouts: {0}", "No se pudieron guardar los diseños: {0}"),
     ("A layout needs a name", "Un diseño necesita un nombre"),
     ("No open tab can be saved in a layout", "Ninguna pestaña abierta se puede guardar en un diseño"),
+    ("the file is not UTF-8 text", "el archivo no es texto UTF-8"),
     ("This is already in the trash", "Esto ya está en la papelera"),
     ("Nothing can be dropped into the trash", "No se puede soltar nada en la papelera"),
     ("Another operation is still running", "Otra operación sigue en curso"),

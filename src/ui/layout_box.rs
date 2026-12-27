@@ -45,11 +45,15 @@ impl Keys {
         use egui::{Key, Modifiers};
         // In Save the up and down arrows stay the field's.
         let load = mode == Mode::Load;
-        ctx.input_mut(|i| Self {
-            up: load && i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            down: load && i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            enter: i.consume_key(Modifiers::NONE, Key::Enter),
-            close: i.consume_key(Modifiers::NONE, Key::Escape),
+        ctx.input_mut(|i| {
+            // An Enter held since the menu or the delete question chooses nothing here.
+            i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, repeat: true, .. }));
+            Self {
+                up: load && i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                down: load && i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                enter: i.consume_key(Modifiers::NONE, Key::Enter),
+                close: i.consume_key(Modifiers::NONE, Key::Escape),
+            }
         })
     }
 }
@@ -151,6 +155,16 @@ impl LayoutBox {
     }
 
     fn load_ui(&mut self, ui: &mut egui::Ui, keys: &Keys, active: Option<&str>, room: f32) -> Option<LayoutEvent> {
+        // Before the rows: Enter in the frame of the last letter loads what it finds.
+        let typed = ui
+            .horizontal(|ui| {
+                crate::ui::icons::magnifier(ui);
+                field(ui, &mut self.text, tr!("Search layouts..."))
+            })
+            .inner;
+        if typed {
+            self.picked = 0;
+        }
         let rows = listed(&self.layouts, &self.text);
         let count = rows.len();
         self.picked = self.picked.min(count.saturating_sub(1));
@@ -163,12 +177,6 @@ impl LayoutBox {
         let load = |index: usize| LayoutEvent::Load(self.layouts[index].clone());
         let mut event = rows.get(self.picked).filter(|_| keys.enter).map(|&i| load(i));
         let active = active.and_then(|name| self.layouts.iter().position(|l| same_name(&l.name, name)));
-        let typed = ui
-            .horizontal(|ui| {
-                crate::ui::icons::magnifier(ui);
-                field(ui, &mut self.text, tr!("Search layouts..."))
-            })
-            .inner;
         ui.separator();
         egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
             if self.layouts.is_empty() {
@@ -190,33 +198,35 @@ impl LayoutBox {
         });
         ui.separator();
         ui.weak(tr!("Up Down to navigate · Enter to load · Escape to dismiss"));
-        if typed {
-            self.picked = 0;
-        }
         event
     }
 
     fn save_ui(&mut self, ui: &mut egui::Ui, keys: &Keys, room: f32) -> Option<LayoutEvent> {
-        let name = clean_name(&self.text);
-        let exists = name.as_deref().is_some_and(|name| self.layouts.iter().any(|l| same_name(&l.name, name)));
+        let shown = clean_name(&self.text);
+        let exists = shown.as_deref().is_some_and(|name| self.layouts.iter().any(|l| same_name(&l.name, name)));
         let mut save = keys.enter;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if exists { tr!("Update") } else { tr!("Save") };
-                save |= ui.add_enabled(name.is_some(), egui::Button::new(label)).clicked();
+                save |= ui.add_enabled(shown.is_some(), egui::Button::new(label)).clicked();
                 field(ui, &mut self.text, tr!("Type a new or existing layout name to update"));
             });
         });
-        ui.separator();
+        // Read after the field took this frame's input: text may come with the Enter.
+        let name = clean_name(&self.text);
+        let matching = listed(&self.layouts, &self.text);
         let mut filled = None;
-        egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
-            for index in listed(&self.layouts, &self.text) {
-                let layout = &self.layouts[index];
-                if layout_row(ui, layout, index, false, None).1.is_some() {
-                    filled = Some(layout.name.clone());
+        if !matching.is_empty() {
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                for index in matching {
+                    let layout = &self.layouts[index];
+                    if layout_row(ui, layout, index, false, None).1.is_some() {
+                        filled = Some(layout.name.clone());
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.separator();
         ui.weak(tr!("Enter to save · Escape to dismiss"));
         if let Some(name) = filled {
@@ -525,6 +535,40 @@ mod tests {
         assert!(painted(&texts, "Update") && !painted(&texts, "Save"));
         assert_eq!(boxed.click(at(&texts, "Update").center()), saved("work"));
         assert!(!boxed.layouts.is_open());
+    }
+
+    #[test]
+    fn enter_in_the_same_frame_as_the_text_saves_the_whole_name() {
+        let enter = |text: &str| {
+            let key = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            vec![Event::Text(text.into()), key]
+        };
+        let mut boxed = Boxed::save();
+        assert_eq!(boxed.step(enter("Music")).0, saved("Music"));
+        let mut boxed = Boxed::save();
+        boxed.type_text("Work");
+        assert_eq!(boxed.step(enter(" 2")).0, saved("Work 2"), "not the name of the frame before");
+    }
+
+    #[test]
+    fn enter_in_the_same_frame_as_the_search_loads_what_it_finds() {
+        let mut boxed = Boxed::load(None);
+        let key = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let (event, _) = boxed.step(vec![Event::Text("photos".into()), key]);
+        assert_eq!(event, Some(LayoutEvent::Load(layout("Photos", 1))), "not the row picked before");
+    }
+
+    #[test]
+    fn save_draws_no_second_separator_when_no_layout_matches() {
+        let lines = |boxed: &mut Boxed| {
+            let (layouts, active) = (&mut boxed.layouts, boxed.active);
+            let shapes = run(&boxed.ctx, vec![], |ui| layouts.show(ui.ctx(), active)).1;
+            shapes.iter().filter(|s| matches!(s.shape, egui::Shape::LineSegment { points, .. } if points[0].y == points[1].y && (points[1].x - points[0].x).abs() > 300.0)).count()
+        };
+        let mut boxed = Boxed::save();
+        assert_eq!(lines(&mut boxed), 2, "above the matches and above the footer");
+        boxed.type_text("zzz");
+        assert_eq!(lines(&mut boxed), 1);
     }
 
     #[test]
