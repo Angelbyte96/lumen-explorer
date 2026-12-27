@@ -4,7 +4,8 @@
 # Only by hand: Actions tab -> "Windows UI check" -> Run workflow, on any branch.
 # Then open the run -> Artifacts -> windows-ui-check, and look at the screenshots:
 # a green run only says that Lumen started, never closed by itself and quit on Alt+F4,
-# and that files copied and cut went both ways between Lumen and File Explorer.
+# that files copied and cut went both ways between Lumen and File Explorer, and that
+# layouts gave back their tabs, searches and window size.
 name: Windows UI check
 
 on:
@@ -67,6 +68,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: scripts\windows-ui-check\clipboard.ps1
+      - name: Save, load, update and delete layouts
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\layouts.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
