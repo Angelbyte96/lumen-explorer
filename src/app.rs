@@ -3756,7 +3756,10 @@ impl LumenApp {
         // The size is kept unzoomed: the window opens before the Font Size's
         // zoom applies, so a zoomed size would grow (or shrink) it on every start.
         let (inner, maximized, scale) = ctx.input(|i| {
-            (i.viewport().inner_rect, i.viewport().maximized, (i.pixels_per_point, i.viewport().native_pixels_per_point))
+            // Wayland tells no position and so no inner rect: the size egui draws on
+            // is the window's too, but not while minimized (Windows).
+            let drawn = (i.viewport().minimized != Some(true)).then(|| i.viewport_rect());
+            (i.viewport().inner_rect.or(drawn), i.viewport().maximized, (i.pixels_per_point, i.viewport().native_pixels_per_point))
         });
         // The zoom is the screen scale over the native one. Without a usable
         // native scale (not reported, 0, not finite), egui's own zoom factor is
@@ -5075,13 +5078,17 @@ const MENU_GONE_FRAMES: u8 = 1;
 /// How long, in seconds, a layout's size waits for a maximized window to be restored.
 const UNMAXIMIZE_WAIT: f64 = 2.0;
 
+/// How much of the screen a layout's window too large for it takes: the system
+/// does not say how much of it its own bars cover.
+const SCREEN_PART: f32 = 0.9;
+
 /// Asks for a window of `size` (unzoomed, as it is saved), no larger than the
 /// screen nor smaller than the window's minimum.
 fn send_window_size(ctx: &egui::Context, size: [f32; 2]) {
     let zoom = ctx.zoom_factor();
     // The monitor comes in zoomed points.
     let monitor = ctx.input(|i| i.viewport().monitor_size);
-    let fit = |want: f32, screen: Option<f32>, least: f32| screen.map_or(want, |screen| want.min(screen * zoom)).max(least) / zoom;
+    let fit = |want: f32, screen: Option<f32>, least: f32| screen.map_or(want, |screen| if want > screen * zoom { screen * zoom * SCREEN_PART } else { want }).max(least) / zoom;
     let [least_w, least_h] = crate::config::MIN_WINDOW;
     let size = egui::vec2(fit(size[0], monitor.map(|m| m.x), least_w), fit(size[1], monitor.map(|m| m.y), least_h));
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
@@ -14353,8 +14360,8 @@ mod tests {
             layout_commands(&ctx, &mut app, false, monitor, 1.0, Some(&sized(&dir, Some(window), false)))
         };
         assert_eq!(sizes(1.25, None, [1000.0, 700.0]), [inner(800.0, 560.0)]);
-        assert_eq!(sizes(1.0, Some(egui::vec2(800.0, 600.0)), [2000.0, 1200.0]), [inner(800.0, 600.0)]);
-        assert_eq!(sizes(2.0, Some(egui::vec2(960.0, 540.0)), [2000.0, 900.0]), [inner(960.0, 450.0)]);
+        assert_eq!(sizes(1.0, Some(egui::vec2(800.0, 600.0)), [2000.0, 1200.0]), [inner(720.0, 540.0)], "room for the system's bars");
+        assert_eq!(sizes(2.0, Some(egui::vec2(960.0, 540.0)), [2000.0, 900.0]), [inner(864.0, 450.0)], "only the side that does not fit");
         assert_eq!(sizes(1.0, Some(egui::vec2(400.0, 300.0)), [900.0, 600.0]), [inner(480.0, 320.0)], "no smaller than the window's least");
     }
 
@@ -14380,5 +14387,22 @@ mod tests {
         assert_eq!(layout_commands(&ctx, &mut app, true, None, 20.0, Some(&layout)), restore);
         assert_eq!(layout_commands(&ctx, &mut app, true, None, 22.1, None), []);
         assert_eq!(layout_commands(&ctx, &mut app, false, None, 30.0, None), [], "given up");
+    }
+
+    #[test]
+    fn the_window_size_is_known_where_the_system_tells_no_position() {
+        // Wayland: no inner_rect, only the size egui draws on.
+        let (ctx, mut app, dir) = app_in("app-window-wayland");
+        let mut frame = |size: egui::Vec2, minimized: bool| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (viewport.maximized, viewport.minimized) = (Some(false), Some(minimized));
+            ctx.run_ui(input, |ui| app.end_frame(ui.ctx())).drop_without_applying_deltas();
+            app.window
+        };
+        assert_eq!(frame(egui::vec2(700.0, 500.0), false), Some([700.0, 500.0]));
+        assert_eq!(frame(egui::vec2(160.0, 28.0), true), Some([700.0, 500.0]), "a minimized window keeps its size");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
