@@ -17,6 +17,8 @@ use crate::fs::watch::{News, Watcher};
 use crate::fs::{self, Entry, Lister, Listing, Readers};
 use crate::fs::entry::Filters;
 use crate::input::{self, Action, Confirm};
+use crate::layouts::{self, Layout, LayoutTab};
+use crate::ui::layout_box::LayoutEvent;
 use crate::menu::Command;
 #[cfg(not(windows))]
 use crate::menu;
@@ -770,7 +772,8 @@ impl View {
         self.flat_found = found;
         self.rebuild_rows(None);
         let last = self.rows.len().checked_sub(1);
-        self.selected = keep.and_then(|path| self.row_of_path(&path)).or_else(|| Some(row?.min(last?)));
+        // With no row before the walk (a filter only subfolders match), the first.
+        self.selected = keep.and_then(|path| self.row_of_path(&path)).or_else(|| Some(row?.min(last?))).or(self.selected);
     }
 
     /// Shows what a re-read found: the folders read again hold what they
@@ -1290,6 +1293,8 @@ enum Dialog {
     Purge { items: Vec<Recycled>, subject: ui::confirm::Subject },
     /// Empty Trash: the `count` entries of the trash on screen, gone for good.
     EmptyTrash { count: usize, bin: TrashBin },
+    /// The layouts box's trash icon.
+    DeleteLayout { name: String },
 }
 
 /// The trash Empty Trash empties.
@@ -1307,6 +1312,7 @@ impl Dialog {
             Self::Delete { .. } | Self::Purge { .. } => tr!("Delete Permanently"),
             Self::EmptyTrash { .. } => tr!("Empty Trash"),
             Self::Replace(_) | Self::Paste { .. } => tr!("Replace"),
+            Self::DeleteLayout { .. } => tr!("Delete Layout"),
         }
     }
 
@@ -1314,13 +1320,13 @@ impl Dialog {
     fn subject(&self) -> Option<&ui::confirm::Subject> {
         match self {
             Self::Trash { subject, .. } | Self::Delete { subject, .. } | Self::Purge { subject, .. } => Some(subject),
-            Self::Replace(_) | Self::Paste { .. } | Self::EmptyTrash { .. } => None,
+            Self::Replace(_) | Self::Paste { .. } | Self::EmptyTrash { .. } | Self::DeleteLayout { .. } => None,
         }
     }
 
     /// It cannot be undone.
     fn danger(&self) -> bool {
-        matches!(self, Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. })
+        matches!(self, Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. } | Self::DeleteLayout { .. })
     }
 
     fn message(&self) -> String {
@@ -1343,13 +1349,14 @@ impl Dialog {
             Self::Paste { target, .. } => {
                 tr!("“{0}” already exists here. Replace it? The existing one goes to the trash.", file_name(target).unwrap_or_default())
             }
+            Self::DeleteLayout { name } => tr!("Delete the layout “{0}”?", name),
         }
     }
 
     fn yes_label(&self) -> &'static str {
         match self {
             Self::Trash { .. } => tr!("Move to Trash"),
-            Self::Delete { .. } | Self::Purge { .. } => tr!("Delete"),
+            Self::Delete { .. } | Self::Purge { .. } | Self::DeleteLayout { .. } => tr!("Delete"),
             Self::EmptyTrash { .. } => tr!("Empty Trash"),
             Self::Replace(_) | Self::Paste { .. } => tr!("Replace"),
         }
@@ -1359,7 +1366,7 @@ impl Dialog {
     fn hint(&self) -> &'static str {
         match self {
             Self::Paste { .. } => tr!("Enter to replace · Esc to skip"),
-            Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. } => tr!("Enter to delete · Esc to cancel"),
+            Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. } | Self::DeleteLayout { .. } => tr!("Enter to delete · Esc to cancel"),
             Self::Trash { .. } | Self::Replace(_) => tr!("Enter to confirm · Esc to cancel"),
         }
     }
@@ -1368,7 +1375,7 @@ impl Dialog {
     fn no_label(&self) -> &'static str {
         match self {
             Self::Paste { .. } => tr!("Skip"),
-            Self::Trash { .. } | Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. } | Self::Replace(_) => tr!("Cancel"),
+            Self::Trash { .. } | Self::Delete { .. } | Self::Purge { .. } | Self::EmptyTrash { .. } | Self::Replace(_) | Self::DeleteLayout { .. } => tr!("Cancel"),
         }
     }
 }
@@ -1722,6 +1729,13 @@ pub struct LumenApp {
     options: ui::options::Options,
     /// The Search Tabs box (Ctrl+Shift+A, the ▾).
     tab_search: ui::tab_search::TabSearch,
+    /// The layouts box (☰ ▸ Load Layout, Save Layout).
+    layout_box: ui::layout_box::LayoutBox,
+    /// The layout last loaded or saved in this window.
+    active_layout: Option<String>,
+    /// A loaded layout's window size, unzoomed, waiting for the window to stop
+    /// being maximized, and the egui time (seconds) to give up at.
+    window_wait: Option<([f32; 2], f64)>,
     /// The language the places and disks were last named in.
     named_in: crate::i18n::Lang,
 }
@@ -1883,6 +1897,9 @@ impl LumenApp {
             behavior: crate::behavior::Behavior::default(),
             options: ui::options::Options::default(),
             tab_search: ui::tab_search::TabSearch::default(),
+            layout_box: Default::default(),
+            active_layout: None,
+            window_wait: None,
             named_in: crate::i18n::current(),
         };
         if let Some(home) = fs::home_dir() {
@@ -3266,9 +3283,10 @@ impl LumenApp {
         self.dialog.is_some() || self.overlay_open() || self.rename.is_some()
     }
 
-    /// The path box, the Options window, Search Tabs or the menu: each reads its own keys when drawn.
+    /// The path box, the Options window, Search Tabs, the layouts box or the
+    /// menu: each reads its own keys when drawn.
     fn overlay_open(&self) -> bool {
-        self.path_popup.is_open() || self.options.is_open() || self.tab_search.is_open() || self.context_menu.is_some()
+        self.path_popup.is_open() || self.options.is_open() || self.tab_search.is_open() || self.layout_box.is_open() || self.context_menu.is_some()
     }
 
     /// Asks the paste's parked question once nothing else has the keyboard.
@@ -3380,6 +3398,7 @@ impl LumenApp {
                     self.rename = Some(edit);
                 }
                 Dialog::Paste { .. } => self.next_paste(ctx),
+                Dialog::DeleteLayout { .. } => self.open_load_box(),
                 Dialog::Trash { .. } | Dialog::Delete { .. } | Dialog::Purge { .. } | Dialog::EmptyTrash { .. } => {}
             }
             return;
@@ -3398,6 +3417,7 @@ impl LumenApp {
                 self.path_popup.mark_stale();
                 self.reload(ctx, None);
             }
+            Dialog::DeleteLayout { name } => self.delete_layout(&name),
         }
     }
 
@@ -3516,6 +3536,18 @@ impl LumenApp {
         match event {
             AppMenuEvent::ToggleSidebar => self.sidebar_open = !self.sidebar_open,
             AppMenuEvent::Setup => self.open_setup(),
+            AppMenuEvent::LoadLayout => {
+                use_up_activation(ctx);
+                ui::app_menu::close(ctx);
+                self.open_load_box();
+            }
+            AppMenuEvent::SaveLayout => {
+                use_up_activation(ctx);
+                ui::app_menu::close(ctx);
+                if let Some((_, layouts)) = self.read_layouts() {
+                    self.layout_box.open_save(layouts);
+                }
+            }
             AppMenuEvent::GoTo => {
                 use_up_activation(ctx);
                 self.path_popup.open();
@@ -3526,6 +3558,148 @@ impl LumenApp {
                 ui::app_menu::close(ctx);
                 self.options.open();
             }
+        }
+    }
+
+    /// The layouts file; `None` once the error line says there is none.
+    fn layouts_path(&mut self) -> Option<PathBuf> {
+        let path = self.config_path.as_deref().map(layouts::path);
+        if path.is_none() {
+            self.tab.view.error = Some(tr!("Layouts cannot be kept: settings are not being saved").into());
+        }
+        path
+    }
+
+    /// The layouts file and what it holds; `None` once the error line says why not.
+    fn read_layouts(&mut self) -> Option<(PathBuf, Vec<Layout>)> {
+        let path = self.layouts_path()?;
+        match layouts::load(&path) {
+            Ok(layouts) => Some((path, layouts)),
+            Err(err) => {
+                self.tab.view.error = Some(tr!("Cannot read layouts: {0}", err));
+                None
+            }
+        }
+    }
+
+    fn open_load_box(&mut self) {
+        if let Some((_, layouts)) = self.read_layouts() {
+            self.layout_box.open_load(layouts, self.active_layout.as_deref());
+        }
+    }
+
+    fn handle_layout(&mut self, ctx: &egui::Context, event: LayoutEvent) {
+        match event {
+            LayoutEvent::Load(layout) => self.load_layout(ctx, layout),
+            LayoutEvent::Save(name) => self.save_layout(name),
+            LayoutEvent::Delete(name) => self.dialog = Some(Dialog::DeleteLayout { name }),
+        }
+    }
+
+    /// Keeps the open tabs, each with its search, and the window's size under `name`.
+    fn save_layout(&mut self, name: String) {
+        let Some(path) = self.layouts_path() else { return };
+        let tabs = self.tabs.iter().map(|slot| {
+            let view = &slot.as_ref().unwrap_or(&self.tab).view;
+            LayoutTab { folder: view.current.clone(), filter: view.filter.clone(), flat: view.flat.clone() }
+        });
+        let layout = Layout { name, window: self.window, maximized: self.maximized, active: self.active, tabs: tabs.collect() };
+        match layouts::save(&path, layout) {
+            Ok(saved) => {
+                let done = if saved.updated { tr!("Layout “{0}” updated", saved.name) } else { tr!("Layout “{0}” saved", saved.name) };
+                self.notice = Some(match saved.omitted {
+                    0 => done,
+                    1 => tr!("{0}; 1 tab could not be kept", done),
+                    n => tr!("{0}; {1} tabs could not be kept", done, n),
+                });
+                self.active_layout = Some(saved.name);
+            }
+            Err(err) => self.tab.view.error = Some(tr!("Cannot save layouts: {0}", err)),
+        }
+    }
+
+    /// Deletes a confirmed layout and shows what is left.
+    fn delete_layout(&mut self, name: &str) {
+        let Some(path) = self.layouts_path() else { return };
+        match layouts::delete(&path, name) {
+            Ok(()) => {
+                self.active_layout.take_if(|active| layouts::same_name(active, name));
+                self.notice = Some(tr!("Layout “{0}” deleted", name));
+                self.open_load_box();
+            }
+            Err(err) => {
+                // The list comes back too; the delete's own error goes last.
+                self.open_load_box();
+                self.tab.view.error = Some(tr!("Cannot save layouts: {0}", err));
+            }
+        }
+    }
+
+    /// Replaces the tabs with the layout's, each with its search, and sizes the
+    /// window as it was. A copy or move running goes on.
+    fn load_layout(&mut self, ctx: &egui::Context, layout: Layout) {
+        let home = fs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let (tabs, replaced) = layout_tabs(&layout.tabs, &home, cfg!(windows));
+        if tabs.is_empty() {
+            return;
+        }
+        self.leave_tab();
+        self.filter_mode = None;
+        self.typed = None;
+        let mut tabs: Vec<Tab> = tabs
+            .into_iter()
+            .map(|kept| {
+                let mut tab = Tab::new(kept.folder, Some(&self.tab), self.log);
+                // The old tab's saved view belongs to another folder.
+                tab.look_for = None;
+                // Set before the listing lands: one of the same folder keeps both.
+                tab.view.set_flat(kept.flat);
+                tab.view.filter = kept.filter;
+                tab
+            })
+            .collect();
+        self.active = layout.active.min(tabs.len() - 1);
+        self.tab = tabs.remove(self.active);
+        self.tabs = tabs.into_iter().map(Some).collect();
+        self.tabs.insert(self.active, None);
+        self.watcher.watch(&self.tab.view.current, &[]);
+        self.navigate(ctx, self.tab.view.current.clone(), None);
+        self.restore_window(ctx, layout.window, layout.maximized);
+        if replaced {
+            self.notice = Some(tr!("Layout “{0}” loaded; folders that are gone were replaced", layout.name));
+        }
+        self.active_layout = Some(layout.name);
+        ctx.request_repaint();
+    }
+
+    /// Maximizes the window, or gives it `size`. While it is maximized the size
+    /// waits (see `end_frame`): winit ignores one then on Wayland.
+    fn restore_window(&mut self, ctx: &egui::Context, size: Option<[f32; 2]>, maximized: bool) {
+        self.window_wait = None;
+        if maximized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            return;
+        }
+        let (is_maximized, now) = ctx.input(|i| (i.viewport().maximized, i.time));
+        if is_maximized.unwrap_or(self.maximized) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+            self.window_wait = size.map(|size| (size, now + UNMAXIMIZE_WAIT));
+        } else if let Some(size) = size {
+            send_window_size(ctx, size);
+        }
+    }
+
+    /// Sends the size waiting for the window to be restored, or gives it up.
+    fn send_waiting_size(&mut self, ctx: &egui::Context) {
+        let Some((size, until)) = self.window_wait else { return };
+        let (maximized, now) = ctx.input(|i| (i.viewport().maximized, i.time));
+        if now >= until {
+            self.window_wait = None;
+        } else if maximized == Some(false) {
+            self.window_wait = None;
+            send_window_size(ctx, size);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -3582,7 +3756,10 @@ impl LumenApp {
         // The size is kept unzoomed: the window opens before the Font Size's
         // zoom applies, so a zoomed size would grow (or shrink) it on every start.
         let (inner, maximized, scale) = ctx.input(|i| {
-            (i.viewport().inner_rect, i.viewport().maximized, (i.pixels_per_point, i.viewport().native_pixels_per_point))
+            // Wayland tells no position and so no inner rect: the size egui draws on
+            // is the window's too, but not while minimized (Windows).
+            let drawn = (i.viewport().minimized != Some(true)).then(|| i.viewport_rect());
+            (i.viewport().inner_rect.or(drawn), i.viewport().maximized, (i.pixels_per_point, i.viewport().native_pixels_per_point))
         });
         // The zoom is the screen scale over the native one. Without a usable
         // native scale (not reported, 0, not finite), egui's own zoom factor is
@@ -3599,6 +3776,7 @@ impl LumenApp {
         if let Some(rect) = inner.filter(|_| !self.maximized && !zoom_changed && zoom.is_finite() && zoom > 0.0) {
             self.window = Some([rect.width() * zoom, rect.height() * zoom]);
         }
+        self.send_waiting_size(ctx);
         self.save_settings(false);
     }
 
@@ -3878,12 +4056,15 @@ impl LumenApp {
             self.tab.view.sort = look.sort;
             self.tab.look_for = Some((listing.path.clone(), look));
         }
+        // A tab never listed (restored or of a layout, first shown now) has no row
+        // to keep: its listing lands as a navigation's, on the first one.
+        let never_listed = self.tab.shown_id == 0;
         self.tab.shown_id = listing.id;
         let select = self.tab.select_after_load.take();
         let select_path = self.tab.select_path_after_load.take();
         let from = self.tab.view.current.clone();
         let to = listing.result.is_ok().then(|| listing.path.clone());
-        if self.tab.pending_nav == NavKind::Refresh {
+        if self.tab.pending_nav == NavKind::Refresh && !never_listed {
             self.tab.view.apply_refresh(listing);
         } else {
             self.tab.view.apply_listing_at(listing, select.as_deref(), select_path.as_deref());
@@ -4560,7 +4741,7 @@ impl eframe::App for LumenApp {
                 self.answer_dialog(&ctx, answer);
             }
         } else if self.overlay_open() {
-            // The path box, the Options window, Search Tabs and the menu read their own keys when drawn.
+            // The path box, the Options window, Search Tabs, the layouts box and the menu read their own keys when drawn.
         } else if ui::toolbar::close_lock_menu_on_escape(&ctx) || ui::app_menu::close_on_escape(&ctx) || ui::folder_menu::close_on_escape(&ctx) {
             // That Escape closed the lock's menu, the app menu or the folder menu and did nothing else.
         } else {
@@ -4793,6 +4974,9 @@ impl eframe::App for LumenApp {
         if let Some(i) = self.tab_search.show(&ctx, &self.tab_entries(Instant::now())) {
             self.select_tab(&ctx, i);
         }
+        if let Some(event) = self.layout_box.show(&ctx, self.active_layout.as_deref()) {
+            self.handle_layout(&ctx, event);
+        }
 
         // A click on another row or a scroll can take focus without ending the
         // edit above (one event per frame); an unfocused field is a cancel.
@@ -4891,6 +5075,25 @@ impl eframe::App for LumenApp {
 /// egui aims a click at the widgets of the frame before it.
 const MENU_GONE_FRAMES: u8 = 1;
 
+/// How long, in seconds, a layout's size waits for a maximized window to be restored.
+const UNMAXIMIZE_WAIT: f64 = 2.0;
+
+/// How much of the screen a layout's window too large for it takes: the system
+/// does not say how much of it its own bars cover.
+const SCREEN_PART: f32 = 0.9;
+
+/// Asks for a window of `size` (unzoomed, as it is saved), no larger than the
+/// screen nor smaller than the window's minimum.
+fn send_window_size(ctx: &egui::Context, size: [f32; 2]) {
+    let zoom = ctx.zoom_factor();
+    // The monitor comes in zoomed points.
+    let monitor = ctx.input(|i| i.viewport().monitor_size);
+    let fit = |want: f32, screen: Option<f32>, least: f32| screen.map_or(want, |screen| if want > screen * zoom { screen * zoom * SCREEN_PART } else { want }).max(least) / zoom;
+    let [least_w, least_h] = crate::config::MIN_WINDOW;
+    let size = egui::vec2(fit(size[0], monitor.map(|m| m.x), least_w), fit(size[1], monitor.map(|m| m.y), least_h));
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+}
+
 /// Starts a background crawl of every disk for the path box's quick jump.
 /// The disks and shares are read on the crawl's thread: a hung mount must
 /// not freeze the window.
@@ -4983,6 +5186,26 @@ pub fn restore_tabs(tabs: &[PathBuf], active: usize, home: &Path) -> (Vec<PathBu
             .map_or_else(|| home.to_path_buf(), Path::to_path_buf)
     };
     (tabs.iter().map(usable).collect(), active.min(tabs.len() - 1))
+}
+
+/// A layout's tabs as they can open now, and whether a folder gave way: the
+/// rule of a restored session, but This PC and the Recycle Bin stay on Windows.
+/// A replaced folder loses its search, and flattened folders that are gone go.
+fn layout_tabs(tabs: &[LayoutTab], home: &Path, windows: bool) -> (Vec<LayoutTab>, bool) {
+    let mut replaced = false;
+    let open = |tab: &LayoutTab| {
+        let mut tab = tab.clone();
+        if !(windows && places::is_marker(&tab.folder)) {
+            let folder = restore_tabs(std::slice::from_ref(&tab.folder), 0, home).0.swap_remove(0);
+            if folder != tab.folder {
+                replaced = true;
+                return LayoutTab { folder, ..LayoutTab::default() };
+            }
+        }
+        tab.flat.retain(|root| root.is_absolute() && root.is_dir());
+        tab
+    };
+    (tabs.iter().map(open).collect(), replaced)
 }
 
 /// The folder Ctrl+T opens, by New Tab Show: `/` on Linux and the This PC
@@ -13712,6 +13935,474 @@ mod tests {
         hooked_frame(&ctx, &mut app, vec![]);
         hooked_frame(&ctx, &mut app, escape_keys());
         assert!(!app.tab.view.selection().is_empty(), "the Escape cancels the drag out alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `app_in` with its settings, and so its layouts, kept in the folder.
+    fn layouts_app(name: &str) -> (egui::Context, LumenApp, PathBuf) {
+        let (ctx, mut app, dir) = app_in(name);
+        app.config_path = Some(dir.join("config"));
+        app.saved = app.settings(true);
+        (ctx, app, dir)
+    }
+
+    fn tap(key: egui::Key) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).into()
+    }
+
+    /// ☰ ▸ Save Layout or Load Layout, `typed` into the box, then Enter.
+    fn through_box(ctx: &egui::Context, app: &mut LumenApp, row: AppMenuEvent, typed: &str) {
+        app.handle_menu(ctx, row);
+        window_frame(ctx, app, vec![]);
+        window_frame(ctx, app, vec![]);
+        if !typed.is_empty() {
+            window_frame(ctx, app, vec![egui::Event::Text(typed.into())]);
+        }
+        window_frame(ctx, app, tap(egui::Key::Enter));
+    }
+
+    fn stored(dir: &Path) -> Vec<Layout> {
+        layouts::load(&dir.join("layouts")).unwrap()
+    }
+
+    fn kept(folder: PathBuf, filter: &str, flat: &[PathBuf]) -> LayoutTab {
+        LayoutTab { folder, filter: filter.into(), flat: flat.to_vec() }
+    }
+
+    /// Writes a layout `name` of these `tabs` in the folder, as another window would.
+    fn put_layout(dir: &Path, name: &str, tabs: Vec<LayoutTab>, active: usize) -> Layout {
+        let layout = Layout { name: name.into(), tabs, active, ..Layout::default() };
+        layouts::save(&dir.join("layouts"), layout.clone()).unwrap();
+        layout
+    }
+
+    fn shown_names(app: &LumenApp) -> Vec<String> {
+        app.tab.view.rows.iter().map(|&i| app.tab.view.entry(i).name.clone()).collect()
+    }
+
+    fn type_filter(ctx: &egui::Context, app: &mut LumenApp, text: &str) {
+        for c in text.chars() {
+            app.handle_action(ctx, Action::TypeChar(c));
+        }
+    }
+
+    #[test]
+    fn loading_a_layout_replaces_the_tabs_with_each_search_still_active() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-load");
+        std::fs::write(dir.join("sub/inner.txt"), "I").unwrap();
+        std::fs::write(dir.join("sub/other.md"), "O").unwrap();
+        go_to(&ctx, &mut app, dir.join("sub"));
+        type_filter(&ctx, &mut app, "inner");
+        app.new_tab_at(&ctx, dir.clone());
+        land(&mut app);
+        app.handle_action(&ctx, Action::ToggleFlat);
+        land_flat(&ctx, &mut app);
+        type_filter(&ctx, &mut app, "inner");
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Work");
+        assert_eq!(stored(&dir)[0].tabs, [kept(dir.join("sub"), "inner", &[]), kept(dir.clone(), "inner", std::slice::from_ref(&dir))]);
+        assert_eq!(stored(&dir)[0].active, 1);
+        app.close_tab(&ctx, 0);
+        app.new_tab_at(&ctx, dir.join("sub"));
+        land(&mut app);
+        app.new_tab_at(&ctx, dir.clone());
+        land(&mut app);
+        app.notice = None;
+
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        assert!(!app.layout_box.is_open());
+        assert_eq!((app.tab_folders(), app.active), (vec![dir.join("sub"), dir.clone()], 1), "replaced");
+        assert_eq!(app.tab.lister.last_requested(), Some(dir.clone()), "the one on screen lists at once");
+        assert!(app.tabs[0].as_ref().is_some_and(|tab| tab.lister.last_requested().is_none()), "the other when first shown");
+        assert_eq!(app.notice, None, "no folder was gone");
+        land(&mut app);
+        land_flat(&ctx, &mut app);
+        assert!(app.tab.view.is_flat());
+        assert_eq!((app.tab.view.filter(), shown_names(&app)), ("inner", vec!["inner.txt".to_owned()]));
+        assert_eq!(app.tab.view.selected, Some(0));
+        assert!(app.tab.history.back_target().is_none(), "a fresh history");
+
+        app.select_tab(&ctx, 0);
+        land(&mut app);
+        assert!(!app.tab.view.is_flat());
+        assert_eq!((app.tab.view.filter(), shown_names(&app)), ("inner", vec!["inner.txt".to_owned()]));
+        assert_eq!(app.tab.view.selected, Some(0), "its first listing lands on the first row");
+    }
+
+    #[test]
+    fn a_background_tab_of_a_layout_is_flattened_when_first_shown() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-flat-behind");
+        std::fs::write(dir.join("sub/inner.txt"), "I").unwrap();
+        put_layout(&dir, "Flat", vec![kept(dir.join("sub"), "", &[]), kept(dir.clone(), "txt", std::slice::from_ref(&dir))], 0);
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        land(&mut app);
+        app.select_tab(&ctx, 1);
+        land(&mut app);
+        land_flat(&ctx, &mut app);
+        assert!(app.tab.view.is_flat());
+        let mut names = shown_names(&app);
+        names.sort();
+        assert_eq!(names, ["a.txt", "b.txt", "inner.txt"]);
+        assert_eq!(app.tab.view.selected, Some(0));
+    }
+
+    #[test]
+    fn a_restored_tab_first_shown_lands_on_its_first_row() {
+        let (mut app, dir) = started_with("app-restore-first-row", Startup::LastSession, |_| Start::Restore);
+        std::fs::write(dir.join("a/file.txt"), "F").unwrap();
+        app.select_tab(&egui::Context::default(), 0);
+        land(&mut app);
+        assert_eq!(app.tab.view.selected, Some(0));
+    }
+
+    #[test]
+    fn the_tabs_of_a_loaded_layout_take_the_windows_settings_and_each_folders_view() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-settings");
+        let by_size = Sort { column: SortColumn::Size, descending: true };
+        app.folder_views.set(&dir.join("sub"), crate::folder_views::Scope::Folder, Look { view: Default::default(), sort: by_size });
+        let rules = app.folder_views.clone();
+        put_layout(&dir, "L", vec![kept(dir.join("sub"), "", &[]), kept(dir.clone(), "", &[])], 0);
+        app.tab.view.sort_by(SortColumn::Modified);
+        app.tab.view.show_hidden = true;
+        app.tab.view.show_system = true;
+        app.behavior.show_system = true;
+        app.filter_mode = Some(false);
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        assert_eq!(app.filter_mode, None, "the Ctrl+F mode ends");
+        land(&mut app);
+        assert!(app.tab.view.show_hidden && app.tab.view.show_system);
+        assert_eq!(app.tab.view.sort, by_size, "the folder's rule");
+        assert!(app.visits.list().iter().any(|visit| visit.path == dir.join("sub")), "visited as any navigation");
+        app.select_tab(&ctx, 1);
+        land(&mut app);
+        assert!(app.tab.view.show_hidden);
+        assert_eq!(app.tab.view.sort, Sort::default(), "the default, not the old tab's");
+        assert_eq!(app.folder_views, rules, "nothing of the old tab is kept for another folder");
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_opens_its_parent_without_its_search_and_is_told() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-gone");
+        let gone = dir.join("sub/gone");
+        let tabs = vec![kept(gone.join("deeper"), "x", std::slice::from_ref(&gone)), kept(dir.join("sub"), "y", &[dir.join("sub"), gone.clone()])];
+        put_layout(&dir, "L", tabs, 1);
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        assert_eq!(app.tab_folders(), [dir.join("sub"), dir.join("sub")]);
+        assert_eq!((app.tab.view.filter(), app.tab.view.flat_roots()), ("y", &[dir.join("sub")][..]), "a gone root alone is dropped");
+        let replaced = app.tabs[0].as_ref().unwrap();
+        assert_eq!((replaced.view.filter(), replaced.view.is_flat()), ("", false));
+        assert_eq!(app.notice.as_deref(), Some("Layout “L” loaded; folders that are gone were replaced"));
+    }
+
+    #[test]
+    fn this_pc_and_the_recycle_bin_stay_in_a_layout_on_windows() {
+        let home = Path::new("/nowhere-home");
+        let markers = [kept(places::this_pc(), "c", &[]), kept(places::recycle_bin(), "", &[])];
+        assert_eq!(layout_tabs(&markers, home, true), (markers.to_vec(), false));
+        assert_eq!(layout_tabs(&markers, home, false), (vec![kept(home.into(), "", &[]), kept(home.into(), "", &[])], true));
+    }
+
+    #[test]
+    fn saving_a_name_creates_it_or_updates_the_one_it_names_and_says_which() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-save");
+        app.window = Some([900.0, 600.0]);
+        app.maximized = true;
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Work");
+        assert_eq!(app.notice.as_deref(), Some("Layout “Work” saved"));
+        let first = stored(&dir).remove(0);
+        assert_eq!((first.window, first.maximized), (Some([900.0, 600.0]), true));
+        // Another window saved one meanwhile.
+        put_layout(&dir, "Theirs", vec![kept(dir.clone(), "", &[])], 0);
+        go_to(&ctx, &mut app, dir.join("sub"));
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "wORK");
+        assert_eq!(app.notice.as_deref(), Some("Layout “Work” updated"));
+        assert_eq!(app.active_layout.as_deref(), Some("Work"));
+        let names: Vec<String> = stored(&dir).iter().map(|l| l.name.clone()).collect();
+        assert_eq!(names, ["Work", "Theirs"], "its name and place kept, the other window's too");
+        assert_eq!(stored(&dir)[0].tabs, [kept(dir.join("sub"), "", &[])]);
+        // The update icon asks for the same.
+        app.new_tab_at(&ctx, dir.clone());
+        app.handle_layout(&ctx, LayoutEvent::Save("Work".into()));
+        assert_eq!((stored(&dir)[0].tabs.len(), stored(&dir)[0].active), (2, 1), "a tab still listing too");
+    }
+
+    #[test]
+    fn a_tab_never_shown_is_saved_with_its_search() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-resave");
+        let tabs = vec![kept(dir.clone(), "a", &[]), kept(dir.join("sub"), "b", &[dir.join("sub")])];
+        put_layout(&dir, "L", tabs.clone(), 0);
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Copy");
+        assert_eq!(stored(&dir)[1].tabs, tabs);
+    }
+
+    #[test]
+    fn deleting_a_layout_asks_and_either_answer_brings_the_list_back() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-delete");
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Other");
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Work");
+        for (answer, left) in [(egui::Key::Escape, 2), (egui::Key::Enter, 1)] {
+            app.handle_layout(&ctx, LayoutEvent::Delete("Work".into()));
+            let dialog = app.dialog.as_ref().expect("asked first");
+            assert_eq!(dialog.message(), "Delete the layout “Work”?");
+            assert!(dialog.danger() && dialog.yes_label() == "Delete");
+            window_frame(&ctx, &mut app, vec![]);
+            assert_eq!(stored(&dir).len(), 2, "not before the answer");
+            window_frame(&ctx, &mut app, tap(answer));
+            assert!(app.dialog.is_none() && app.layout_box.is_open(), "{answer:?}: the list again");
+            assert_eq!(stored(&dir).len(), left, "{answer:?}");
+            window_frame(&ctx, &mut app, tap(egui::Key::Escape));
+        }
+        assert_eq!(app.active_layout, None, "the active one is gone");
+        assert_eq!(app.notice.as_deref(), Some("Layout “Work” deleted"));
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Kept");
+        app.handle_layout(&ctx, LayoutEvent::Delete("Other".into()));
+        app.answer_dialog(&ctx, Confirm::Yes);
+        assert_eq!(app.active_layout.as_deref(), Some("Kept"), "another one deleted");
+    }
+
+    #[test]
+    fn the_box_keeps_the_keys_from_the_list() {
+        let (ctx, mut app, _dir) = layouts_app("app-layout-keys");
+        app.handle_menu(&ctx, AppMenuEvent::LoadLayout);
+        window_frame(&ctx, &mut app, vec![]);
+        assert!(app.overlay_open());
+        window_frame(&ctx, &mut app, tap(egui::Key::Delete));
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn the_enter_that_chose_the_menu_row_does_not_act_in_the_box() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-menu-enter");
+        put_layout(&dir, "L", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.handle_action(&ctx, Action::AppMenu);
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, tap(egui::Key::ArrowDown));
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, tap(egui::Key::Enter));
+        window_frame(&ctx, &mut app, vec![]);
+        assert!(app.layout_box.is_open(), "Load Layout opened and nothing was chosen in it");
+        assert_eq!(app.tab_folders(), [dir]);
+    }
+
+    #[test]
+    fn without_a_settings_folder_layouts_say_so_and_write_nothing() {
+        let (ctx, mut app, dir) = app_in("app-layout-nowhere");
+        for row in [AppMenuEvent::SaveLayout, AppMenuEvent::LoadLayout] {
+            app.handle_menu(&ctx, row);
+            assert!(!app.layout_box.is_open());
+            assert_eq!(app.tab.view.error.take().as_deref(), Some("Layouts cannot be kept: settings are not being saved"));
+        }
+        app.handle_layout(&ctx, LayoutEvent::Save("W".into()));
+        assert!(app.tab.view.error.is_some() && app.active_layout.is_none());
+        assert!(!dir.join("layouts").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_layouts_file_that_cannot_be_read_is_told_and_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (ctx, mut app, dir) = layouts_app("app-layout-unreadable");
+        let path = dir.join("layouts");
+        put_layout(&dir, "Kept", vec![kept(dir.clone(), "", &[])], 0);
+        let before = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let mut errors = Vec::new();
+        for row in [AppMenuEvent::LoadLayout, AppMenuEvent::SaveLayout] {
+            app.handle_menu(&ctx, row);
+            errors.push((app.layout_box.is_open(), app.tab.view.error.take().unwrap_or_default()));
+        }
+        app.handle_layout(&ctx, LayoutEvent::Save("Kept".into()));
+        let saving = app.tab.view.error.take().unwrap_or_default();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(errors.iter().all(|(open, error)| !open && error.starts_with("Cannot read layouts: ")), "{errors:?}");
+        assert!(saving.starts_with("Cannot save layouts: "), "{saving}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn the_active_layout_is_forgotten_on_closing() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-restart");
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "Work");
+        app.save_settings(true);
+        let written = std::fs::read_to_string(dir.join("config")).unwrap();
+        assert!(!written.contains("layout ="), "{written}");
+        // A restored session has no searches: updating from it would erase the saved ones.
+        let config = Config::load(&dir.join("config")).unwrap();
+        let settings = Settings { config, path: Some(dir.join("config")), error: None };
+        let mut restarted = LumenApp::start(&ctx, Start::Restore, &dir, false, settings);
+        assert_eq!(restarted.active_layout, None);
+        restarted.handle_menu(&ctx, AppMenuEvent::LoadLayout);
+        window_frame(&ctx, &mut restarted, vec![]);
+        let texts = window_frame(&ctx, &mut restarted, vec![]);
+        assert!(texts.iter().any(|t| t == "Work") && !texts.iter().any(|t| t == "Active"), "{texts:?}");
+    }
+
+    /// Enter going down, or repeating while held; no release.
+    fn enter_down(repeat: bool) -> Vec<egui::Event> {
+        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat, modifiers: egui::Modifiers::NONE }]
+    }
+
+    #[test]
+    fn an_enter_held_since_the_question_or_the_menu_loads_nothing() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-held-enter");
+        put_layout(&dir, "A", vec![kept(dir.join("sub"), "", &[])], 0);
+        put_layout(&dir, "B", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.handle_layout(&ctx, LayoutEvent::Delete("A".into()));
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, enter_down(false));
+        assert_eq!(stored(&dir).len(), 1, "that Enter answered the question");
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, enter_down(true));
+        }
+        assert!(app.layout_box.is_open());
+        assert_eq!(app.tab_folders(), std::slice::from_ref(&dir));
+        window_frame(&ctx, &mut app, tap(egui::Key::Escape));
+
+        let (ctx, mut app, dir) = layouts_app("app-layout-held-menu-enter");
+        put_layout(&dir, "A", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.handle_action(&ctx, Action::AppMenu);
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, tap(egui::Key::ArrowDown));
+        window_frame(&ctx, &mut app, vec![]);
+        window_frame(&ctx, &mut app, enter_down(false));
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, enter_down(true));
+        }
+        assert!(app.layout_box.is_open(), "Load Layout opened and nothing was chosen in it");
+        assert_eq!(app.tab_folders(), [dir]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tabs_that_cannot_be_kept_are_told() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-omitted");
+        let bad = dir.join("bad\nname");
+        std::fs::create_dir(&bad).unwrap();
+        app.new_tab_at(&ctx, bad.clone());
+        land(&mut app);
+        through_box(&ctx, &mut app, AppMenuEvent::SaveLayout, "W");
+        assert_eq!(app.notice.as_deref(), Some("Layout “W” saved; 1 tab could not be kept"));
+        app.new_tab_at(&ctx, bad);
+        land(&mut app);
+        app.handle_layout(&ctx, LayoutEvent::Save("W".into()));
+        assert_eq!(app.notice.as_deref(), Some("Layout “W” updated; 2 tabs could not be kept"));
+        assert_eq!(stored(&dir)[0].tabs, [kept(dir, "", &[])]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_that_fails_brings_the_list_back_with_its_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let (ctx, mut app, dir) = app_in("app-layout-delete-fails");
+        let settings = dir.join("settings");
+        std::fs::create_dir(&settings).unwrap();
+        app.config_path = Some(settings.join("config"));
+        put_layout(&settings, "Kept", vec![kept(dir.clone(), "", &[])], 0);
+        let before = std::fs::read(settings.join("layouts")).unwrap();
+        app.handle_layout(&ctx, LayoutEvent::Delete("Kept".into()));
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o500)).unwrap();
+        app.answer_dialog(&ctx, Confirm::Yes);
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(app.layout_box.is_open());
+        let error = app.tab.view.error.clone().unwrap_or_default();
+        assert!(error.starts_with("Cannot save layouts: "), "{error}");
+        assert_eq!(std::fs::read(settings.join("layouts")).unwrap(), before);
+    }
+
+    #[test]
+    fn a_move_running_goes_on_after_a_layout_is_loaded() {
+        let (ctx, mut app, dir) = layouts_app("app-layout-job");
+        put_layout(&dir, "L", vec![kept(dir.join("sub"), "", &[])], 0);
+        app.clipboard = Some(Clip { paths: vec![dir.join("a.txt")], mode: Mode::Move });
+        app.paste_into(&ctx, dir.join("sub"));
+        assert!(app.job.is_some());
+        through_box(&ctx, &mut app, AppMenuEvent::LoadLayout, "");
+        wait_paste(&ctx, &mut app);
+        land(&mut app);
+        assert!(dir.join("sub/a.txt").exists() && !dir.join("a.txt").exists());
+        assert_eq!(app.active_layout.as_deref(), Some("L"));
+        assert_eq!(app.tab_folders(), [dir.join("sub")]);
+        assert_eq!(shown_names(&app), ["a.txt"]);
+    }
+
+    /// One frame on a window that is `maximized` or not, on a screen of `monitor`
+    /// size, at `time`; the size and maximize commands it sent.
+    fn layout_commands(ctx: &egui::Context, app: &mut LumenApp, maximized: bool, monitor: Option<egui::Vec2>, time: f64, load: Option<&Layout>) -> Vec<egui::ViewportCommand> {
+        let mut input = egui::RawInput { time: Some(time), ..Default::default() };
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.maximized = Some(maximized);
+        info.monitor_size = monitor;
+        let mut output = ctx.run_ui(input, |ui| {
+            if let Some(layout) = load {
+                app.handle_layout(ui.ctx(), LayoutEvent::Load(layout.clone()));
+            }
+            app.end_frame(ui.ctx());
+        });
+        output.textures_delta.clear();
+        let commands = output.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+        commands.into_iter().filter(|c| matches!(c, egui::ViewportCommand::InnerSize(_) | egui::ViewportCommand::Maximized(_))).collect()
+    }
+
+    fn sized(dir: &Path, window: Option<[f32; 2]>, maximized: bool) -> Layout {
+        Layout { name: "L".into(), window, maximized, tabs: vec![kept(dir.to_path_buf(), "", &[])], ..Layout::default() }
+    }
+
+    fn inner(w: f32, h: f32) -> egui::ViewportCommand {
+        egui::ViewportCommand::InnerSize(egui::vec2(w, h))
+    }
+
+    #[test]
+    fn a_loaded_layout_sizes_the_window_unzoomed_and_within_the_screen() {
+        let (ctx, mut app, dir) = app_in("app-layout-size");
+        let mut sizes = |zoom: f32, monitor: Option<egui::Vec2>, window: [f32; 2]| {
+            ctx.set_zoom_factor(zoom);
+            layout_commands(&ctx, &mut app, false, monitor, 0.0, None);
+            layout_commands(&ctx, &mut app, false, monitor, 1.0, Some(&sized(&dir, Some(window), false)))
+        };
+        assert_eq!(sizes(1.25, None, [1000.0, 700.0]), [inner(800.0, 560.0)]);
+        assert_eq!(sizes(1.0, Some(egui::vec2(800.0, 600.0)), [2000.0, 1200.0]), [inner(720.0, 540.0)], "room for the system's bars");
+        assert_eq!(sizes(2.0, Some(egui::vec2(960.0, 540.0)), [2000.0, 900.0]), [inner(864.0, 450.0)], "only the side that does not fit");
+        assert_eq!(sizes(1.0, Some(egui::vec2(400.0, 300.0)), [900.0, 600.0]), [inner(480.0, 320.0)], "no smaller than the window's least");
+    }
+
+    #[test]
+    fn a_maximized_layout_maximizes_and_one_with_no_size_leaves_it() {
+        let (ctx, mut app, dir) = app_in("app-layout-maximized");
+        let max = egui::ViewportCommand::Maximized;
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 0.0, Some(&sized(&dir, Some([900.0, 600.0]), true))), [max(true)]);
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 1.0, Some(&sized(&dir, None, false))), []);
+        assert_eq!(layout_commands(&ctx, &mut app, true, None, 2.0, Some(&sized(&dir, None, false))), [max(false)]);
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 2.1, None), []);
+    }
+
+    #[test]
+    fn a_maximized_window_takes_the_size_once_it_is_restored_or_gives_up() {
+        let (ctx, mut app, dir) = app_in("app-layout-unmaximize");
+        let layout = sized(&dir, Some([900.0, 600.0]), false);
+        let restore = [egui::ViewportCommand::Maximized(false)];
+        assert_eq!(layout_commands(&ctx, &mut app, true, None, 10.0, Some(&layout)), restore, "a size is ignored while maximized");
+        assert_eq!(layout_commands(&ctx, &mut app, true, None, 10.5, None), []);
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 11.0, None), [inner(900.0, 600.0)]);
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 11.1, None), [], "once");
+        assert_eq!(layout_commands(&ctx, &mut app, true, None, 20.0, Some(&layout)), restore);
+        assert_eq!(layout_commands(&ctx, &mut app, true, None, 22.1, None), []);
+        assert_eq!(layout_commands(&ctx, &mut app, false, None, 30.0, None), [], "given up");
+    }
+
+    #[test]
+    fn the_window_size_is_known_where_the_system_tells_no_position() {
+        // Wayland: no inner_rect, only the size egui draws on.
+        let (ctx, mut app, dir) = app_in("app-window-wayland");
+        let mut frame = |size: egui::Vec2, minimized: bool| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (viewport.maximized, viewport.minimized) = (Some(false), Some(minimized));
+            ctx.run_ui(input, |ui| app.end_frame(ui.ctx())).drop_without_applying_deltas();
+            app.window
+        };
+        assert_eq!(frame(egui::vec2(700.0, 500.0), false), Some([700.0, 500.0]));
+        assert_eq!(frame(egui::vec2(160.0, 28.0), true), Some([700.0, 500.0]), "a minimized window keeps its size");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

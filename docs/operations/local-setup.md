@@ -93,6 +93,7 @@ gh run download <número de la corrida> -n windows-ui-check -D <carpeta vacía>
 ```
 
 - **Hay que mirar las capturas.** Una corrida en verde solo indica que Lumen abrió, no se cerró solo y se cerró con Alt+F4. El nombre de cada captura dice lo que debe mostrar (`scripts/windows-ui-check/drive.ps1`).
+- `clipboard.txt` y `layouts.txt` dicen qué dio cada caso del portapapeles y de los layouts (guardar, cargar, actualizar, borrar y el tamaño de la ventana); si uno falla, la corrida también.
 - `memory.txt` compara la memoria con la última versión publicada; `config-after.txt` es el archivo de ajustes tras cambiar opciones.
 - Las coordenadas del ratón son fijas: si cambia la disposición de la ventana, actualízalas en `drive.ps1`. Para probar algo nuevo, añade ahí su bloque.
 - No cubre la tarjeta gráfica (dibuja Mesa por software), el escalado de pantalla, Lumen Setup ni Defender.

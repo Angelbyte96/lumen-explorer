@@ -210,6 +210,24 @@ Formato `clave = valor` por línea en el archivo de configuración. Claves que e
 
 Las claves de Opciones (`load_on_startup`, `new_tab_show`, `character_key_action`, `show_system_files`) las documenta [Opciones](../options/README.md).
 
+## Archivo de diseños
+
+`layouts`, junto a `config`: líneas `clave = valor` en UTF-8, con o sin marca de orden de bytes. Un archivo que no es UTF-8 es un error de lectura y no se sobrescribe (`src/layouts.rs:read`). Las líneas desconocidas y las rotas se ignoran (`parse`).
+
+Si el archivo tenía algo que la lectura no conserva (una línea desconocida o rota, una clave repetida, un diseño sin pestañas), la siguiente escritura copia antes el archivo anterior a `layouts.bak`, y no escribe nada si la copia falla. Las líneas en blanco y las que empiezan por `#` no cuentan.
+
+| Clave | Pertenece a | Valor |
+|---|---|---|
+| `layout` | inicia un diseño | Nombre: una línea, sin espacios en los extremos, único sin distinguir mayúsculas; uno que repite otro anterior se lee como «NOMBRE (2)», «NOMBRE (3)»… |
+| `window` | diseño | `ANCHOxALTO` sin zoom (opcional); no menor que el mínimo de la ventana |
+| `maximized` | diseño | `true` o `false` |
+| `active_tab` | diseño | Índice de la pestaña en pantalla |
+| `tab` | inicia una pestaña | Ruta de la carpeta |
+| `filter` | pestaña | Texto del filtro (opcional; se conservan sus espacios finales) |
+| `flat` | pestaña | Carpeta aplanada con Ctrl+E (repetible) |
+
+Un diseño sin pestañas no se lee ni se guarda. Una pestaña cuya ruta no cabe en una línea se omite, como en la sesión, y `active_tab` sigue a su pestaña o a la más cercana que quede (`keep_storable`).
+
 ## Reglas de dinero
 
 No aplica: Lumen no maneja importes.
@@ -218,6 +236,7 @@ No aplica: Lumen no maneja importes.
 
 - Historial atrás/adelante: solo en memoria, hasta cerrar la pestaña o la ventana.
 - Pestañas abiertas: se guardan al cerrar la ventana; la última ventana cerrada es la que se reabre (`LumenApp::session`).
+- Diseños: en el archivo `layouts` hasta que se borran desde el cuadro de diseños.
 - Reglas de vista por carpeta: sin límite ni caducidad en el código. TBD (owner: Angelbyte96): ¿hace falta una poda de reglas de carpetas que ya no existen?
 
 ## Preguntas abiertas

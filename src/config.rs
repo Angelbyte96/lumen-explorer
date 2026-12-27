@@ -416,15 +416,21 @@ impl Config {
     /// Writes `path` through a temporary file and a rename, so a crash midway
     /// leaves the old file whole.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        // Its own name per process: two Lumen windows may save at once.
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, self.to_text())?;
-        std::fs::rename(&tmp, path)
+        write_whole(path, &self.to_text())
     }
+}
+
+/// Writes `text` to `path` through a temporary file and a rename, so a crash
+/// midway leaves the old file whole.
+pub(crate) fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Its own name per process: two Lumen windows may save at once.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// `kept` with the edits from `before` to `after`: what this window added
@@ -490,7 +496,7 @@ fn parse_visit(value: &str) -> Option<Visit> {
 
 /// A path as a value: the rest of its line, trimmed, so it must not hold a
 /// break or start/end with spaces.
-fn one_line(path: &Path) -> Option<&str> {
+pub(crate) fn one_line(path: &Path) -> Option<&str> {
     path.to_str().filter(|p| !p.contains(['\n', '\r']) && p.trim() == *p)
 }
 
@@ -666,7 +672,7 @@ fn parse_widths(value: &str) -> Option<Widths> {
 }
 
 /// "1200x800", at least the window's minimum size.
-fn parse_window(value: &str) -> Option<[f32; 2]> {
+pub(crate) fn parse_window(value: &str) -> Option<[f32; 2]> {
     let (w, h) = value.split_once('x')?;
     let size = [w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?];
     let fits = size.iter().zip(MIN_WINDOW).all(|(&got, min)| got.is_finite() && got >= min && got <= 16384.0);

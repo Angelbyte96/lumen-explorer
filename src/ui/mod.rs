@@ -10,6 +10,7 @@ pub mod folder_menu;
 pub mod grid;
 pub mod icon_grid;
 pub mod icons;
+pub mod layout_box;
 pub mod list_view;
 pub mod options;
 pub mod path_popup;

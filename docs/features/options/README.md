@@ -82,7 +82,7 @@ flowchart TB
 | `Behavior` | Desplazamiento, tecla de carácter, arranque, pestaña nueva, idioma, extensiones y archivos de sistema. | `src/behavior.rs:Behavior`, `CharKey`, `Startup`, `NewTab` |
 | `fonts` | Lista curada de familias, `Catalogue` (lectura única de las familias instaladas, en un hilo), `definitions` (pone la familia elegida primera y deja las de egui detrás) e `install_in_background` / `land` (construye en un hilo y aplica en el hilo de UI, una vez por fotograma). | `src/fonts.rs:Catalogue`, `definitions`, `install_in_background`, `land`, `curated` |
 | `i18n` | `tr!` (texto en inglés en el código, traducido al español por catálogo), `Language` (opción) y `Lang` (idioma en uso, global al proceso). Un catálogo por área: `options`, `app`, `ui`, `system`. | `src/i18n/mod.rs:tr`, `translate`, `fill`, `Language`; `src/i18n/es/mod.rs:AREAS`, `get` |
-| `app_menu` | El ☰ y el botón del panel lateral; filas Go To, Commands, Load Layout, Save Layout, Options, Lumen Setup y la versión. Emite `AppMenuEvent::Options`. | `src/ui/app_menu.rs:show`, `AppMenuEvent`, `groups` |
+| `app_menu` | El ☰ y el botón del panel lateral; filas Go To, Commands, Load Layout, Save Layout, Options, Lumen Setup y la versión. Cada fila salvo Commands emite su `AppMenuEvent` (`GoTo`, `LoadLayout`, `SaveLayout`, `Options`, `Setup`). | `src/ui/app_menu.rs:show`, `AppMenuEvent`, `groups` |
 | `folder_menu` | El menú ⋮ de la carpeta; dos de sus filas (File Extensions, System Files) son el mismo ajuste que las filas de Opciones. | `src/ui/folder_menu.rs:groups`, `FolderMenuEvent::ToggleExtensions`, `ToggleSystem` |
 | `LumenApp` (parte de ajustes) | Carga los ajustes al arrancar y los aplica en un orden fijo, guarda al final de cada fotograma (`end_frame`) y al cerrar (`on_exit`), reaplica fuentes e idioma al cambiar y usa `behavior` en teclas, desplazamiento y pestañas. | `src/app.rs:LumenApp::with_config`, `settings`, `save_settings`, `end_frame`, `on_exit`, `new_tab_shown`, `sync_show_system`, `rename_for_language` |
 
@@ -107,7 +107,7 @@ El esquema fija las esquinas y el parpadeo del cursor; las opciones de aparienci
 - ¿Qué rangos definitivos deben tener Font Size (6–16), Inspector Font Size (6–24) y Spacing (0–10)? `src/appearance.rs` los llama «Lumen's own» y dice que los de File Pilot «are not known yet». TBD (owner: Angelbyte96).
 - ¿Se quiere dar aviso cuando una familia guardada ya no se puede cargar? `fonts::definitions` devuelve la lista `missing`, pero sus dos llamadores la descartan (`let (defs, _missing) = ...` en `install_in_background` y `install_with`), de modo que hoy cae a las fuentes de egui en silencio. TBD (owner: Angelbyte96).
 - ¿Habrá más idiomas aparte de English y Español? `Language`/`Lang` solo tienen esos dos y el catálogo es un mapa inglés a español (`src/i18n/es`). TBD (owner: Angelbyte96).
-- ¿Cuándo tendrán función las filas Commands, Load Layout y Save Layout del menú ☰? Hoy están atenuadas y sin atajo (`event: None`, `src/ui/app_menu.rs:groups`). TBD (owner: Angelbyte96).
+- ¿Cuándo tendrá función la fila Commands del menú ☰? Hoy está atenuada y sin atajo (`event: None`, `src/ui/app_menu.rs:groups`). TBD (owner: Angelbyte96). Las filas Load Layout y Save Layout abren el cuadro de diseños (ver [Navegación](../navigation/flows.md#guardar-y-cargar-un-diseño)).
 - ¿«Trigger Hotkey» debe existir ya, si no hay atajos de una sola tecla? Hoy la letra no hace nada (`Action::TypeChar(_) => {}` en `LumenApp::handle_action`). TBD (owner: Angelbyte96).
 
 ## Hallazgos

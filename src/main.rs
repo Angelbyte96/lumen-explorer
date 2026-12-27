@@ -25,6 +25,7 @@ mod file_clip;
 mod fs;
 mod i18n;
 mod input;
+mod layouts;
 mod menu;
 mod shell_menu;
 mod places;
