@@ -44,10 +44,10 @@ Check "A maximized layout loads maximized ($(Size))" ((Size) -eq $full)
 
 # The icons of the active layout's row: update, then delete.
 Show 9; [U.W]::SetWindowPos($h, 0, 0, 0, 960, 640, 0x40) | Out-Null; Start-Sleep 1; $mid = Size
-Keys '{ESC}'; Keys '^w'; Load-Box; Move-To 692 292; Start-Sleep 1; Shot l7-update-icon
-Click 692 292; Shot l8-updated; $w3 = Kept 'Work'; Say "Work, by its icon: $w3"
+Keys '{ESC}'; Keys '^w'; Load-Box; Move-To 691 306; Start-Sleep 1; Shot l7-update-icon
+Click 691 306; Shot l8-updated; $w3 = Kept 'Work'; Say "Work, by its icon: $w3"
 Check 'The update icon keeps the open tabs and size' ($w3 -like "window = $mid; maximized = false; active_tab = 0; tab = *" -and ($w3 -split 'tab = ').Count -eq 3)
-Load-Box; Move-To 720 292; Start-Sleep 1; Shot l9-delete-icon; Click 720 292; Shot l10-delete-question
+Load-Box; Move-To 721 306; Start-Sleep 1; Shot l9-delete-icon; Click 721 306; Shot l10-delete-question
 Check 'Delete asks first' ([bool](Kept 'Work'))
 Keys '{ENTER}'; Start-Sleep 1; Shot l11-deleted
 Check 'Delete takes out that layout alone' (!(Kept 'Work') -and (Kept 'Again') -eq $work); Keys '{ESC}'
