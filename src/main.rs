@@ -82,23 +82,16 @@ fn main() -> eframe::Result {
     let location = config::location(cfg!(windows), fs::home_dir().as_deref(), config_home.as_deref(), appdata.as_deref());
     let settings = config::open(location.map(config::Location::resolve));
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Lumen")
-            .with_app_id("lumen")
-            // Lumen draws its own title bar (the tab row), on Windows and Linux alike.
-            .with_decorations(false)
-            .with_inner_size(settings.config.window.unwrap_or([960.0, 640.0]))
-            .with_maximized(settings.config.maximized)
-            .with_min_inner_size(config::MIN_WINDOW)
-            .with_icon(window_icon()),
-        ..Default::default()
-    };
+    let wayland = cfg!(target_os = "linux") && on_wayland(|name| std::env::var(name).ok());
+    let options = eframe::NativeOptions { viewport: viewport(&settings.config, wayland), ..Default::default() };
     eframe::run_native(
         "Lumen",
         options,
         Box::new(move |cc| {
             let mut app = app::LumenApp::start(&cc.egui_ctx, start, &home, log, settings);
+            if wayland {
+                app.fit_screen_at_start();
+            }
             if let Some(name) = select {
                 app.select_at_start(name);
             }
@@ -108,6 +101,31 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The window as it opens: the size and state it was closed with.
+fn viewport(config: &config::Config, wayland: bool) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("Lumen")
+        .with_app_id("lumen")
+        // Lumen draws its own title bar (the tab row), on Windows and Linux alike.
+        .with_decorations(false)
+        .with_inner_size(config.window.unwrap_or([960.0, 640.0]))
+        // eframe cuts the size to the largest monitor. On Wayland it only knows
+        // the monitor's scale rounded up (2 for 125%), so it takes the screen for
+        // smaller than it is: there Lumen fits the window itself once it is open
+        // (`LumenApp::fit_screen_at_start`). Elsewhere the cut stays: eframe warns
+        // of crashes on X11 and of windows that never show on Windows without it.
+        .with_clamp_size_to_monitor_size(!wayland)
+        .with_maximized(config.maximized)
+        .with_min_inner_size(config::MIN_WINDOW)
+        .with_icon(window_icon())
+}
+
+/// Whether winit will open the window on Wayland rather than X11: it does when
+/// either variable names a compositor. `var` reads the environment.
+fn on_wayland(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].into_iter().any(|name| var(name).is_some_and(|value| !value.is_empty()))
 }
 
 /// The app icon (assets/lumen.png), built into the binary. The title bar and
@@ -121,6 +139,26 @@ fn window_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_on_wayland_the_window_opens_at_its_size_whatever_the_monitor() {
+        let config = config::Config { window: Some([1400.0, 800.0]), ..Default::default() };
+        for wayland in [true, false] {
+            let viewport = viewport(&config, wayland);
+            assert_eq!(viewport.inner_size, Some(egui::vec2(1400.0, 800.0)));
+            assert_eq!(viewport.clamp_size_to_monitor_size, Some(!wayland));
+        }
+    }
+
+    #[test]
+    fn wayland_is_told_by_either_variable_unless_empty() {
+        let with = |set: &[(&str, &str)]| on_wayland(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string()));
+        assert!(with(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]));
+        assert!(with(&[("WAYLAND_SOCKET", "3")]));
+        assert!(with(&[("WAYLAND_DISPLAY", ""), ("WAYLAND_SOCKET", "3")]));
+        assert!(!with(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", ":0")]));
+        assert!(!with(&[]));
+    }
 
     #[test]
     fn window_icon_is_the_256_pixel_png() {

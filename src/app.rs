@@ -1736,6 +1736,9 @@ pub struct LumenApp {
     /// A loaded layout's window size, unzoomed, waiting for the window to stop
     /// being maximized, and the egui time (seconds) to give up at.
     window_wait: Option<([f32; 2], f64)>,
+    /// The window opened at the size it was saved with, not yet checked against
+    /// the screen (see `fit_screen_at_start`).
+    fit_screen: bool,
     /// The language the places and disks were last named in.
     named_in: crate::i18n::Lang,
 }
@@ -1900,6 +1903,7 @@ impl LumenApp {
             layout_box: Default::default(),
             active_layout: None,
             window_wait: None,
+            fit_screen: false,
             named_in: crate::i18n::current(),
         };
         if let Some(home) = fs::home_dir() {
@@ -3703,6 +3707,26 @@ impl LumenApp {
         }
     }
 
+    /// Makes a window saved on a larger screen fit this one, once the system
+    /// tells which screen it opened on (Wayland, where eframe cannot do it before).
+    pub fn fit_screen_at_start(&mut self) {
+        self.fit_screen = true;
+    }
+
+    /// Checks the size the window opened with, once, on the first frame that
+    /// knows the screen. A maximized window is checked when it is restored.
+    fn fit_screen_once(&mut self, ctx: &egui::Context) {
+        let Some(monitor) = ctx.input(|i| i.viewport().monitor_size).filter(|_| self.fit_screen && !self.maximized) else { return };
+        let Some([w, h]) = self.window else { return };
+        self.fit_screen = false;
+        // The monitor comes in zoomed points; the saved size is unzoomed. A point
+        // over is only rounding.
+        let screen = monitor * ctx.zoom_factor();
+        if w > screen.x + 1.0 || h > screen.y + 1.0 {
+            send_window_size(ctx, [w, h]);
+        }
+    }
+
     /// Selects the entry `name` once the folder Lumen started in lists (`--select=`).
     pub fn select_at_start(&mut self, name: String) {
         self.tab.select_after_load = Some(name);
@@ -3771,10 +3795,15 @@ impl LumenApp {
         self.maximized = maximized.unwrap_or(self.maximized);
         // The frame where the zoom changes brings a rect still in the points
         // of the previous zoom: it is skipped, the next frame has the right one.
-        let zoom_changed = self.window_zoom.is_some_and(|before| (before - zoom).abs() > 1e-4);
+        // egui starts at zoom 1, so a zoomed first frame is one too: its rect is
+        // not even the window's, but a made-up one.
+        let zoom_changed = (self.window_zoom.unwrap_or(1.0) - zoom).abs() > 1e-4;
         self.window_zoom = Some(zoom);
         if let Some(rect) = inner.filter(|_| !self.maximized && !zoom_changed && zoom.is_finite() && zoom > 0.0) {
             self.window = Some([rect.width() * zoom, rect.height() * zoom]);
+        }
+        if !zoom_changed {
+            self.fit_screen_once(ctx);
         }
         self.send_waiting_size(ctx);
         self.save_settings(false);
@@ -5078,7 +5107,7 @@ const MENU_GONE_FRAMES: u8 = 1;
 /// How long, in seconds, a layout's size waits for a maximized window to be restored.
 const UNMAXIMIZE_WAIT: f64 = 2.0;
 
-/// How much of the screen a layout's window too large for it takes: the system
+/// How much of the screen a layout's or the last session's window too large for it takes: the system
 /// does not say how much of it its own bars cover.
 const SCREEN_PART: f32 = 0.9;
 
@@ -14387,6 +14416,57 @@ mod tests {
         assert_eq!(layout_commands(&ctx, &mut app, true, None, 20.0, Some(&layout)), restore);
         assert_eq!(layout_commands(&ctx, &mut app, true, None, 22.1, None), []);
         assert_eq!(layout_commands(&ctx, &mut app, false, None, 30.0, None), [], "given up");
+    }
+
+    #[test]
+    fn the_window_opened_larger_than_the_screen_is_fitted_once_the_screen_is_known() {
+        let (ctx, mut app, _) = app_in("app-window-fit-screen");
+        let frame = |app: &mut LumenApp, size: [f32; 2], maximized: bool, monitor: Option<[f32; 2]>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (info.maximized, info.monitor_size) = (Some(maximized), monitor.map(Into::into));
+            let mut output = ctx.run_ui(input, |ui| app.end_frame(ui.ctx()));
+            output.textures_delta.clear();
+            let commands = output.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+            commands.into_iter().filter(|c| matches!(c, egui::ViewportCommand::InnerSize(_))).collect::<Vec<_>>()
+        };
+        let small = Some([1000.0, 600.0]);
+        assert_eq!(frame(&mut app, [1400.0, 500.0], false, small), [], "not asked for: X11 and Windows");
+        app.fit_screen_at_start();
+        assert_eq!(frame(&mut app, [1400.0, 500.0], false, None), [], "the screen is not known yet");
+        assert_eq!(frame(&mut app, [1000.0, 600.0], true, small), [], "maximized: left until it is restored");
+        assert_eq!(frame(&mut app, [1400.0, 500.0], false, small), [inner(900.0, 500.0)], "only the side that does not fit");
+        assert_eq!(frame(&mut app, [1400.0, 500.0], false, small), [], "once: the user may enlarge it later");
+        app.fit_screen_at_start();
+        assert_eq!(frame(&mut app, [1000.0, 600.0], false, small), [], "it fits: left as it was");
+        assert_eq!(frame(&mut app, [1400.0, 500.0], false, small), [], "and not looked at again");
+        // Font Size 20 zooms to 2: a screen of 500x300 zoomed points is 1000x600.
+        ctx.set_zoom_factor(2.0);
+        frame(&mut app, [450.0, 250.0], false, None);
+        app.fit_screen_at_start();
+        assert_eq!(frame(&mut app, [450.0, 250.0], false, Some([500.0, 300.0])), [], "900x500 fits in 1000x600");
+        app.fit_screen_at_start();
+        assert_eq!(frame(&mut app, [700.0, 250.0], false, Some([500.0, 300.0])), [inner(450.0, 250.0)]);
+    }
+
+    #[test]
+    fn the_made_up_size_of_a_first_zoomed_frame_is_not_remembered() {
+        // Wayland: no inner_rect. A Font Size set before the first frame makes
+        // egui draw it on a rect of its own, 10000 points wide, not the window's.
+        let (ctx, mut app, _) = app_in("app-window-first-zoom");
+        app.window = Some([900.0, 600.0]);
+        ctx.set_zoom_factor(0.8);
+        let mut frame = |maximized: bool| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+            let mut input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+            ctx.run_ui(input, |ui| app.end_frame(ui.ctx())).drop_without_applying_deltas();
+            app.window
+        };
+        assert_eq!(frame(false), Some([900.0, 600.0]), "the first frame tells nothing");
+        assert_eq!(frame(true), Some([900.0, 600.0]), "maximized right after: the size it restores to is kept");
+        assert_eq!(frame(false), Some([800.0, 560.0]));
     }
 
     #[test]
