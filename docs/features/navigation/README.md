@@ -7,6 +7,8 @@ sources:
   - src/fs/entry.rs
   - src/fs/count.rs
   - src/folder_views.rs
+  - src/layouts.rs
+  - src/ui/layout_box.rs
   - src/input.rs
   - src/ui/file_list.rs
   - src/ui/list_view.rs
@@ -33,6 +35,7 @@ Quién la usa: cualquier persona que abre Lumen (Linux y Windows). Usos principa
 - Abrir una carpeta con Enter, doble clic, una miga de pan, el cuadro de ruta (Ctrl+L) o un lugar del panel lateral.
 - Subir (Retroceso con el filtro vacío, Alt+Arriba o el botón ↑) y moverse por el historial (Alt+Izquierda/Derecha, botones, botones laterales del ratón).
 - Abrir, cerrar y cambiar de pestaña (Ctrl+T, Ctrl+W, Ctrl+Tab).
+- Guardar las pestañas con su búsqueda como un diseño con nombre y volver a cargarlo, actualizarlo o borrarlo (☰ ▸ Save Layout / Load Layout).
 - Cambiar la vista con el control deslizante (Ctrl+rueda, Ctrl+Más/Menos, Ctrl+0) y guardar la vista por carpeta (candado de la barra).
 - Ver los cambios hechos en disco sin pulsar nada (vigilancia de la carpeta) o forzarlos con F5.
 - Calcular el tamaño de una carpeta bajo demanda (Alt+R).
@@ -98,6 +101,8 @@ flowchart TB
 | `status_bar` | Islas flotantes: filtro, conteos, posición, avisos, errores, progreso y botón de vista. | `src/ui/status_bar.rs:show`, `Status` |
 | `PathPopup` (modo carpeta) | Cuadro de ruta (Ctrl+L): lista lo que hay en la carpeta escrita y la abre. Su modo de salto rápido se documenta en [Búsqueda](../search/README.md). | `src/ui/path_popup.rs:PathPopup::show`, `typed_target` |
 | `input` | Todos los atajos de teclado y ratón convertidos en `Action`. | `src/input.rs:read_actions`, `Action` |
+| `layouts` | Diseños con nombre (pestañas, búsqueda de cada una y tamaño de ventana) en el archivo `layouts`, junto a `config`. | `src/layouts.rs:load`, `save`, `delete`, `Layout` |
+| `LayoutBox` | Cuadro de diseños: cargar, actualizar y borrar, o dar nombre al guardar. | `src/ui/layout_box.rs:LayoutBox`, `LayoutEvent` |
 
 ## Depende de / usado por
 

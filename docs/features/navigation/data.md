@@ -210,6 +210,22 @@ Formato `clave = valor` por línea en el archivo de configuración. Claves que e
 
 Las claves de Opciones (`load_on_startup`, `new_tab_show`, `character_key_action`, `show_system_files`) las documenta [Opciones](../options/README.md).
 
+## Archivo de diseños
+
+`layouts`, junto a `config`: líneas `clave = valor`; las desconocidas y las rotas se ignoran, y se toleran la marca de orden de bytes y los bytes que no son UTF-8 (`src/layouts.rs:parse`).
+
+| Clave | Pertenece a | Valor |
+|---|---|---|
+| `layout` | inicia un diseño | Nombre: una línea, sin espacios en los extremos, único sin distinguir mayúsculas |
+| `window` | diseño | `ANCHOxALTO` sin zoom (opcional) |
+| `maximized` | diseño | `true` o `false` |
+| `active_tab` | diseño | Índice de la pestaña en pantalla |
+| `tab` | inicia una pestaña | Ruta de la carpeta |
+| `filter` | pestaña | Texto del filtro (opcional; se conservan sus espacios finales) |
+| `flat` | pestaña | Carpeta aplanada con Ctrl+E (repetible) |
+
+Un diseño sin pestañas no se lee ni se guarda. Una pestaña cuya ruta no cabe en una línea se omite, como en la sesión, y `active_tab` sigue a su pestaña o a la más cercana que quede (`keep_storable`).
+
 ## Reglas de dinero
 
 No aplica: Lumen no maneja importes.
@@ -218,6 +234,7 @@ No aplica: Lumen no maneja importes.
 
 - Historial atrás/adelante: solo en memoria, hasta cerrar la pestaña o la ventana.
 - Pestañas abiertas: se guardan al cerrar la ventana; la última ventana cerrada es la que se reabre (`LumenApp::session`).
+- Diseños: en el archivo `layouts` hasta que se borran desde el cuadro de diseños.
 - Reglas de vista por carpeta: sin límite ni caducidad en el código. TBD (owner: Angelbyte96): ¿hace falta una poda de reglas de carpetas que ya no existen?
 
 ## Preguntas abiertas

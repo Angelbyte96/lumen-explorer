@@ -100,6 +100,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{0} d ago", "hace {0} d"),
     ("Search {0} tabs...", "Buscar en {0} pestañas..."),
     ("Up Down to navigate · Enter to switch · Escape to dismiss", "Arriba Abajo para moverse · Intro para cambiar · Escape para cerrar"),
+    // layout_box.rs
+    ("Search layouts...", "Buscar diseños..."),
+    ("No layouts yet. Use Save Layout in the ☰ menu to keep the open tabs.", "Todavía no hay diseños. Usa Guardar diseño en el menú ☰ para conservar las pestañas abiertas."),
+    ("Up Down to navigate · Enter to load · Escape to dismiss", "Arriba Abajo para moverse · Intro para cargar · Escape para cerrar"),
+    ("Type a new or existing layout name to update", "Escribe un nombre de diseño nuevo, o uno existente para actualizarlo"),
+    ("Save", "Guardar"),
+    ("Update", "Actualizar"),
+    ("Enter to save · Escape to dismiss", "Intro para guardar · Escape para cerrar"),
+    ("Update with the open tabs", "Actualizar con las pestañas abiertas"),
+    ("Active", "Activo"),
+    ("1 tab", "1 pestaña"),
+    ("{0} tabs", "{0} pestañas"),
     // tabs.rs
     ("Close tab (Ctrl+W)", "Cerrar pestaña (Ctrl+W)"),
     ("New tab (Ctrl+T)", "Nueva pestaña (Ctrl+T)"),

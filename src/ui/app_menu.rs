@@ -15,6 +15,9 @@ pub enum AppMenuEvent {
     ToggleSidebar,
     /// Go To: the path box (Ctrl+L).
     GoTo,
+    /// Load Layout and Save Layout: the layouts box.
+    LoadLayout,
+    SaveLayout,
     /// Lumen Setup: the install and integrations screen.
     Setup,
     /// Options: the window with the color schemes (Ctrl+,).
@@ -34,8 +37,8 @@ fn groups() -> [Vec<Item>; 3] {
             (MenuIcon::Commands, tr!("Commands"), "Ctrl+Shift+P", None),
         ],
         vec![
-            (MenuIcon::LoadLayout, tr!("Load Layout"), "", None),
-            (MenuIcon::SaveLayout, tr!("Save Layout"), "", None),
+            (MenuIcon::LoadLayout, tr!("Load Layout"), "", Some(AppMenuEvent::LoadLayout)),
+            (MenuIcon::SaveLayout, tr!("Save Layout"), "", Some(AppMenuEvent::SaveLayout)),
             (MenuIcon::Options, tr!("Options"), "Ctrl+,", Some(AppMenuEvent::Options)),
         ],
         vec![(MenuIcon::Setup, tr!("Lumen Setup"), "", Some(AppMenuEvent::Setup))],
@@ -339,8 +342,8 @@ mod tests {
             corner(&ctx, vec![]);
             assert!(is_open(&ctx), "{arrow:?} leaves the menu open");
         }
-        // Down, Down, Up from Go To (over the three rows Lumen has: Go To, Options, Lumen Setup) ends on Options.
-        assert_eq!(corner(&ctx, key(egui::Key::Enter)).0, Some(AppMenuEvent::Options), "the rows kept the focus");
+        // Down, Down, Up from Go To (over the rows Lumen has, Commands skipped) ends on Load Layout.
+        assert_eq!(corner(&ctx, key(egui::Key::Enter)).0, Some(AppMenuEvent::LoadLayout), "the rows kept the focus");
     }
 
     #[test]
@@ -349,8 +352,8 @@ mod tests {
         corner(&ctx, vec![]);
         toggle(&ctx);
         corner(&ctx, vec![]);
-        // The first two Tabs go to the next rows, Options and Lumen Setup, still in the menu.
-        for _ in 0..2 {
+        // The first four Tabs go to the next rows, down to Lumen Setup, still in the menu.
+        for _ in 0..4 {
             corner(&ctx, key(egui::Key::Tab));
             corner(&ctx, vec![]);
             assert!(is_open(&ctx), "the next row is in the menu");
@@ -391,13 +394,13 @@ mod tests {
     }
 
     #[test]
-    fn go_to_options_and_setup_are_events_and_the_rows_lumen_lacks_are_greyed() {
+    fn every_row_but_commands_is_an_event_and_commands_is_greyed() {
         assert_eq!(choose("Go To").0, Some(AppMenuEvent::GoTo));
         assert_eq!(choose("Options").0, Some(AppMenuEvent::Options));
         assert_eq!(choose("Lumen Setup").0, Some(AppMenuEvent::Setup));
-        for row in ["Commands", "Load Layout", "Save Layout"] {
-            assert_eq!(choose(row).0, None, "{row} does nothing yet");
-        }
+        assert_eq!(choose("Load Layout").0, Some(AppMenuEvent::LoadLayout));
+        assert_eq!(choose("Save Layout").0, Some(AppMenuEvent::SaveLayout));
+        assert_eq!(choose("Commands").0, None, "Commands does nothing yet");
     }
 
     #[test]
