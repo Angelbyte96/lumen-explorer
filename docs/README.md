@@ -30,7 +30,7 @@ Lumen es un explorador de archivos de escritorio, rápido, ligero y pensado para
 | [Previsualizaciones](features/previews/README.md) | Panel de vista previa (Space) y miniaturas de imágenes, vídeos, PDF, HEIC y SVG, leídos fuera del hilo de la interfaz |
 | [Arrastrar y soltar](features/drag-and-drop/README.md) | Arrastrar dentro de Lumen, recibir arrastres de otras aplicaciones (Wayland) y entregarlos fuera (Wayland y Windows) |
 | [Lumen Setup](features/setup/README.md) | Instalación para la persona actual sin administrador, los cuatro interruptores, FileManager1 y el script de PowerShell de Windows |
-| [Opciones](features/options/README.md) | La ventana Opciones, el archivo `config` que lo guarda todo y el catálogo de traducciones al español |
+| [Opciones](features/options/README.md) | La ventana Opciones, el archivo `config` que lo guarda todo y el catálogo de traducciones al español. Para añadir un tema: [guía y prompt](features/options/new-scheme.md) |
 | [Lugares](features/places/README.md) | Panel lateral (Bookmarks, Places, Storage, Recents), This PC, la vista Recycle Bin de Windows y las puntuaciones de visita |
 
 Cada funcionalidad tiene su README (componentes, C4 nivel 3) y, cuando hay material, `data.md`, `states.md` y `flows.md` en la misma carpeta.

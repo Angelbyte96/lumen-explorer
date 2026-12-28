@@ -2,6 +2,8 @@
 
 use eframe::egui::{self, Color32, Visuals};
 
+use super::backdrop::Scene;
+
 /// The highlight: selected rows, the hovered menu line, a confirming button.
 pub fn accent(visuals: &Visuals) -> Color32 {
     visuals.selection.bg_fill
@@ -9,7 +11,18 @@ pub fn accent(visuals: &Visuals) -> Color32 {
 
 /// Behind the row under the pointer: the accent, see-through.
 pub fn row_hover(visuals: &Visuals) -> Color32 {
-    accent(visuals).gamma_multiply(ROW_HOVER_OPACITY)
+    on_panel(visuals, accent(visuals).gamma_multiply(ROW_HOVER_OPACITY))
+}
+
+/// Panels over a scheme's moving scene (`crate::ui::backdrop`) mark themselves
+/// with this stripe: the plain panel's stripes and tabs, see-through.
+pub const SKY_STRIPE: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
+
+/// The highlight `colour` as a panel shows it: see-through on a plain one,
+/// solid, in the same colour, over the moving sky ([`SKY_STRIPE`]), where the
+/// sky's brightest parts would leave its text at 3:1.
+fn on_panel(visuals: &Visuals, colour: Color32) -> Color32 {
+    if visuals.faint_bg_color == SKY_STRIPE { over(colour, visuals.panel_fill) } else { colour }
 }
 
 /// How much of the accent a hovered row shows.
@@ -18,7 +31,7 @@ pub const ROW_HOVER_OPACITY: f32 = 0.35;
 /// Behind a picked row or cell: the accent, see-through, but more than a
 /// hovered one, so the two never look alike.
 pub fn row_picked(visuals: &Visuals) -> Color32 {
-    accent(visuals).gamma_multiply(ROW_PICKED_OPACITY)
+    on_panel(visuals, accent(visuals).gamma_multiply(ROW_PICKED_OPACITY))
 }
 
 /// How much of the accent a picked row shows: not solid, so the words a
@@ -176,7 +189,7 @@ pub fn card(visuals: &Visuals) -> Color32 {
 }
 
 /// A color scheme, chosen in the Options window: the star-named
-/// schemes with Lumen among them, then Dracula, Gentleman and Space.
+/// schemes with Lumen among them, then Dracula, Gentleman, Space and Aurora.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Sirius,
@@ -188,11 +201,12 @@ pub enum Scheme {
     Dracula,
     Gentleman,
     Space,
+    Aurora,
 }
 
 impl Scheme {
     /// Every scheme, in the order the Options window lists them.
-    pub const ALL: [Scheme; 9] = [
+    pub const ALL: [Scheme; 10] = [
         Scheme::Sirius,
         Scheme::Pollux,
         Scheme::Eridanus,
@@ -202,6 +216,7 @@ impl Scheme {
         Scheme::Dracula,
         Scheme::Gentleman,
         Scheme::Space,
+        Scheme::Aurora,
     ];
 
     pub fn name(self) -> &'static str {
@@ -215,6 +230,16 @@ impl Scheme {
             Scheme::Dracula => "Dracula",
             Scheme::Gentleman => "Gentleman",
             Scheme::Space => "Space",
+            Scheme::Aurora => "Aurora",
+        }
+    }
+
+    /// The picture that moves behind its panels with Animated Backdrop on, for
+    /// the schemes that have one.
+    pub fn scene(self) -> Option<Scene> {
+        match self {
+            Scheme::Aurora => Some(Scene::Aurora),
+            _ => None,
         }
     }
 
@@ -244,7 +269,7 @@ impl Scheme {
     /// Sirius, Pollux, Eridanus, Regulus and Altair are Lumen's own take on
     /// each star. Dracula is draculatheme.com's palette,
     /// Gentleman is gentle-shell's Gentleman-Sexy on a dark plum instead of
-    /// its black, Space is Lumen's purple glass. The buttons sit close to the
+    /// its black, Space is Lumen's purple glass, Aurora is Gentle Shell's. The buttons sit close to the
     /// panel, framed in a see-through accent.
     fn palette(self) -> Option<Palette> {
         Some(match self {
@@ -383,6 +408,27 @@ impl Scheme {
                 link: hex(0xB98BE0),
                 warning: hex(0xF2B86D),
                 error: hex(0xFF7A9A),
+            },
+            // Northern lights: mint green on night blue. Upstream mixes the
+            // button, separator and link colors from the other three. The
+            // accent is a shade under its mint (#5CF2B8, on the frames), which
+            // is too light for white text over it see-through (6.41 where a
+            // selected text needs 7); the buttons one under its raised color.
+            Scheme::Aurora => Palette {
+                dark: true,
+                background: hex(0x070A14),
+                surface: hex(0x0B101C),
+                inner: hex(0x04060C),
+                widget: hex(0x112427),
+                frame: glass_frame(0x5CF2B8),
+                border: hex(0x41444D),
+                text: hex(0xEEF1F8),
+                strong: hex(0xFFFFFF),
+                accent: hex(0x52DAA6),
+                on_accent: hex(0x070A14),
+                link: hex(0x88F2CB),
+                warning: hex(0xF2B86D),
+                error: hex(0xFF718F),
             },
         })
     }
@@ -545,9 +591,9 @@ mod tests {
     use egui::Theme;
 
     #[test]
-    fn the_schemes_are_the_star_named_ones_with_lumen_then_dracula_gentleman_and_space() {
+    fn the_schemes_are_the_star_named_ones_with_lumen_then_dracula_gentleman_space_and_aurora() {
         let names: Vec<&str> = Scheme::ALL.iter().map(|s| s.name()).collect();
-        assert_eq!(names, ["Sirius", "Pollux", "Eridanus", "Lumen", "Regulus", "Altair", "Dracula", "Gentleman", "Space"]);
+        assert_eq!(names, ["Sirius", "Pollux", "Eridanus", "Lumen", "Regulus", "Altair", "Dracula", "Gentleman", "Space", "Aurora"]);
         for scheme in Scheme::ALL {
             assert_eq!(Scheme::from_name(scheme.name()), Some(scheme));
             assert_eq!(Scheme::from_name(&scheme.name().to_uppercase()), Some(scheme), "any case");
@@ -642,6 +688,20 @@ mod tests {
         assert_eq!(v.window_stroke.color, border);
         assert_eq!(v.selection.bg_fill, hex(0x7A4A96), "purple selection");
         assert_eq!(v.widgets.noninteractive.fg_stroke.color, hex(0xC9B3DD), "lavender text");
+    }
+
+    #[test]
+    fn aurora_is_gentle_shells_mint_on_night_blue() {
+        let v = Scheme::Aurora.visuals(Theme::Light);
+        assert!(v.dark_mode, "a dark scheme, also while the system is light");
+        assert_eq!(v.panel_fill, hex(0x070A14), "bg");
+        assert_eq!(v.widgets.noninteractive.fg_stroke.color, hex(0xEEF1F8), "text");
+        assert_eq!(v.selection.bg_fill, hex(0x52DAA6), "accent, a shade darker so text reads over it");
+        assert_eq!(v.hyperlink_color, hex(0x88F2CB), "active accent");
+        assert_eq!(v.widgets.inactive.bg_fill, hex(0x112427), "raised, a shade closer to the panel");
+        assert_eq!(v.widgets.noninteractive.bg_stroke.color, hex(0x41444D), "border, on separators");
+        assert_eq!(v.window_stroke.color, glass_frame(0x5CF2B8), "framed in see-through mint");
+        assert!(accent_stands_out(&v));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
+use crate::appearance::{Appearance, BackdropMotion, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::i18n::Language;
 use crate::app::{Sort, SortColumn};
@@ -124,6 +124,8 @@ impl Config {
                 "spacing" => config.appearance.spacing = parse_range(value, SPACINGS).unwrap_or(config.appearance.spacing),
                 "round_corners" => config.appearance.round_corners = parse_bool(value).unwrap_or(config.appearance.round_corners),
                 "animations" => config.appearance.animations = parse_bool(value).unwrap_or(config.appearance.animations),
+                "backdrop_motion" => config.appearance.backdrop_motion = BackdropMotion::from_id(value).unwrap_or(config.appearance.backdrop_motion),
+                "animated_backdrop" => config.appearance.animated_backdrop = parse_bool(value).unwrap_or(config.appearance.animated_backdrop),
                 "show_tooltips" => config.appearance.tooltips = parse_bool(value).unwrap_or(config.appearance.tooltips),
                 "font" => config.appearance.fonts.ui = parse_family(value),
                 "inspector_font" => config.appearance.fonts.inspector = parse_family(value),
@@ -249,6 +251,12 @@ impl Config {
         }
         if appearance.inspector_layout != default.inspector_layout {
             text += &format!("inspector_layout = {}\n", appearance.inspector_layout.key());
+        }
+        if appearance.animated_backdrop != default.animated_backdrop {
+            text += &format!("animated_backdrop = {}\n", appearance.animated_backdrop);
+        }
+        if appearance.backdrop_motion != default.backdrop_motion {
+            text += &format!("backdrop_motion = {}\n", appearance.backdrop_motion.id());
         }
         for path in self.bookmarks.iter().filter_map(|p| one_line(p)) {
             text += &format!("bookmark = {path}\n");
@@ -379,6 +387,12 @@ impl Config {
         }
         if was.animations != now.animations {
             kept.animations = now.animations;
+        }
+        if was.animated_backdrop != now.animated_backdrop {
+            kept.animated_backdrop = now.animated_backdrop;
+        }
+        if was.backdrop_motion != now.backdrop_motion {
+            kept.backdrop_motion = now.backdrop_motion;
         }
         if was.tooltips != now.tooltips {
             kept.tooltips = now.tooltips;
@@ -723,6 +737,8 @@ mod tests {
                 spacing: 7,
                 round_corners: false,
                 animations: false,
+                animated_backdrop: true,
+                backdrop_motion: BackdropMotion::Calm,
                 tooltips: false,
                 fonts: Fonts { ui: Some("DejaVu Sans".to_owned()), inspector: Some("Hack".to_owned()) },
                 custom_fonts: vec!["Zeta Sans".to_owned()],
@@ -766,6 +782,43 @@ mod tests {
         let merged = Config::merge(&disk, &before, &here).appearance;
         assert_eq!(merged, Appearance { font_size: 14, spacing: 9, tooltips: false, ..Appearance::default() });
         assert_eq!(Config::merge(&disk, &before, &before).appearance, disk.appearance, "nothing changed here: the other window's stays");
+    }
+
+    #[test]
+    fn the_backdrops_motion_is_kept_as_a_word_and_merged() {
+        assert!(!Config::default().to_text().contains("backdrop_motion"), "the default: no line");
+        for (motion, word) in BackdropMotion::ALL.into_iter().zip(["fluid", "smooth", "calm", "still"]) {
+            let config = Config { appearance: Appearance { backdrop_motion: motion, ..Appearance::default() }, ..Config::default() };
+            assert_eq!(Config::parse(&config.to_text()).appearance.backdrop_motion, motion);
+            assert_eq!(Config::parse(&format!("backdrop_motion = {word}\n")).appearance.backdrop_motion, motion);
+        }
+        assert_eq!(Config::parse("backdrop_motion = fast\n").appearance.backdrop_motion, BackdropMotion::Smooth, "a broken value keeps the default");
+        let before = Appearance::default();
+        let here = Appearance { backdrop_motion: BackdropMotion::Fluid, ..before.clone() };
+        let disk = Appearance { spacing: 9, ..before.clone() };
+        let config = |appearance: &Appearance| Config { appearance: appearance.clone(), ..Config::default() };
+        // Changed here while another window changed the spacing, and the other way round.
+        let both = Appearance { spacing: 9, backdrop_motion: BackdropMotion::Fluid, ..before.clone() };
+        for (mine, theirs) in [(&here, &disk), (&disk, &here)] {
+            let merged = Config::merge(&config(theirs), &config(&before), &config(mine));
+            assert_eq!(merged.appearance, both);
+        }
+    }
+
+    #[test]
+    fn the_animated_backdrop_is_off_until_switched_on_and_kept_like_the_other_switches() {
+        assert!(!Config::default().appearance.animated_backdrop);
+        assert!(!Config::default().to_text().contains("animated_backdrop"), "the default: no line");
+        let on = Config { appearance: Appearance { animated_backdrop: true, ..Appearance::default() }, ..Config::default() };
+        assert!(on.to_text().contains("animated_backdrop = true\n"), "{}", on.to_text());
+        assert_eq!(Config::parse(&on.to_text()), on);
+        assert!(!Config::parse("animated_backdrop = yes\n").appearance.animated_backdrop, "a broken value keeps the default");
+        assert!(Config::parse("animated_backdrop = true\nanimated_backdrop = 1\n").appearance.animated_backdrop, "and an earlier good one");
+        let before = Config::default();
+        let disk = Config { appearance: Appearance { spacing: 9, ..Appearance::default() }, ..before.clone() };
+        let merged = Config::merge(&disk, &before, &on).appearance;
+        assert_eq!(merged, Appearance { spacing: 9, animated_backdrop: true, ..Appearance::default() }, "switched on here");
+        assert!(Config::merge(&on, &before, &before).appearance.animated_backdrop, "switched on in another window: kept");
     }
 
     #[test]
@@ -858,7 +911,7 @@ mod tests {
         assert!(text.contains("bookmark = /srv/my files\n"), "{text}");
         assert!(text.contains("tab = /home/u\ntab = /srv/my files\nactive_tab = 1\n"), "{text}");
         assert!(text.contains("visited = 2.5 1760000000 /home/u/Descargas\nvisited = 0.1 1 /srv/my files\n"), "{text}");
-        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\nfont = DejaVu Sans\ninspector_font = Hack\ncustom_font = Zeta Sans\ncustom_inspector_font = Zeta Mono\ninspector_font_size = 15\ninspector_layout = vertical\n"), "{text}");
+        assert!(text.contains("font_size = 12\nspacing = 7\nround_corners = false\nanimations = false\nshow_tooltips = false\nfont = DejaVu Sans\ninspector_font = Hack\ncustom_font = Zeta Sans\ncustom_inspector_font = Zeta Mono\ninspector_font_size = 15\ninspector_layout = vertical\nanimated_backdrop = true\n"), "{text}");
         assert_eq!(Config::parse(&text), sample());
         assert_eq!(Config::parse(&Config::default().to_text()), Config::default());
     }

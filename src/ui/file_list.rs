@@ -219,6 +219,11 @@ pub fn show(
                         row.set_hovered(false);
                         for _ in &shown {
                             row.col(|ui| {
+                                // Over Aurora's backdrop an opaque block would hide the sky:
+                                // the faint stripe stays instead.
+                                if crate::ui::backdrop::shown(ui.ctx()) {
+                                    return;
+                                }
                                 let spacing = ui.spacing().item_spacing;
                                 let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), clip);
                                 painter.rect_filled(ui.max_rect().expand2(0.5 * spacing), 0, ui.visuals().panel_fill);

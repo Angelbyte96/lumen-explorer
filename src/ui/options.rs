@@ -13,7 +13,7 @@ use std::path::Path;
 
 use eframe::egui;
 
-use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
+use crate::appearance::{Appearance, BackdropMotion, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::fonts::Catalogue;
 use crate::i18n::{Language, tr};
@@ -39,6 +39,10 @@ enum Opt {
     /// The scheme for the light and the dark system theme, with the switch on.
     Light,
     Dark,
+    /// The scheme's moving scene behind see-through panels: listed only while a scheme that has one is in use.
+    Backdrop,
+    /// How much it moves: listed only while it is on.
+    Motion,
     /// The appearance options: the fonts of the whole UI and of the
     /// inspector, their sizes, the space between list items, the corners, the
     /// animations and the tooltips, and where the inspector opens.
@@ -96,6 +100,8 @@ impl Opt {
             Opt::Scheme => tr!("Color Scheme"),
             Opt::Light => tr!("Light Color Scheme"),
             Opt::Dark => tr!("Dark Color Scheme"),
+            Opt::Backdrop => tr!("Animated Backdrop"),
+            Opt::Motion => tr!("Backdrop Motion"),
             Opt::Font => tr!("Font"),
             Opt::FontSize => tr!("Font Size"),
             Opt::InspectorFont => tr!("Inspector Font"),
@@ -124,6 +130,8 @@ impl Opt {
             Opt::Language => &["language", "english", "spanish", "translation", "idioma", "lenguaje", "español", "inglés", "traducción"],
             Opt::System => &["theme", "dark", "light", "system", "tema", "oscuro", "claro", "sistema"],
             Opt::Scheme | Opt::Light | Opt::Dark => &["theme", "color", "palette", "tema", "paleta"],
+            Opt::Backdrop => &["aurora", "backdrop", "background", "animated", "translucent", "motion", "fondo", "animado", "translúcido", "movimiento"],
+            Opt::Motion => &["aurora", "backdrop", "motion", "animation", "fps", "speed", "smooth", "fluid", "battery", "fondo", "movimiento", "fluido", "suave", "batería"],
             Opt::Font => &["font", "typeface", "family", "fuente", "tipografía", "letra"],
             Opt::FontSize => &["size", "scale", "zoom", "text", "font", "tamaño", "escala", "letra", "fuente"],
             Opt::InspectorFont => &["inspector", "preview", "font", "family", "fuente", "vista previa", "previsualización"],
@@ -152,6 +160,8 @@ impl Opt {
             Opt::Scheme => tr!("Applies a color palette to all UI elements."),
             Opt::Light => tr!("Color theme applied when the system uses bright colors."),
             Opt::Dark => tr!("Color theme applied when the system uses dark colors."),
+            Opt::Backdrop => tr!("Shows the color scheme's moving scene behind see-through panels."),
+            Opt::Motion => tr!("How smoothly the scene moves. It rests after two minutes without use, and slows down on battery."),
             Opt::Font => tr!("The system-installed font name that is applied to the entire UI."),
             Opt::FontSize => tr!("Determines the scale of the whole UI."),
             Opt::InspectorFont => tr!("The system-installed font used when previewing text contents in the inspector."),
@@ -177,6 +187,7 @@ impl Opt {
     fn switched(self, prefs: &Prefs) -> Option<bool> {
         match self {
             Opt::System => Some(prefs.schemes.follow_system),
+            Opt::Backdrop => Some(prefs.appearance.animated_backdrop),
             Opt::Animations => Some(prefs.appearance.animations),
             Opt::RoundCorners => Some(prefs.appearance.round_corners),
             Opt::Tooltips => Some(prefs.appearance.tooltips),
@@ -193,6 +204,7 @@ impl Opt {
     fn flip(self, prefs: &mut Prefs) {
         match self {
             Opt::System => prefs.schemes.follow_system = !prefs.schemes.follow_system,
+            Opt::Backdrop => prefs.appearance.animated_backdrop = !prefs.appearance.animated_backdrop,
             Opt::Animations => prefs.appearance.animations = !prefs.appearance.animations,
             Opt::RoundCorners => prefs.appearance.round_corners = !prefs.appearance.round_corners,
             Opt::Tooltips => prefs.appearance.tooltips = !prefs.appearance.tooltips,
@@ -215,6 +227,7 @@ impl Opt {
             Opt::CharKey => CharKey::ALL.map(Choice::CharKey).to_vec(),
             Opt::NewTab => NewTab::ALL.map(Choice::NewTab).to_vec(),
             Opt::InspectorLayout => InspectorLayout::ALL.map(Choice::Layout).to_vec(),
+            Opt::Motion => BackdropMotion::ALL.map(Choice::Motion).to_vec(),
             Opt::Startup => {
                 let mut all = vec![Startup::LastSession, Startup::Home, Startup::Folder(here.to_path_buf())];
                 if let Startup::Folder(chosen) = &prefs.behavior.startup
@@ -226,7 +239,7 @@ impl Opt {
             }
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
             Opt::CompactPaths | Opt::Breadcrumbs => Vec::new(),
-            Opt::Font | Opt::InspectorFont => Vec::new(),
+            Opt::Font | Opt::InspectorFont | Opt::Backdrop => Vec::new(),
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
         }
     }
@@ -314,9 +327,10 @@ impl Opt {
             Opt::NewTab => Some(Choice::NewTab(prefs.behavior.new_tab)),
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
             Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
+            Opt::Motion => Some(Choice::Motion(prefs.appearance.backdrop_motion)),
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
             Opt::CompactPaths | Opt::Breadcrumbs => None,
-            Opt::Font | Opt::InspectorFont => None,
+            Opt::Font | Opt::InspectorFont | Opt::Backdrop => None,
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
         }
     }
@@ -331,6 +345,7 @@ impl Opt {
             (Opt::NewTab, Choice::NewTab(n)) => prefs.behavior.new_tab = n,
             (Opt::Language, Choice::Language(l)) => prefs.behavior.language = l,
             (Opt::InspectorLayout, Choice::Layout(layout)) => prefs.appearance.inspector_layout = layout,
+            (Opt::Motion, Choice::Motion(motion)) => prefs.appearance.backdrop_motion = motion,
             _ => {}
         }
     }
@@ -350,6 +365,8 @@ impl Opt {
             Opt::Scheme => schemes.scheme = default.schemes.scheme,
             Opt::Light => schemes.light = default.schemes.light,
             Opt::Dark => schemes.dark = default.schemes.dark,
+            Opt::Backdrop => appearance.animated_backdrop = default.appearance.animated_backdrop,
+            Opt::Motion => appearance.backdrop_motion = default.appearance.backdrop_motion,
             Opt::Font => appearance.fonts.ui = default.appearance.fonts.ui.clone(),
             Opt::FontSize => appearance.font_size = default.appearance.font_size,
             Opt::InspectorFont => appearance.fonts.inspector = default.appearance.fonts.inspector.clone(),
@@ -382,6 +399,7 @@ enum Choice {
     NewTab(NewTab),
     Language(Language),
     Layout(InspectorLayout),
+    Motion(BackdropMotion),
 }
 
 impl Choice {
@@ -393,6 +411,7 @@ impl Choice {
             Choice::NewTab(n) => n.name().to_owned(),
             Choice::Language(l) => l.name().to_owned(),
             Choice::Layout(layout) => layout.name().to_owned(),
+            Choice::Motion(motion) => motion.line().to_owned(),
             Choice::Startup(Startup::LastSession) => tr!("Last Session").to_owned(),
             Choice::Startup(Startup::Home) => tr!("Home").to_owned(),
             Choice::Startup(Startup::Folder(path)) => tr!("Folder: {0}", path.display()),
@@ -403,6 +422,7 @@ impl Choice {
     fn short(&self) -> String {
         match self {
             Choice::Startup(Startup::Folder(path)) => folder_name(path),
+            Choice::Motion(motion) => motion.name().to_owned(),
             other => other.name(),
         }
     }
@@ -417,10 +437,14 @@ fn folder_name(path: &Path) -> String {
 /// alias holds every word of `search`, in any case.
 fn listed(prefs: &Prefs, search: &str, windows: bool) -> Vec<Opt> {
     let schemes: &[Opt] = if prefs.schemes.follow_system { &[Opt::System, Opt::Light, Opt::Dark] } else { &[Opt::System, Opt::Scheme] };
+    let in_use = prefs.schemes;
+    let scene = [egui::Theme::Light, egui::Theme::Dark].into_iter().any(|theme| in_use.for_theme(theme).scene().is_some());
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
     [Opt::Language]
         .iter()
         .chain(schemes)
+        .chain(scene.then_some(&Opt::Backdrop))
+        .chain((scene && prefs.appearance.animated_backdrop).then_some(&Opt::Motion))
         .chain(APPEARANCE.iter())
         .chain(BEHAVIOR.iter())
         .copied()
@@ -1567,7 +1591,7 @@ mod tests {
         }
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert!(schemes.follow_system, "wrapped to the switch");
-        // On Color Scheme's list, five up from Regulus wraps round to Space, the last.
+        // On Color Scheme's list, five up from Regulus wraps round to the last.
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         let mut chosen = Schemes { follow_system: false, ..schemes };
         let (ctx, mut options, _) = opened(chosen);
@@ -1578,7 +1602,7 @@ mod tests {
             step(&ctx, &mut options, &mut chosen, key(Key::ArrowUp));
         }
         step(&ctx, &mut options, &mut chosen, key(Key::Enter));
-        assert_eq!(chosen.scheme, Scheme::Space);
+        assert_eq!(Some(&chosen.scheme), Scheme::ALL.last());
     }
 
     /// The window with behavior options as they are kept between frames.
@@ -1639,6 +1663,84 @@ mod tests {
             self.step(key(Key::Escape));
             self.step(vec![])
         }
+    }
+
+    const BACKDROP: &str = "Animated Backdrop";
+
+    /// A window under `schemes`, drawn.
+    fn under(schemes: Schemes) -> Window {
+        let mut window = Window::opened(Behavior::default());
+        window.schemes = schemes;
+        window.step(vec![]);
+        window
+    }
+
+    #[test]
+    fn the_backdrop_row_shows_only_while_aurora_is_a_scheme_in_use() {
+        let aurora = Schemes { scheme: Scheme::Aurora, ..Schemes::default() };
+        let texts = under(aurora).step(vec![]);
+        at(&texts, "Shows the color scheme's moving scene behind see-through panels.");
+        let tops: Vec<f32> = ["Color Scheme", BACKDROP, FONT].iter().map(|t| at(&texts, t).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "right after the color scheme: {tops:?}");
+        for dark in [false, true] {
+            let mut schemes = Schemes { follow_system: true, ..Schemes::default() };
+            *if dark { &mut schemes.dark } else { &mut schemes.light } = Scheme::Aurora;
+            let texts = under(schemes).step(vec![]);
+            let tops: Vec<f32> = ["Dark Color Scheme", BACKDROP, FONT].iter().map(|t| at(&texts, t).top()).collect();
+            assert!(tops.windows(2).all(|w| w[0] < w[1]), "after both: {tops:?}");
+        }
+        let unused = [
+            Schemes::default(),
+            // Kept aside by the system switch, or for the system switch.
+            Schemes { follow_system: true, scheme: Scheme::Aurora, ..Schemes::default() },
+            Schemes { follow_system: false, light: Scheme::Aurora, dark: Scheme::Aurora, ..Schemes::default() },
+        ];
+        for schemes in unused {
+            assert!(!painted(&under(schemes).step(vec![]), BACKDROP), "{schemes:?}");
+        }
+    }
+
+    #[test]
+    fn the_backdrops_motion_is_chosen_from_a_list_shown_only_while_the_backdrop_is_on() {
+        const MOTION: &str = "Backdrop Motion";
+        let mut window = under(Schemes { scheme: Scheme::Aurora, ..Schemes::default() });
+        assert!(!painted(&window.step(vec![]), MOTION), "the backdrop is off");
+        let texts = window.click_on(BACKDROP);
+        assert!(at(&texts, BACKDROP).top() < at(&texts, MOTION).top() && at(&texts, MOTION).top() < at(&texts, FONT).top());
+        at(&texts, "Smooth ›");
+        let texts = window.click_on(MOTION);
+        let lines = ["Fluid: up to 60 fps, uses more CPU", "Smooth: up to 20 fps", "Calm: up to 12 fps, easier on the battery", "Still: no motion, costs nothing"];
+        let tops: Vec<f32> = lines.iter().map(|t| at(&texts, t).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "from the most motion to none: {tops:?}");
+        window.click_on(lines[0]);
+        assert_eq!(window.appearance.backdrop_motion, BackdropMotion::Fluid);
+        let mut other = under(Schemes::default());
+        other.appearance.animated_backdrop = true;
+        assert!(!painted(&other.step(vec![]), MOTION), "not under another scheme");
+    }
+
+    #[test]
+    fn the_backdrop_switch_flips_resets_and_is_found_in_english_and_spanish() {
+        let aurora = Schemes { scheme: Scheme::Aurora, ..Schemes::default() };
+        let mut window = under(aurora);
+        assert!(!window.appearance.animated_backdrop);
+        let texts = window.click_on(BACKDROP);
+        assert!(window.appearance.animated_backdrop, "a click switches it on");
+        assert!(painted(&texts, RESET), "off its default");
+        // The scheme's row has a reset too: the backdrop's is the one level with its switch.
+        let row = at(&texts, BACKDROP).union(at(&texts, "Shows the color scheme's moving scene behind see-through panels."));
+        let reset = texts.iter().find(|(text, rect)| text == RESET && row.y_range().contains(rect.center().y)).expect("its reset").1;
+        window.step(click_at(reset.center()));
+        assert!(!window.appearance.animated_backdrop, "and the reset puts it back off");
+        assert_eq!(window.schemes, aurora, "the scheme stays");
+        for search in ["animated", "backdrop", "translucent", "aurora", "fondo", "animado", "movimiento"] {
+            let mut window = under(aurora);
+            window.step(vec![Event::Text(search.into())]);
+            assert!(painted(&window.step(vec![]), BACKDROP), "found by {search:?}");
+        }
+        let mut window = under(Schemes::default());
+        window.step(vec![Event::Text("backdrop".into())]);
+        assert!(!painted(&window.step(vec![]), BACKDROP), "not listed under another scheme");
     }
 
     const OVERSCROLL: &str = "Scroll Beyond Last Item";

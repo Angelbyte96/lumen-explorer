@@ -1953,6 +1953,8 @@ pub struct LumenApp {
     /// The appearance options (Options window): scale, spacing, corners,
     /// animations and tooltips.
     appearance: crate::appearance::Appearance,
+    /// The scheme's animated backdrop: its clock and last picture.
+    backdrop: ui::backdrop::Backdrop,
     /// The behavior options (Options window).
     behavior: crate::behavior::Behavior,
     /// The Options window (Ctrl+,).
@@ -2005,7 +2007,8 @@ fn show_preview_panel(ui: &mut egui::Ui, layout: crate::appearance::InspectorLay
         InspectorLayout::Vertical => egui::Panel::bottom("preview_bottom").resizable(true).default_size(room.y * 0.4).size_range(120.0..=(room.y * 0.75)),
         _ => egui::Panel::right("preview").resizable(true).default_size(room.x * 0.4).size_range(200.0..=(room.x * 0.75)),
     };
-    panel.show(ui, content).response.rect
+    let frame = crate::ui::backdrop::panel_frame(ui.ctx(), egui::Frame::side_top_panel(ui.style()));
+    panel.frame(frame).show(ui, content).response.rect
 }
 
 impl LumenApp {
@@ -2127,6 +2130,7 @@ impl LumenApp {
             preview: None,
             schemes: ui::theme::Schemes::default(),
             appearance: crate::appearance::Appearance::default(),
+            backdrop: Default::default(),
             behavior: crate::behavior::Behavior::default(),
             options: ui::options::Options::default(),
             tab_search: ui::tab_search::TabSearch::default(),
@@ -2665,6 +2669,7 @@ impl LumenApp {
         // on a copy, and no grab handle is left when it is hidden.
         let mut open = self.sidebar_open;
         egui::Panel::left("sidebar")
+            .frame(ui::backdrop::panel_frame(ctx, egui::Frame::side_top_panel(ui.style())))
             .resizable(true)
             .drag_to_open(false)
             .default_size(200.0)
@@ -5040,12 +5045,17 @@ impl eframe::App for LumenApp {
         ui::caption::resize_edges(&ctx);
 
         if self.setup.is_some() {
+            self.backdrop.pause();
             self.show_setup(&ctx, ui);
             self.end_frame(&ctx);
             return;
         }
 
-        egui::Panel::top("tabs").frame(ui::caption::frame(ui.style())).show(ui, |ui| {
+        // The scheme's moving scene, when switched on: before every panel, so behind them all.
+        let scene = self.schemes.for_theme(ctx.theme()).scene().filter(|_| self.appearance.animated_backdrop);
+        self.backdrop.show(ui, scene.map(|scene| (scene, self.appearance.backdrop_motion)), self.appearance.animations);
+
+        egui::Panel::top("tabs").frame(ui::backdrop::panel_frame(&ctx, ui::caption::frame(ui.style()))).show(ui, |ui| {
             // The tab row is the window's title bar: its empty space moves the window.
             let (_, search_tabs) = ui::caption::show_with_search_tabs(ui, |ui| {
                 ui.add_space(3.0);
@@ -5067,7 +5077,7 @@ impl eframe::App for LumenApp {
             }
         });
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
+        egui::Panel::top("toolbar").frame(ui::backdrop::panel_frame(&ctx, egui::Frame::side_top_panel(ui.style()))).show(ui, |ui| {
             ui.add_space(4.0);
             let current = self.tab.view.current.clone();
             let (home, trail) = self.crumb_start();
@@ -5104,7 +5114,7 @@ impl eframe::App for LumenApp {
             });
         }
 
-        let list = egui::CentralPanel::default_margins().show(ui, |ui| {
+        let list = egui::CentralPanel::default_margins().frame(ui::backdrop::panel_frame(&ctx, egui::Frame::central_panel(ui.style()))).show(ui, |ui| {
             // Room at the bottom for the floating islands, so they never hide a row.
             let room = ui::status_bar::island_room(&ctx);
             ui::status_bar::above_islands(ui, room, |ui| {
@@ -14339,6 +14349,113 @@ mod tests {
         assert!(auto.height() > wide.height() * 0.9 && auto.width() < wide.width() * 0.9, "Auto on a wider room: right, {auto:?}");
         let auto = panel(tall, InspectorLayout::Auto);
         assert!(auto.width() > tall.width() * 0.9 && auto.height() < tall.height() * 0.9, "Auto on a taller room: below, {auto:?}");
+    }
+
+    /// What one window frame at `time` painted and asked for.
+    struct BackdropFrame {
+        /// The fill of the first shape that is the backdrop's mesh, its place among the shapes.
+        backdrop: Option<usize>,
+        /// Rects filled with the opaque panel colour.
+        opaque: Vec<egui::Rect>,
+        /// Rects filled with the stripes' colour, opaque ones and see-through ones.
+        stripes: Vec<egui::Color32>,
+        repaint: Duration,
+    }
+
+    fn backdrop_frame(ctx: &egui::Context, app: &mut LumenApp, time: f64, focused: bool, minimized: bool) -> BackdropFrame {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut input = egui::RawInput { time: Some(time), focused, screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(minimized);
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        output.textures_delta.clear();
+        let panel = ctx.global_style().visuals.panel_fill;
+        let faint = [ctx.global_style().visuals.faint_bg_color, egui::Color32::from_white_alpha(10)];
+        let mut out = BackdropFrame { backdrop: None, opaque: Vec::new(), stripes: Vec::new(), repaint: output.viewport_output[&egui::ViewportId::ROOT].repaint_delay };
+        for (place, clipped) in output.shapes.iter().enumerate() {
+            match &clipped.shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() > 500 => out.backdrop = out.backdrop.or(Some(place)),
+                egui::Shape::Rect(r) if r.fill == panel => out.opaque.push(r.rect),
+                egui::Shape::Rect(r) if faint.contains(&r.fill) => out.stripes.push(r.fill),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `backdrop_frame` from `time` on, until nothing asks for the next one at
+    /// once: the islands fade in over egui's time, the icons land from their
+    /// own thread, and egui repeats such a repaint once.
+    fn settled_frame(ctx: &egui::Context, app: &mut LumenApp, time: f64, focused: bool, minimized: bool) -> BackdropFrame {
+        for n in 0..400 {
+            let drawn = backdrop_frame(ctx, app, time + f64::from(n) * 0.001, focused, minimized);
+            if !drawn.repaint.is_zero() {
+                return drawn;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the window never stops asking for the next frame: {:?}", ctx.repaint_causes());
+    }
+
+    /// An app under `scheme` with the backdrop switch at `on`, the side panel
+    /// and the preview open and Scroll Beyond Last Item on, settled.
+    fn backdrop_app(name: &str, scheme: ui::theme::Scheme, on: bool) -> (egui::Context, LumenApp) {
+        let (ctx, mut app, _) = app_in(name);
+        app.schemes.scheme = scheme;
+        app.schemes.apply(&ctx);
+        app.appearance.animated_backdrop = on;
+        app.appearance.apply(&ctx);
+        app.sidebar_open = true;
+        app.preview_open = true;
+        app.behavior.overscroll = true;
+        for n in 0..8 {
+            settled_frame(&ctx, &mut app, 1.0 + f64::from(n) * 0.5, true, false);
+        }
+        (ctx, app)
+    }
+
+    /// Longer than the backdrop's frame, shorter than anything else the window waits for.
+    const SOON: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn the_backdrop_turns_the_panels_see_through_and_only_while_switched_on_under_aurora() {
+        use ui::theme::Scheme;
+        for (name, scheme, on) in [("app-backdrop-off", Scheme::Aurora, false), ("app-backdrop-other", Scheme::Dracula, true)] {
+            let (ctx, mut app) = backdrop_app(name, scheme, on);
+            let drawn = settled_frame(&ctx, &mut app, 6.0, true, false);
+            assert_eq!(drawn.backdrop, None, "{scheme:?} {on}: no backdrop");
+            assert!(drawn.opaque.len() >= 5, "{scheme:?} {on}: every panel opaque: {:?}", drawn.opaque);
+            assert!(drawn.stripes.iter().all(|&c| c == ctx.global_style().visuals.faint_bg_color), "{scheme:?} {on}");
+            assert!(drawn.repaint > SOON, "{scheme:?} {on}: nothing to move: {:?}", drawn.repaint);
+        }
+        let (ctx, mut app) = backdrop_app("app-backdrop-on", Scheme::Aurora, true);
+        let drawn = settled_frame(&ctx, &mut app, 6.0, true, false);
+        assert_eq!(drawn.backdrop, Some(0), "painted first, behind everything");
+        assert_eq!(drawn.opaque, [], "no panel nor blank row hides it");
+        assert!(!drawn.stripes.is_empty() && drawn.stripes.iter().all(|&c| c == egui::Color32::from_white_alpha(10)), "stripes and tabs let it through: {:?}", drawn.stripes);
+        assert_eq!(ctx.global_style().visuals, Scheme::Aurora.visuals(egui::Theme::Dark), "the context's own colours stay");
+        app.appearance.animated_backdrop = false;
+        let drawn = backdrop_frame(&ctx, &mut app, 6.1, true, false);
+        assert!(drawn.backdrop.is_none() && drawn.opaque.len() >= 5, "switched off: as before");
+    }
+
+    #[test]
+    fn the_backdrop_asks_for_frames_only_while_it_moves() {
+        use ui::theme::Scheme;
+        let tick = Duration::from_secs_f64(1.0 / crate::appearance::BackdropMotion::Smooth.fps().unwrap());
+        let (ctx, mut app) = backdrop_app("app-backdrop-repaint", Scheme::Aurora, true);
+        let drawn = settled_frame(&ctx, &mut app, 6.0, true, false);
+        assert!(!drawn.repaint.is_zero() && drawn.repaint <= tick + Duration::from_millis(2), "the next tick: {:?}", drawn.repaint);
+        for (focused, minimized) in [(false, false), (true, true)] {
+            // egui repeats an immediate repaint once: the second pass tells.
+            let drawn = settled_frame(&ctx, &mut app, 7.0, focused, minimized);
+            assert!(drawn.backdrop.is_some(), "the last picture stays");
+            assert!(drawn.repaint > SOON, "focused {focused}, minimized {minimized}: {:?}", drawn.repaint);
+        }
+        app.appearance.animations = false;
+        app.appearance.apply(&ctx);
+        settled_frame(&ctx, &mut app, 8.0, true, false);
+        let drawn = settled_frame(&ctx, &mut app, 8.5, true, false);
+        assert!(drawn.backdrop.is_some() && drawn.repaint > SOON, "Animations off: still, {:?}", drawn.repaint);
     }
 
     /// A frame the way eframe runs it, `raw_input_hook` included: the texts drawn, with where.

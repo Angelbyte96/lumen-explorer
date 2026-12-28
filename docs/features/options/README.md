@@ -8,6 +8,8 @@ sources:
   - src/fonts.rs
   - src/ui/options.rs
   - src/ui/theme.rs
+  - src/ui/backdrop.rs
+  - src/power.rs
   - src/ui/app_menu.rs
   - src/ui/folder_menu.rs
   - src/i18n/**
@@ -21,12 +23,12 @@ status: current
 
 # Opciones
 
-Todo lo que la persona puede ajustar y que Lumen recuerda entre ejecuciones: la ventana Opciones (Ctrl+, o ☰ ▸ Options) con sus 21 filas posibles (idioma, esquemas de color, tipografías, escala, espaciado, esquinas, animaciones, ayudas emergentes, disposición del inspector, comportamiento del desplazamiento, de las teclas de carácter, del arranque y de las pestañas nuevas, extensiones y archivos de sistema), el menú de la aplicación (☰, F10) que la abre, el archivo de texto `config` donde se guarda todo y el catálogo de traducciones al español. El archivo guarda también ajustes que no se editan en esta ventana (orden, vista, columnas, marcadores, pestañas, ventana); su formato y su escritura viven aquí porque `Config` es la estructura única, y el significado de las claves que pertenecen a otras features se enlaza, no se repite.
+Todo lo que la persona puede ajustar y que Lumen recuerda entre ejecuciones: la ventana Opciones (Ctrl+, o ☰ ▸ Options) con sus 23 filas posibles (idioma, esquemas de color, fondo animado y su movimiento, tipografías, escala, espaciado, esquinas, animaciones, ayudas emergentes, disposición del inspector, comportamiento del desplazamiento, de las teclas de carácter, del arranque y de las pestañas nuevas, extensiones y archivos de sistema), el menú de la aplicación (☰, F10) que la abre, el archivo de texto `config` donde se guarda todo y el catálogo de traducciones al español. El archivo guarda también ajustes que no se editan en esta ventana (orden, vista, columnas, marcadores, pestañas, ventana); su formato y su escritura viven aquí porque `Config` es la estructura única, y el significado de las claves que pertenecen a otras features se enlaza, no se repite.
 
 Quién la usa: cualquier persona que use Lumen (Linux y Windows). Usos principales:
 
 - Abrir la ventana (Ctrl+,, ☰ ▸ Options, o F10 y bajar a Options), buscar una fila escribiendo, cambiarla con Enter, clic o ←/→ y devolverla a su valor por defecto (icono ↺ o Ctrl+R).
-- Elegir idioma (Sistema, English, Español), esquema de color (nueve esquemas; uno por tema claro/oscuro del sistema si se activa «System Light / Dark Scheme»), tipografía de la interfaz y del inspector, escala, espaciado, esquinas, animaciones y ayudas.
+- Elegir idioma (Sistema, English, Español), esquema de color (diez esquemas; uno por tema claro/oscuro del sistema si se activa «System Light / Dark Scheme»), fondo animado y translúcido con el esquema Aurora («Animated Backdrop», apagado por defecto) y su ritmo («Backdrop Motion»), tipografía de la interfaz y del inspector, escala, espaciado, esquinas, animaciones y ayudas.
 - Decidir qué se abre al arrancar (última sesión, carpeta personal o una carpeta), qué abre una pestaña nueva y qué hace una tecla de carácter sin modificadores.
 - Mostrar u ocultar las extensiones de archivo y, en Windows, los archivos de sistema (también desde el menú ⋮ de la barra de herramientas).
 
@@ -77,8 +79,9 @@ flowchart TB
 | `Options` | La ventana modal: búsqueda, filas, listas de elecciones, lista de fuentes, teclas propias (↑/↓, Enter, ←/→, Esc, Ctrl+R). Edita una copia (`Prefs`) y devuelve los cambios. | `src/ui/options.rs:Options`, `Options::show`, `Options::frame` |
 | `Opt` | Una fila: etiqueta, descripción, alias de búsqueda (en inglés y español), tipo de control (interruptor, número, lista), valor por defecto. | `src/ui/options.rs:Opt`, `Opt::label`, `aliases`, `about`, `restore` |
 | `Prefs` | Copia de trabajo con los tres grupos que edita la ventana. | `src/ui/options.rs:Prefs` |
-| `Schemes`, `Scheme`, `Palette` | Los nueve esquemas de color (Lumen sigue al sistema; los demás son paletas fijas), el modo «un esquema por tema del sistema» y la aplicación de los `Visuals` de egui. | `src/ui/theme.rs:Scheme`, `Schemes`, `Palette`, `Schemes::apply` |
-| `Appearance` | Escala (Font Size), espaciado, esquinas, animaciones, ayudas, familias elegidas, familias añadidas, tamaño y lado del inspector; `apply` los pone en el estilo de egui, después del esquema. | `src/appearance.rs:Appearance`, `Appearance::apply`, `InspectorLayout` |
+| `Schemes`, `Scheme`, `Palette` | Los diez esquemas de color (Lumen sigue al sistema; los demás son paletas fijas), el modo «un esquema por tema del sistema» y la aplicación de los `Visuals` de egui. | `src/ui/theme.rs:Scheme`, `Schemes`, `Palette`, `Schemes::apply` |
+| `Backdrop`, `Scene`, `Watch` | El fondo animado de los esquemas que tienen escena (`Scheme::scene`): la escena y el velo como una sola malla de egui, su reloj (avanza con la ventana enfocada, visible, en uso y con Animations activada, al ritmo de `BackdropMotion`) y los marcos translúcidos de los paneles. `Watch` lee la batería fuera del hilo de la interfaz. Para añadir un esquema o una escena: [guía](new-scheme.md). | `src/ui/backdrop.rs:Backdrop::show`, `Scene`, `panel_frame`; `src/power.rs:Watch` |
+| `Appearance` | Escala (Font Size), espaciado, esquinas, animaciones, fondo animado, ayudas, familias elegidas, familias añadidas, tamaño y lado del inspector; `apply` los pone en el estilo de egui, después del esquema. | `src/appearance.rs:Appearance`, `Appearance::apply`, `InspectorLayout` |
 | `Behavior` | Desplazamiento, tecla de carácter, arranque, pestaña nueva, idioma, extensiones y archivos de sistema. | `src/behavior.rs:Behavior`, `CharKey`, `Startup`, `NewTab` |
 | `fonts` | Lista curada de familias, `Catalogue` (lectura única de las familias instaladas, en un hilo), `definitions` (pone la familia elegida primera y deja las de egui detrás) e `install_in_background` / `land` (construye en un hilo y aplica en el hilo de UI, una vez por fotograma). | `src/fonts.rs:Catalogue`, `definitions`, `install_in_background`, `land`, `curated` |
 | `i18n` | `tr!` (texto en inglés en el código, traducido al español por catálogo), `Language` (opción) y `Lang` (idioma en uso, global al proceso). Un catálogo por área: `options`, `app`, `ui`, `system`. | `src/i18n/mod.rs:tr`, `translate`, `fill`, `Language`; `src/i18n/es/mod.rs:AREAS`, `get` |
