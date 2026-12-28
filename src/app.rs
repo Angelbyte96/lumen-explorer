@@ -4375,6 +4375,8 @@ impl LumenApp {
     /// Shows the flatten walk once it is done. Its rows come laid out: here,
     /// a huge folder would freeze the window for seconds.
     fn poll_flat(&mut self, ctx: &egui::Context) {
+        // Asked before what was read is taken, so a walk that is done left none untaken.
+        let done = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll);
         // What the walk read so far is watched while it runs: a change there waits for it to land.
         if let Some(walking) = &self.tab.flattener
             && walking.roots() == self.tab.view.flat_roots()
@@ -4384,7 +4386,7 @@ impl LumenApp {
                 self.watcher.watch_more(&self.tab.view.current, &read);
             }
         }
-        if let Some((roots, rows)) = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll) {
+        if let Some((roots, rows)) = done {
             self.tab.flattener = None;
             if roots != self.tab.view.flat_roots() {
                 return;
@@ -7121,6 +7123,36 @@ mod tests {
         assert_eq!(listed(&app), ["c.txt", "b.txt", "a.txt", ".hidden.txt"]);
         assert_eq!(app.tab.view.selected_entry().map(|e| e.name.as_str()), Some("a.txt"), "the cursor stays on its entry");
         assert_eq!(LAID_OUT.get(), before, "ordered on the UI thread");
+    }
+
+    /// S12 and S13: a change told while the rows are laid out again shows once they land.
+    #[test]
+    fn a_change_while_a_flatten_walk_is_laid_out_again_shows_once_it_lands() {
+        let (ctx, mut app, dir) = app_in("app-flat-again-change");
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let hold = fs::flat::held::hold(&dir);
+        app.walk_flat(&ctx);
+        assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
+        app.poll_flat(&ctx);
+        app.watcher.settle();
+        app.tab.view.sort_by(SortColumn::Name);
+        let sorted = app.tab.view.layout_generation();
+        drop(hold);
+        // Time for the walk's thread to lay out and send what no longer fits.
+        std::thread::sleep(Duration::from_millis(300));
+        app.poll_flat(&ctx);
+        assert!(app.tab.flattener.is_some(), "laid out again, still a walk running");
+        assert_eq!(app.tab.view.layout_generation(), sorted, "nothing landed");
+        std::fs::write(dir.join("sub/new.txt"), "N").unwrap();
+        assert!(
+            eventually(|| {
+                app.refresh_if_changed(&ctx);
+                app.refresh.wait(Instant::now()).is_some()
+            }),
+            "the change was told"
+        );
+        assert!(app.tab.flattener.is_some(), "it waits");
+        wait_listed(&ctx, &mut app, "new.txt");
     }
 
     /// S12: a folder the walk read is watched while the walk runs, so a
