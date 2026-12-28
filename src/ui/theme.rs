@@ -9,7 +9,18 @@ pub fn accent(visuals: &Visuals) -> Color32 {
 
 /// Behind the row under the pointer: the accent, see-through.
 pub fn row_hover(visuals: &Visuals) -> Color32 {
-    accent(visuals).gamma_multiply(ROW_HOVER_OPACITY)
+    on_panel(visuals, accent(visuals).gamma_multiply(ROW_HOVER_OPACITY))
+}
+
+/// Panels over Aurora's moving sky (`crate::ui::backdrop`) mark themselves
+/// with this stripe: the plain panel's stripes and tabs, see-through.
+pub const SKY_STRIPE: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
+
+/// The highlight `colour` as a panel shows it: see-through on a plain one,
+/// solid, in the same colour, over the moving sky ([`SKY_STRIPE`]), where the
+/// sky's brightest parts would leave its text at 3:1.
+fn on_panel(visuals: &Visuals, colour: Color32) -> Color32 {
+    if visuals.faint_bg_color == SKY_STRIPE { over(colour, visuals.panel_fill) } else { colour }
 }
 
 /// How much of the accent a hovered row shows.
@@ -18,7 +29,7 @@ pub const ROW_HOVER_OPACITY: f32 = 0.35;
 /// Behind a picked row or cell: the accent, see-through, but more than a
 /// hovered one, so the two never look alike.
 pub fn row_picked(visuals: &Visuals) -> Color32 {
-    accent(visuals).gamma_multiply(ROW_PICKED_OPACITY)
+    on_panel(visuals, accent(visuals).gamma_multiply(ROW_PICKED_OPACITY))
 }
 
 /// How much of the accent a picked row shows: not solid, so the words a

@@ -1,0 +1,413 @@
+//! Aurora's animated backdrop (Options > Animated Backdrop): Gentle Shell's
+//! moving sky painted once behind the panels, which turn see-through. The
+//! scene is upstream's `crates/app/themes/scenes/aurora.js`, built as one
+//! mesh: the sky, the stars, three curtains, the horizon's glow and, last,
+//! the veil with the panels' tint in it.
+//!
+//! It moves only in a focused, shown window with Animations on; otherwise the
+//! last picture stays and no frame is asked for.
+
+use std::f32::consts::TAU;
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui::{self, Color32, Mesh, Pos2, Rect};
+
+/// How often the scene moves, in frames a second.
+pub const FPS: f64 = 24.0;
+/// How much of the panel colour lies over the scene, across the whole window:
+/// enough for body text to reach 4.5:1 over the brightest the scene can be.
+/// Highlighted rows are solid over it (see `theme::SKY_STRIPE`).
+pub const PANEL_OPACITY: f32 = 0.45;
+
+/// Upstream's hash, in [0, 1): JavaScript's `Math.imul` and `>>>`.
+fn hash(a: i32, b: i32, c: i32) -> f64 {
+    let h = a.wrapping_mul(374_761_393) ^ b.wrapping_mul(668_265_263) ^ c.wrapping_mul(1_442_695_041);
+    let h = (h ^ (h as u32 >> 13) as i32).wrapping_mul(1_274_126_177) as u32;
+    f64::from(h ^ (h >> 16)) / 4_294_967_296.0
+}
+
+/// The sky, at the top, the middle and the bottom.
+const SKY: [Color32; 3] = [Color32::from_rgb(0x0B, 0x1A, 0x2E), Color32::from_rgb(0x07, 0x0A, 0x14), Color32::from_rgb(0x05, 0x06, 0x0D)];
+
+const STARS: i32 = 140;
+const STAR_COLOR: Color32 = Color32::from_rgb(0xE8, 0xF0, 0xFF);
+/// A star at its brightest.
+const STAR_ALPHA: f32 = 0.55;
+/// A star is a cone of light this many radii wide, holding what a disc of its radius would.
+const STAR_SPREAD: f32 = 1.7;
+const STAR_SIDES: u16 = 6;
+
+const CURTAIN_COLORS: [Color32; 3] = [Color32::from_rgb(0x5C, 0xF2, 0xB8), Color32::from_rgb(0x7A, 0xA8, 0xFF), Color32::from_rgb(0xB4, 0x8C, 0xFF)];
+/// Each curtain's share of the height, speed and phase.
+const CURTAINS: [(f64, f64, f64); 3] = [(0.42, 0.11, 0.0), (0.36, 0.08, 2.1), (0.30, 0.14, 4.2)];
+/// Upstream's strip alpha: 0.1, and up to 0.14 more where the curtain is bright.
+const CURTAIN_BASE: f32 = 0.1;
+const CURTAIN_RANGE: f32 = 0.14;
+
+const GLOW_COLOR: Color32 = CURTAIN_COLORS[0];
+const GLOW_ALPHA: f32 = 0.25;
+const GLOW_SIDES: u16 = 48;
+
+/// The veil over the middle: upstream's strength (0.5) times 0.85.
+const VEIL_PEAK: f32 = 0.5 * 0.85;
+/// Steps across each of the veil's shoulders.
+const VEIL_STEPS: u16 = 8;
+
+/// The veil's alpha at `u`, the share of the width: none at the sides, full
+/// over the middle, with smooth shoulders.
+fn veil_alpha(u: f32) -> f32 {
+    let step = |from: f32, to: f32| {
+        let x = ((u - from) / (to - from)).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    VEIL_PEAK * step(0.10, 0.36) * (1.0 - step(0.64, 0.90))
+}
+
+/// Bands between consecutive columns of `rows` vertices each, the first at `base`.
+fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
+    for column in 1..columns {
+        let right = base + column * rows;
+        let left = right - rows;
+        for row in 0..rows - 1 {
+            mesh.add_triangle(left + row, right + row, right + row + 1);
+            mesh.add_triangle(left + row, right + row + 1, left + row + 1);
+        }
+    }
+}
+
+/// A soft disc: `colour` at the centre, fading out to nothing at `radius`.
+fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) {
+    let base = mesh.vertices.len() as u32;
+    let sides = u32::from(sides);
+    mesh.colored_vertex(centre, colour);
+    for side in 0..sides {
+        mesh.colored_vertex(centre + radius * egui::Vec2::angled(TAU * side as f32 / sides as f32), Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1 + side, base + 1 + (side + 1) % sides);
+    }
+}
+
+/// The scene at second `t` filling `rect`, under the panels' tint of `bg`.
+/// Nothing for a rect with no area.
+fn scene(rect: Rect, t: f64, bg: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let (w, h) = (rect.width(), rect.height());
+    if !(rect.is_finite() && w > 0.0 && h > 0.0) {
+        return mesh;
+    }
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
+
+    for x in [0.0, w] {
+        for (row, &colour) in SKY.iter().enumerate() {
+            mesh.colored_vertex(at(x, h * row as f32 / 2.0), colour);
+        }
+    }
+    join(&mut mesh, 0, 2, 3);
+
+    for i in 0..STARS {
+        let centre = at(hash(i, 1, 0) as f32 * w, hash(i, 2, 0) as f32 * h * 0.7);
+        let radius = 0.6 + hash(i, 4, 0) as f32 * 1.1;
+        let twinkle = 0.5 + 0.5 * (t * (0.8 + hash(i, 3, 0) * 2.0) + f64::from(i)).sin();
+        let alpha = STAR_ALPHA * (0.35 + 0.65 * twinkle as f32);
+        fan(&mut mesh, centre, radius * STAR_SPREAD, STAR_SIDES, STAR_COLOR.gamma_multiply(alpha));
+    }
+
+    // Upstream draws strips of 2 * step every step; one smooth strip has the
+    // same look, each sample as opaque as two of them overlapping.
+    let step = (w / 360.0).max(3.0);
+    let samples = (w / step).ceil() as u32 + 1;
+    for (k, (&(share, speed, phase), &colour)) in CURTAINS.iter().zip(&CURTAIN_COLORS).enumerate() {
+        let base = mesh.vertices.len() as u32;
+        for i in 0..samples {
+            let x = (i as f32 * step).min(w);
+            let u = f64::from(x / w);
+            let wave = (u * 5.0 + t * speed * 6.0 + phase).sin() * 0.5 + (u * 9.0 - t * speed * 4.0 + phase * 2.0).sin() * 0.2;
+            let top = h * (0.08 + 0.1 * k as f64 + 0.08 * wave) as f32;
+            let len = h * (share * (0.75 + 0.25 * (u * 3.0 + t * 0.3 + phase).sin())) as f32;
+            let bright = 0.5 + 0.5 * (u * 3.5 + t * speed * 7.0 + phase).sin();
+            let a = CURTAIN_BASE + CURTAIN_RANGE * bright as f32;
+            mesh.colored_vertex(at(x, top - len * 0.18), Color32::TRANSPARENT);
+            mesh.colored_vertex(at(x, top), colour.gamma_multiply(1.0 - (1.0 - a) * (1.0 - a)));
+            mesh.colored_vertex(at(x, top + len), Color32::TRANSPARENT);
+        }
+        join(&mut mesh, base, samples, 3);
+    }
+
+    let centre = at(w * (0.5 + 0.4 * (t * 0.05).sin() as f32), h * 0.95);
+    fan(&mut mesh, centre, w.max(h) * 0.35, GLOW_SIDES, GLOW_COLOR.gamma_multiply(GLOW_ALPHA));
+
+    // The veil and the panels' tint as one layer of the panel colour.
+    let shoulder = |from: f32| (0..=VEIL_STEPS).map(move |n| from + 0.26 * f32::from(n) / f32::from(VEIL_STEPS));
+    let columns = [0.0].into_iter().chain(shoulder(0.10)).chain(shoulder(0.64)).chain([1.0]);
+    let base = mesh.vertices.len() as u32;
+    let mut count = 0;
+    for u in columns {
+        let colour = bg.gamma_multiply(1.0 - (1.0 - PANEL_OPACITY) * (1.0 - veil_alpha(u)));
+        mesh.colored_vertex(at(u * w, 0.0), colour);
+        mesh.colored_vertex(at(u * w, h), colour);
+        count += 1;
+    }
+    join(&mut mesh, base, count, 2);
+    mesh
+}
+
+/// The longest a pass moves the scene, so a long wait does not make it jump.
+const LONGEST_STEP: f64 = 0.25;
+
+/// What a picture was built for: the tick, the window and the panel colour.
+type Picture = (u64, Rect, Color32);
+
+/// The backdrop's clock and its last picture.
+#[derive(Default)]
+pub struct Backdrop {
+    /// Seconds the scene has moved.
+    clock: f64,
+    /// egui's time at the last pass that moved it; None while still.
+    last: Option<f64>,
+    cache: Option<(Picture, Arc<Mesh>)>,
+}
+
+impl Backdrop {
+    /// Paints the backdrop behind `ui`, the window's root, while `on`; call it
+    /// each pass before the panels. It tells them (see [`panel_frame`]) whether
+    /// they are see-through.
+    pub fn show(&mut self, ui: &mut egui::Ui, on: bool, animations: bool) {
+        let ctx = ui.ctx().clone();
+        ctx.data_mut(|d| d.insert_temp(shown_id(), on));
+        if !on {
+            self.pause();
+            return;
+        }
+        if running(&ctx, animations) {
+            let (now, predicted) = ctx.input(|i| (i.time, i.predicted_dt));
+            // egui takes its predicted frame time off the delay: given back, so
+            // the pass does not come before its tick and have to ask again.
+            let predicted = Duration::try_from_secs_f32(predicted).unwrap_or_default();
+            ctx.request_repaint_after(self.advance(now) + predicted + Duration::from_millis(1));
+        } else {
+            self.pause();
+        }
+        let visuals = ui.visuals();
+        let mesh = self.mesh(ui.max_rect(), visuals.panel_fill);
+        ui.painter().add(egui::Shape::Mesh(mesh));
+        // Stripes and tabs as strong as on the plain panel, without hiding the sky.
+        ui.visuals_mut().faint_bg_color = crate::ui::theme::SKY_STRIPE;
+    }
+
+    /// Moves the clock to egui's time `now`; returns how long the current tick
+    /// still lasts.
+    fn advance(&mut self, now: f64) -> Duration {
+        if let Some(last) = self.last.replace(now) {
+            self.clock += (now - last).clamp(0.0, LONGEST_STEP);
+        }
+        let next = ((self.clock * FPS).floor() + 1.0) / FPS;
+        Duration::from_secs_f64((next - self.clock).max(0.0))
+    }
+
+    /// Stops the clock: the time until it runs again does not count.
+    pub fn pause(&mut self) {
+        self.last = None;
+    }
+
+    /// The picture for the clock's tick, built again only for a new tick, size
+    /// or colour.
+    fn mesh(&mut self, rect: Rect, bg: Color32) -> Arc<Mesh> {
+        let tick = (self.clock * FPS).floor() as u64;
+        let wanted = (tick, rect, bg);
+        match &self.cache {
+            Some((built, mesh)) if *built == wanted => mesh.clone(),
+            _ => {
+                let mesh = Arc::new(scene(rect, tick as f64 / FPS, bg));
+                self.cache = Some((wanted, mesh.clone()));
+                mesh
+            }
+        }
+    }
+}
+
+/// Whether the scene moves: Animations on, in a focused window that is neither
+/// minimized nor hidden.
+fn running(ctx: &egui::Context, animations: bool) -> bool {
+    animations && ctx.input(|i| i.focused && i.viewport().minimized != Some(true) && i.viewport().occluded != Some(true))
+}
+
+fn shown_id() -> egui::Id {
+    egui::Id::new("lumen_backdrop_shown")
+}
+
+/// Whether the backdrop was painted behind this pass's panels.
+pub fn shown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(shown_id())).unwrap_or(false)
+}
+
+/// A panel's usual `frame`, see-through while the backdrop is behind it.
+pub fn panel_frame(ctx: &egui::Context, frame: egui::Frame) -> egui::Frame {
+    if shown(ctx) { frame.fill(Color32::TRANSPARENT) } else { frame }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::{Scheme, contrast, SKY_STRIPE, lit_fill, over, row_hover, row_picked};
+    use egui::{pos2, vec2};
+
+    fn bg() -> Color32 {
+        Scheme::Aurora.visuals(egui::Theme::Dark).panel_fill
+    }
+
+    #[test]
+    fn the_hash_is_upstreams_down_to_the_last_bit() {
+        // Computed with node: Math.imul and >>>.
+        let known: [((i32, i32, i32), u32); 7] = [
+            ((0, 0, 0), 0),
+            ((0, 1, 0), 3_299_714_085),
+            ((1, 1, 0), 266_528_168),
+            ((7, 2, 0), 1_129_833_686),
+            ((139, 4, 0), 2_983_455_419),
+            ((100_000, 3, 9), 1_317_194_195),
+            ((-1, 2, 3), 2_897_568_687),
+        ];
+        for ((a, b, c), h) in known {
+            assert_eq!(hash(a, b, c), f64::from(h) / 4_294_967_296.0, "hash({a},{b},{c})");
+        }
+    }
+
+    #[test]
+    fn the_scene_covers_the_window_at_any_size_with_few_finite_vertices() {
+        let sizes = [(3840.0, 2160.0), (1920.0, 1080.0), (800.0, 600.0), (90.0, 700.0), (700.0, 3.0), (2.0, 2.0), (0.01, 0.01)];
+        for (w, h) in sizes {
+            let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, h));
+            for t in [0.0, 1.5, 3600.0] {
+                let mesh = scene(rect, t, bg());
+                assert!(mesh.is_valid() && !mesh.indices.is_empty(), "{w}x{h}");
+                assert!(mesh.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()), "{w}x{h}");
+                assert!(mesh.calc_bounds().contains_rect(rect), "{w}x{h}: {:?}", mesh.calc_bounds());
+                assert!(mesh.vertices.len() <= 10_000, "{w}x{h}: {} vertices", mesh.vertices.len());
+            }
+        }
+        for empty in [Rect::NOTHING, Rect::ZERO, Rect::EVERYTHING, Rect::from_min_size(pos2(5.0, 5.0), vec2(0.0, 100.0)), Rect::from_min_size(pos2(5.0, 5.0), vec2(100.0, -1.0))] {
+            assert!(scene(empty, 1.0, bg()).is_empty(), "{empty:?}");
+        }
+    }
+
+    #[test]
+    fn the_sky_runs_top_to_bottom_and_the_tint_is_the_panel_colour_thicker_under_the_veil() {
+        assert_eq!(SKY, [Color32::from_rgb(0x0B, 0x1A, 0x2E), Color32::from_rgb(0x07, 0x0A, 0x14), Color32::from_rgb(0x05, 0x06, 0x0D)]);
+        assert_eq!(VEIL_PEAK, 0.5 * 0.85);
+        for (u, share) in [(0.0, 0.0), (0.10, 0.0), (0.23, 0.5), (0.36, 1.0), (0.5, 1.0), (0.64, 1.0), (0.77, 0.5), (0.90, 0.0), (1.0, 0.0)] {
+            assert!((veil_alpha(u) - share * VEIL_PEAK).abs() < 1e-4, "at {u}: {}", veil_alpha(u));
+        }
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
+        let mesh = scene(rect, 0.0, bg());
+        for (y, colour) in [(0.0, SKY[0]), (300.0, SKY[1]), (600.0, SKY[2])] {
+            assert!(mesh.vertices.iter().any(|v| v.pos == pos2(0.0, y) && v.color == colour), "the sky at {y}");
+        }
+        // The veil ends the mesh: the sides carry the panel's tint alone.
+        let at = |x: f32| mesh.vertices.iter().rev().find(|v| (v.pos.x - x).abs() < 0.01 && v.pos.y == 0.0).map(|v| v.color);
+        assert_eq!(at(0.0), Some(bg().gamma_multiply(PANEL_OPACITY)));
+        assert_eq!(at(1000.0), Some(bg().gamma_multiply(PANEL_OPACITY)));
+        assert_eq!(at(360.0), Some(bg().gamma_multiply(1.0 - (1.0 - PANEL_OPACITY) * (1.0 - VEIL_PEAK))));
+    }
+
+    #[test]
+    fn the_stars_and_curtains_follow_upstreams_formulas() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1080.0, 600.0));
+        let t = 2.0_f64;
+        let mesh = scene(rect, t, bg());
+        // The third star.
+        let at = pos2((hash(2, 1, 0) * 1080.0) as f32, (hash(2, 2, 0) * 600.0 * 0.7) as f32);
+        let alpha = 0.55 * (0.35 + 0.65 * (0.5 + 0.5 * (t * (0.8 + hash(2, 3, 0) * 2.0) + 2.0).sin()));
+        let star = mesh.vertices.iter().find(|v| v.pos.distance(at) < 0.01).expect("the star is there");
+        assert_eq!(star.color, STAR_COLOR.gamma_multiply(alpha as f32));
+        // The second curtain at x = 540 (strips of 3 points), u = 0.5.
+        let (share, speed, phase) = (0.36, 0.08, 2.1);
+        let wave = (0.5 * 5.0 + t * speed * 6.0 + phase).sin() * 0.5 + (0.5 * 9.0 - t * speed * 4.0 + phase * 2.0).sin() * 0.2;
+        let top = 600.0 * (0.08 + 0.1 + 0.08 * wave);
+        let len = 600.0 * share * (0.75 + 0.25 * (0.5 * 3.0 + t * 0.3 + phase).sin());
+        let bright = 0.5 + 0.5 * (0.5 * 3.5 + t * speed * 7.0 + phase).sin();
+        let a = 0.1 + 0.14 * bright;
+        let body = CURTAIN_COLORS[1].gamma_multiply((1.0 - (1.0 - a) * (1.0 - a)) as f32);
+        for (y, colour) in [(top - len * 0.18, Color32::TRANSPARENT), (top, body), (top + len, Color32::TRANSPARENT)] {
+            let p = pos2(540.0, y as f32);
+            assert!(mesh.vertices.iter().any(|v| v.pos.distance(p) < 0.01 && v.color == colour), "the curtain at {p:?}");
+        }
+        // The glow sits on the horizon, drifting.
+        let centre = pos2((1080.0 * (0.5 + 0.4 * (t * 0.05).sin())) as f32, 600.0 * 0.95);
+        assert!(mesh.vertices.iter().any(|v| v.pos.distance(centre) < 0.01 && v.color == GLOW_COLOR.gamma_multiply(GLOW_ALPHA)));
+    }
+
+    #[test]
+    fn a_tick_draws_the_scene_once() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut backdrop = Backdrop::default();
+        backdrop.advance(10.0);
+        let first = backdrop.mesh(rect, bg());
+        backdrop.advance(10.0 + 0.5 / FPS);
+        assert!(Arc::ptr_eq(&first, &backdrop.mesh(rect, bg())), "the same tick: the same mesh");
+        backdrop.advance(10.0 + 1.5 / FPS);
+        let next = backdrop.mesh(rect, bg());
+        assert!(!Arc::ptr_eq(&first, &next) && *first != *next, "a new tick moves it");
+        let smaller = backdrop.mesh(rect.shrink(10.0), bg());
+        assert!(!Arc::ptr_eq(&next, &smaller), "a new size builds it again");
+        assert!(!Arc::ptr_eq(&smaller, &backdrop.mesh(rect.shrink(10.0), Color32::RED)), "and a new colour");
+    }
+
+    #[test]
+    fn the_clock_runs_only_between_running_passes_and_never_jumps() {
+        let mut backdrop = Backdrop::default();
+        let tick = 1.0 / FPS;
+        let wait = backdrop.advance(100.0);
+        assert_eq!(backdrop.clock, 0.0, "the first pass starts where it was");
+        assert!((wait.as_secs_f64() - tick).abs() < 1e-6, "{wait:?}");
+        let wait = backdrop.advance(100.0 + tick / 4.0);
+        assert!((backdrop.clock - tick / 4.0).abs() < 1e-9);
+        assert!((wait.as_secs_f64() - tick * 0.75).abs() < 1e-6, "what is left of the tick: {wait:?}");
+        backdrop.pause();
+        backdrop.advance(100.0 + 0.2);
+        assert!((backdrop.clock - tick / 4.0).abs() < 1e-9, "no time passed while paused");
+        backdrop.advance(500.0);
+        assert!((backdrop.clock - tick / 4.0 - 0.25).abs() < 1e-9, "a long gap counts as a quarter second");
+    }
+
+    #[test]
+    fn it_runs_only_in_a_focused_shown_window_with_animations_on() {
+        let asked = |focused: bool, minimized: bool, occluded: bool, animations: bool| {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput { focused, ..Default::default() };
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            (info.minimized, info.occluded) = (Some(minimized), Some(occluded));
+            let mut out = false;
+            ctx.run_ui(input, |ui| out = running(ui.ctx(), animations)).drop_without_applying_deltas();
+            out
+        };
+        assert!(asked(true, false, false, true));
+        assert!(!asked(false, false, false, true), "unfocused");
+        assert!(!asked(true, true, false, true), "minimized");
+        assert!(!asked(true, false, true, true), "hidden");
+        assert!(!asked(true, false, false, false), "Animations off");
+    }
+
+    /// The scene's brightest points: any of its layers over the top of the sky,
+    /// under the panel's tint where no veil darkens it (the window's sides).
+    #[test]
+    fn text_reads_over_the_brightest_the_scene_can_be() {
+        let v = Scheme::Aurora.visuals(egui::Theme::Dark);
+        let peak = CURTAIN_BASE + CURTAIN_RANGE;
+        let curtain = 1.0 - (1.0 - peak) * (1.0 - peak);
+        let layers = [(STAR_COLOR, STAR_ALPHA), (CURTAIN_COLORS[0], curtain), (CURTAIN_COLORS[1], curtain), (CURTAIN_COLORS[2], curtain), (GLOW_COLOR, GLOW_ALPHA)];
+        assert!((peak - 0.24).abs() < 1e-6 && STAR_ALPHA == 0.55 && GLOW_ALPHA == 0.25);
+        let mut body = f32::MAX;
+        for mask in 0..1 << layers.len() {
+            let scene = layers.iter().enumerate().filter(|(i, _)| mask >> i & 1 == 1).fold(SKY[0], |under, (_, &(colour, alpha))| over(colour.gamma_multiply(alpha), under));
+            let behind = over(v.panel_fill.gamma_multiply(PANEL_OPACITY), scene);
+            body = body.min(contrast(v.text_color(), behind));
+        }
+        assert!(body >= 4.5, "body text {body:.2}");
+        // Highlights hide the sky: the same solid colour the plain panel shows.
+        let sky = egui::Visuals { faint_bg_color: SKY_STRIPE, ..v.clone() };
+        for (plain, solid) in [(row_picked(&v), row_picked(&sky)), (row_hover(&v), row_hover(&sky)), (lit_fill(&v), lit_fill(&sky))] {
+            assert_eq!((plain.a() < 255, solid), (true, over(plain, v.panel_fill)));
+        }
+        const { assert!(PANEL_OPACITY < 0.9, "still see-through") };
+    }
+}

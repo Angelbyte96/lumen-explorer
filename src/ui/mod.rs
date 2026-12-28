@@ -1,5 +1,6 @@
 pub mod confirm;
 pub mod app_menu;
+pub mod backdrop;
 pub mod caption;
 pub mod context_menu;
 pub mod dnd;

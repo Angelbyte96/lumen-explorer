@@ -10,6 +10,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Color Scheme", "Esquema de color"),
     ("Light Color Scheme", "Esquema de color claro"),
     ("Dark Color Scheme", "Esquema de color oscuro"),
+    ("Animated Backdrop", "Fondo animado"),
+    ("Shows Aurora's moving sky behind see-through panels.", "Muestra el cielo en movimiento de Aurora detrás de paneles translúcidos."),
     ("Font Size", "Tamaño de fuente"),
     ("Font", "Fuente"),
     ("Inspector Font", "Fuente del inspector"),

@@ -97,6 +97,9 @@ pub struct Appearance {
     pub spacing: u8,
     pub round_corners: bool,
     pub animations: bool,
+    /// Aurora's moving sky behind see-through panels (see
+    /// [`crate::ui::backdrop`]); it does nothing under another scheme.
+    pub animated_backdrop: bool,
     pub tooltips: bool,
     /// The families chosen for the whole UI and for the inspector's preview;
     /// egui's bundled ones for `None`. [`Appearance::apply`] leaves them to
@@ -120,6 +123,7 @@ impl Default for Appearance {
             spacing: DEFAULT_SPACING,
             round_corners: true,
             animations: true,
+            animated_backdrop: false,
             tooltips: true,
             fonts: Fonts::default(),
             custom_fonts: Vec::new(),
