@@ -173,6 +173,8 @@ impl View {
                 }
                 // Reloading with folders unfolded: the cursor stays where it was.
                 let before = (same_folder && !self.tree.is_empty()).then(|| (self.selected_entry().map(|e| e.path.clone()), self.selected));
+                // Spelled another way ("/a//x"), its own entries cannot be told by their paths.
+                self.merged &= listing.path.as_os_str() == self.current.as_os_str();
                 self.current = listing.path;
                 self.entries = entries;
                 if self.merged {
@@ -12003,6 +12005,19 @@ mod tests {
         assert_eq!(parent("src/main.rs").as_deref(), Some("src"));
         assert_eq!(parent("src/util/a.txt").as_deref(), Some("src > util"));
         assert_eq!(loaded_view().relative_parent(&nested("src/main.rs", false)), None, "only while flattened");
+    }
+
+    /// S14: the same folder spelled another way does not list its own entries twice.
+    #[test]
+    fn a_flattened_folder_listed_under_another_spelling_shows_its_entries_once() {
+        let at = |dir: &str| Entry { path: Path::new(dir).join("a.txt"), ..nested("a.txt", false) };
+        let mut v = View::default();
+        v.apply_listing(ok_listing("/w//x", vec![at("/w//x")]), None);
+        v.set_flat(vec![PathBuf::from("/w//x")]);
+        v.apply_flat(&[PathBuf::from("/w//x")], vec![at("/w//x")]);
+        v.apply_listing(ok_listing("/w/x", vec![at("/w/x")]), None);
+        assert_eq!(row_names(&v), ["a.txt"]);
+        assert_merged_afresh(&v);
     }
 
     #[test]
