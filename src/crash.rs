@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const FILE: &str = "crash.log";
 /// The log before the current one, kept once [`FILE`] fills up.
 const OLD: &str = "crash.old.log";
-/// Together the two files stay under twice this.
+/// The size at which the log becomes the old one.
 const MAX_BYTES: u64 = 512 * 1024;
 
 /// Writes every panic from now on to the log beside `settings`, then hands it
@@ -71,7 +71,8 @@ fn append(path: &Path, entry: &str, max: u64) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0 && meta.len() + entry.len() as u64 > max) {
-        std::fs::rename(path, path.with_file_name(OLD))?;
+        // If it cannot, past the limit is better than losing this panic.
+        let _ = std::fs::rename(path, path.with_file_name(OLD));
     }
     std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(entry.as_bytes())
 }
@@ -111,6 +112,16 @@ mod tests {
         assert_eq!((read(&log), read(&old)), ("3".into(), "onetwo".into()));
         append(&log, "longer than all", 6).unwrap();
         assert_eq!((read(&log), read(&old)), ("longer than all".into(), "3".into()), "only one old log is kept");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_set_aside_keeps_growing() {
+        let log = dir("crash-stuck").join(FILE);
+        // A folder with something in it: no file can take its name.
+        std::fs::create_dir_all(log.with_file_name(OLD).join("inside")).unwrap();
+        append(&log, "one", 3).unwrap();
+        let _ = append(&log, "two", 3);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "onetwo");
     }
 
     /// Runs itself again as a child: a hook is the whole process's.
