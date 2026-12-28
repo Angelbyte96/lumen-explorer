@@ -17,12 +17,10 @@ function Look {
 # Whether any of five looks half a second apart differs from the first.
 function Moves { $first = Look; foreach ($n in 1..5) { Start-Sleep -m 500; if ((Look) -ne $first) { return $true } }; $false }
 function Scene($scheme, $motion = 'fluid') { "color_scheme = $scheme`nanimated_backdrop = true`nbackdrop_motion = $motion" }
-# CPU over 8 s, in % of one core: the whole process, and its first thread, which is the UI's.
+# CPU of the whole process over 10 s, in % of one core, once it has settled.
 function Cpu($p, $n) {
-  $ui = { $p.Refresh(); (@($p.Threads | Sort-Object StartTime)[0]).TotalProcessorTime.TotalMilliseconds }
-  $u = & $ui; $a = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 8
-  $v = & $ui; $b = $p.TotalProcessorTime.TotalMilliseconds
-  Say ('cpu  - {0,-18} process {1,6:n1} %   UI thread {2,5:n1} %' -f $n, (($b - $a) / 80), (($v - $u) / 80))
+  Start-Sleep 5; $p.Refresh(); $a = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10
+  $p.Refresh(); Say ('cpu  - {0,-18} {1,6:n1} %' -f $n, (($p.TotalProcessorTime.TotalMilliseconds - $a) / 100))
 }
 
 foreach ($scheme in 'Aurora', 'Gentleman', 'Dracula', 'Space', 'Pollux', 'Eridanus', 'Regulus', 'Sirius', 'Altair') {
@@ -45,15 +43,21 @@ $kept = @(Get-Content $cfg) -join '; '; Say "settings: $kept"
 Check 'The settings keep both' ($kept -like '*animated_backdrop = true*' -and $kept -like '*backdrop_motion = still*')
 Close-It $p
 
-foreach ($motion in 'fluid', 'smooth', 'calm', 'still') { $p = Open new "$s" (Scene 'Aurora' $motion); Start-Sleep 2; Cpu $p $motion; Close-It $p }
+foreach ($motion in 'fluid', 'smooth', 'calm', 'still') {
+  $p = Open new "$s" (Scene 'Aurora' $motion); $moves = Moves
+  Check "At $motion it $($motion -eq 'still' ? 'holds still' : 'moves')" ($moves -eq ($motion -ne 'still')); Cpu $p $motion; Close-It $p
+}
+# What Lumen takes without a scene, now and in the latest release.
+$p = Open new "$s" ''; Cpu $p 'no scene'; Close-It $p
+$p = Open old "$s" ''; Cpu $p "$env:OLD"; Close-It $p
 
-# A click on the desktop, right of the window, takes the focus away.
+# A click on the empty left end of the taskbar takes the focus away and covers nothing.
 $p = Open new "$s" (Scene 'Aurora'); $h = $p.MainWindowHandle
-Click ([Windows.Forms.Screen]::PrimaryScreen.Bounds.Width - 12) 300
-Check 'The click took the focus away' ([U.W]::GetForegroundWindow() -ne $h)
-Shot f1-unfocused; Check 'Without the focus it stops' (!(Moves)); Cpu $p 'unfocused'
-Click 500 620; Check 'With the focus back it goes on' (Moves)
-Start-Sleep 122; Check 'After two minutes without input it rests' (!(Moves)); Cpu $p 'resting'
+function Focused { [U.W]::GetForegroundWindow() -eq $h }
+Click 60 745; Shot f1-unfocused
+Check 'The taskbar has the focus' (!(Focused)); Check 'Without the focus it stops' (!(Moves)); Cpu $p 'unfocused'
+Click 500 620; Shot f2-focused; Check 'With the focus back it goes on' ((Focused) -and (Moves))
+Start-Sleep 122; Shot f3-resting; Check 'After two minutes without input it rests' ((Focused) -and !(Moves)); Cpu $p 'resting'
 Move-To 520 400; Move-To 540 420; Check 'The pointer wakes it' (Moves)
 Close-It $p
 if ($script:failed) { throw "$($script:failed) backdrop case(s) failed" }
