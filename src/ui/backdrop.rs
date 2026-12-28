@@ -216,19 +216,19 @@ impl Backdrop {
             self.pause();
             return;
         };
+        // egui takes its predicted frame time off a delay: given back, so the
+        // pass does not come too early and have to ask again.
+        let early = Duration::try_from_secs_f32(predicted).unwrap_or_default() + Duration::from_millis(1);
         let mut fps = None;
         if chosen != BackdropMotion::Still && now - self.touched < IDLE && running(&ctx, animations) {
             fps = eased(chosen, self.power.now(&ctx, now)).fps();
             if fps.is_none() {
                 // Saving power: look again whether it still is.
-                ctx.request_repaint_after(power::POLL);
+                ctx.request_repaint_after(power::POLL + early);
             }
         }
         if let Some(fps) = fps {
-            // egui takes its predicted frame time off the delay: given back, so
-            // the pass does not come before its tick and have to ask again.
-            let predicted = Duration::try_from_secs_f32(predicted).unwrap_or_default();
-            ctx.request_repaint_after(self.advance(now, fps) + predicted + Duration::from_millis(1));
+            ctx.request_repaint_after(self.advance(now, fps) + early);
         } else {
             self.pause();
         }
@@ -508,7 +508,7 @@ mod tests {
             pass(&ctx, &mut backdrop, Fluid, 1.0 + f64::from(n) * 0.1, vec![]);
         }
         let delay = pass(&ctx, &mut backdrop, Fluid, 1.6, vec![]);
-        assert!(backdrop.clock == 0.0 && delay > Duration::from_secs(15) && delay <= power::POLL, "looked at again: {delay:?}");
+        assert!(backdrop.clock == 0.0 && delay > power::POLL && delay < power::POLL + Duration::from_secs(1), "looked at again once the reading is old: {delay:?}");
     }
 
     #[test]
