@@ -560,8 +560,11 @@ mod tests {
     /// text readable over it.
     #[test]
     fn every_schemes_scene_covers_the_window_moves_and_leaves_text_readable() {
-        assert_eq!(Scheme::Aurora.scene(), Some(Scene::Aurora));
-        assert_eq!(Scheme::Lumen.scene(), None, "it follows the system: no colours of its own");
+        for scheme in Scheme::ALL {
+            // Each its own, of its name; Lumen follows the system and has none.
+            let own = scheme.scene().map(|scene| format!("{scene:?}"));
+            assert_eq!(own.as_deref(), (scheme != Scheme::Lumen).then_some(scheme.name()));
+        }
         for (scheme, scene) in Scheme::ALL.into_iter().filter_map(|s| Some((s, s.scene()?))) {
             let v = scheme.visuals(egui::Theme::Dark);
             for (w, h) in [(3840.0, 2160.0), (1920.0, 1080.0), (90.0, 700.0), (2.0, 2.0), (0.01, 0.01)] {
@@ -572,14 +575,22 @@ mod tests {
             }
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
             assert_ne!(picture(scene, rect, 1.0, v.panel_fill), picture(scene, rect, 1.5, v.panel_fill), "{scheme:?}: it moves");
-            // What comes round again does it out of sight: nothing on view jumps.
-            for n in 0..600 {
-                let t = f64::from(n) * 0.5;
-                let (before, after) = (picture(scene, rect, t, v.panel_fill), picture(scene, rect, t + 1.0 / 60.0, v.panel_fill));
-                assert_eq!(before.vertices.len(), after.vertices.len(), "{scheme:?} second {t}");
-                for (a, b) in before.vertices.iter().zip(&after.vertices) {
-                    let seen = |v: &egui::epaint::Vertex| rect.contains(v.pos) && v.color.a() > 12;
-                    assert!(a.pos.distance(b.pos) < 12.0 || !(seen(a) || seen(b)), "{scheme:?} second {t}: from {:?} to {:?}", a.pos, b.pos);
+            // What comes round again does it out of sight: nothing on view
+            // jumps. Five minutes without a gap, a tenth of a second at a time,
+            // and each tenth where something went far frame by frame.
+            let at = |frame: u32| picture(scene, rect, f64::from(frame) / 60.0, v.panel_fill);
+            let jump = |before: &Mesh, after: &Mesh, far: f32| {
+                assert_eq!(before.vertices.len(), after.vertices.len(), "{scheme:?}");
+                let seen = |v: &egui::epaint::Vertex| rect.contains(v.pos) && v.color.a() > 12;
+                before.vertices.iter().zip(&after.vertices).find(|(a, b)| a.pos.distance(b.pos) >= far && (seen(a) || seen(b))).map(|(a, b)| (a.pos, b.pos))
+            };
+            let mut after = at(0);
+            for tenth in 0..3000 {
+                let before = std::mem::replace(&mut after, at(tenth * 6 + 6));
+                if jump(&before, &after, 72.0).is_some() {
+                    for frame in tenth * 6..tenth * 6 + 6 {
+                        assert_eq!(jump(&at(frame), &at(frame + 1), 12.0), None, "{scheme:?}, frame {frame}");
+                    }
                 }
             }
             for t in [0.0, 7.0, 19.0, 45.0, 90.0, 200.0] {
