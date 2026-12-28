@@ -1,0 +1,44 @@
+# Test Lumen on Linux and lint it, on every pull request and on main. The
+# release workflow runs the same tests again before it publishes.
+name: Linux tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # The same runner release.yml builds on.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main saves: a pull request reads main's cache, but nothing else
+          # could read its own copy, which would push main's out of the 10 GB limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install the test tools
+        # The PDF, video, AVIF and HEIC tests run them: see release.yml.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg heif-thumbnailer libheif-plugin-aomdec libheif-plugin-libde265
+      - name: Test
+        run: cargo test --locked
+      - name: Clippy
+        # Also when a test fails: one run shows both.
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Clippy, Windows code
+        # Clippy only checks, so the Windows code needs no Windows runner nor linker.
+        if: ${{ !cancelled() }}
+        run: cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings

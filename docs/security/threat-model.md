@@ -162,7 +162,7 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 | Amenaza (STRIDE) | Ejemplo | Mitigación en el código | Brecha o acción |
 |---|---|---|---|
 | T | Un binario modificado se publica como oficial | Los archivos se construyen solo en `release.yml` desde el repositorio; el tag debe coincidir con `Cargo.toml` y ser anotado (`scripts/check-release-tag.sh`, `check-annotated-tag.sh`); `--verify-tag` en `gh release create`; un tag nunca se mueve (`README.md`: "Releases") | No hay sumas de verificación ni firma para los archivos de Linux; el `.exe` está sin firmar hasta que se apruebe SignPath (`README.md`: "Code signing policy") |
-| T | Dependencia comprometida | `Cargo.lock` está versionado y CI usa `--locked`; `egui-winit` se vendoriza con un único parche documentado (`vendor/egui-winit/LUMEN.md`; ver [ADR 0002](../adr/0002-vendored-egui-winit-menu-key-patch.md)); los decodificadores son Rust puro (`Cargo.toml`, comentarios de `image` y `resvg`) | No hay `cargo audit`, `cargo deny` ni Dependabot en `.github/` (solo `workflows/`): TBD (owner: Angelbyte96) |
+| T | Dependencia comprometida | `Cargo.lock` está versionado y CI usa `--locked`; `egui-winit` se vendoriza con un único parche documentado (`vendor/egui-winit/LUMEN.md`; ver [ADR 0002](../adr/0002-vendored-egui-winit-menu-key-patch.md)); los decodificadores son Rust puro (`Cargo.toml`, comentarios de `image` y `resvg`); `cargo-deny` busca avisos de RustSec y crates de fuera de crates.io cada semana y al cambiar las dependencias (`.github/workflows/dependencies.yml`, `deny.toml`) | `chrono` no tiene mantenimiento (RUSTSEC-2026-0543, aceptado en `deny.toml`); se usa solo en `src/format.rs` |
 | T | Una acción de GitHub de terceros cambia bajo la misma etiqueta | `release.yml` fija `permissions: contents: read` y concede escritura solo al job `publish`; `actions/checkout` usa `persist-credentials: false` | Las acciones se referencian por etiqueta móvil, no por SHA (`actions/checkout@v5`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, etc.). `windows.yml` no declara `permissions:` y corre en `pull_request` |
 | S | Alguien con acceso a la cuenta publica un tag | Un solo mantenedor y aprobación manual de cada solicitud de firma, según `README.md`: "Code signing policy" | Las reglas de protección de `main` y de tags no están en el repositorio. TBD (owner: Angelbyte96) |
 | I | Telemetría o filtración de datos | Sin telemetría ni comprobación de actualizaciones (`README.md`); `Cargo.lock` sin cliente HTTP ni TLS | Ninguna conocida |
@@ -179,5 +179,5 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 ## Open questions
 
 - ¿Existen reglas de protección de ramas y tags en GitHub (revisión obligatoria, tags protegidos)? No se pueden ver desde el repositorio: TBD (owner: Angelbyte96).
-- ¿Se adoptará una auditoría automática de dependencias (`cargo audit`/`cargo deny`) y se fijarán las acciones de CI por SHA? TBD (owner: Angelbyte96).
+- ¿Se fijarán las acciones de CI por SHA? TBD (owner: Angelbyte96).
 - ¿Debe `validate_name` rechazar nombres reservados de Windows? TBD (owner: Angelbyte96).
