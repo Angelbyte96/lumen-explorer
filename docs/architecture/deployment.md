@@ -5,6 +5,7 @@ sources:
   - .github/workflows/**
   - scripts/**
   - Cargo.toml
+  - deny.toml
   - build.rs
   - assets/**
 verified: db68506
@@ -48,6 +49,7 @@ flowchart TB
 |---|---|---|---|---|
 | Windows build | `windows-latest` (`.github/workflows/windows.yml`) | push a `main`, `pull_request`, ejecución manual | Artefacto `lumen-windows` (`target/release/lumen.exe`); en `pull_request`, ninguno | ninguno |
 | Linux tests | `ubuntu-24.04` (`.github/workflows/linux.yml`) | push a `main`, `pull_request`, ejecución manual | Nada: corre `cargo test` y clippy (código de Linux y de Windows) | ninguno |
+| Dependencies | `ubuntu-latest` (`.github/workflows/dependencies.yml`) | cambios en las dependencias, cada lunes, ejecución manual | Nada: `cargo-deny` busca vulnerabilidades conocidas (`deny.toml`) | ninguno |
 | Windows UI check | `windows-latest` (`.github/workflows/windows-ui-check.yml`) | solo ejecución manual | Artefacto `windows-ui-check` (capturas y memoria); ver [local-setup.md](../operations/local-setup.md) | ninguno |
 | Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
 | Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los tres archivos | ninguno |
@@ -79,9 +81,10 @@ Ver el procedimiento operativo y la reversión en [deploy-and-rollback.md](../op
 
 - Las pruebas corren en cada pull request en Windows (`windows.yml`) y en Linux (`linux.yml`), y otra vez en `release.yml` antes de publicar. Los paquetes del sistema que necesitan en Linux están en `linux.yml` (paso "Install the test tools") y en `release.yml` (paso "Install the test and packaging tools"): si cambia uno, cambia el otro.
 - `linux.yml` pasa clippy con `-D warnings` también sobre el código de Windows (destino `x86_64-pc-windows-gnu`, que se comprueba sin enlazar). Como la cadena es `stable`, una versión nueva de Rust puede traer avisos nuevos y poner en rojo un pull request que no los causó.
+- `dependencies.yml` no corre en los pull requests que no tocan las dependencias: un aviso nuevo de RustSec aparece en la ejecución semanal y no bloquea cambios ajenos. Un aviso aceptado se anota en `deny.toml` con su motivo.
 - En `pull_request`, `windows.yml` no compila en release (la optimización al enlazar tarda unos 2 minutos y la caché no la acelera): un fallo que solo aparezca en release se ve en `main`, antes del tag. Para probarlo o descargar el `.exe` de una rama, ejecuta el workflow a mano sobre ella.
 - `windows.yml`, `linux.yml` y `x11-dnd.yml` guardan la caché de Rust solo desde `main` (`save-if`); los pull requests y `windows-ui-check.yml` la leen. Así no llenan con copias propias el límite de 10 GB del repositorio. `release.yml` no usa caché.
-- Las acciones de terceros se referencian por etiqueta móvil (`actions/checkout@v5`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`), no por SHA; ver [threat-model.md](../security/threat-model.md).
+- Las acciones de terceros se referencian por etiqueta móvil (`actions/checkout@v5`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `EmbarkStudios/cargo-deny-action@v2`), no por SHA; ver [threat-model.md](../security/threat-model.md).
 - La cadena de Rust en CI es `stable`, mientras `Cargo.toml` declara `rust-version = "1.95"`; no hay `rust-toolchain.toml`.
 
 ## Open questions

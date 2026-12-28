@@ -1,0 +1,21 @@
+# cargo-deny: known vulnerabilities and where the crates come from. Run by
+# .github/workflows/dependencies.yml; by hand: cargo deny check advisories bans sources
+
+[graph]
+all-features = true
+
+[advisories]
+# Only the crates Lumen itself names: what they use in turn is theirs to replace.
+unmaintained = "workspace"
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known flaw and no version to move to. Lumen uses it in one place, the local time in src/format.rs: remove this when that is replaced." },
+]
+
+[bans]
+# Two versions of a crate are common through eframe: not an error.
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
