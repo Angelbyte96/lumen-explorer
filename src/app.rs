@@ -929,8 +929,15 @@ impl View {
 
     /// Replaces the folder's own entries in the merged `kids` with `entries`,
     /// as listed now. What the walk found inside the subfolders did not change,
-    /// nor what they inherit from it, so those stay as they are.
+    /// nor what they inherit from it, so those stay as they are. When the
+    /// folder's own are many and most of the listing, finding where each goes
+    /// costs more than merging everything again, which is left to
+    /// [`View::rebuild_rows`].
     fn merge_own(&mut self) {
+        if self.entries.len() > MANY_OWN && self.entries.len() * 32 > self.kids.len() {
+            self.merged = false;
+            return;
+        }
         let current = self.current.as_path();
         // A path longer than the folder, a separator and its name is from a
         // subfolder: told from the lengths, without reading millions of paths.
@@ -1068,6 +1075,9 @@ fn flat_rows(own: usize, kids: &[Entry], totals: &HashMap<PathBuf, Totals>, filt
     rows.iter_mut().for_each(|row| *row += own);
     rows
 }
+
+/// Own entries up to which a listing of the folder is always put in place.
+const MANY_OWN: usize = 10_000;
 
 /// Entries from which freeing a list takes long enough to be noticed.
 const FREE_ASIDE: usize = 100_000;
@@ -11993,6 +12003,21 @@ mod tests {
         assert_eq!(parent("src/main.rs").as_deref(), Some("src"));
         assert_eq!(parent("src/util/a.txt").as_deref(), Some("src > util"));
         assert_eq!(loaded_view().relative_parent(&nested("src/main.rs", false)), None, "only while flattened");
+    }
+
+    #[test]
+    fn a_new_listing_of_a_folder_that_is_most_of_the_flattened_view_merges_it_whole() {
+        let mut v = flat_view();
+        let own: Vec<Entry> = (0..=MANY_OWN).map(|i| nested(&format!("f{i:05}.txt"), false)).collect();
+        let listing = |entries: Vec<Entry>| Listing { id: 0, path: PathBuf::from("/x"), result: Ok(entries), elapsed: Duration::ZERO };
+        v.apply_refresh(listing(own.clone()));
+        let before = MERGED.get();
+        v.apply_refresh(listing(own[1..].to_vec()));
+        assert_eq!(MERGED.get(), before, "at the limit, put in place");
+        v.apply_refresh(listing(own.clone()));
+        assert_eq!(MERGED.get(), before + 1, "past it, merged whole");
+        let fresh = flat_entries(&own, &v.flat_found, &v.current);
+        assert_eq!(v.kids.iter().map(|e| &e.path).collect::<Vec<_>>(), fresh.iter().map(|e| &e.path).collect::<Vec<_>>());
     }
 
     #[test]
