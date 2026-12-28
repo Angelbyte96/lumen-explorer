@@ -16,6 +16,7 @@ pub mod list_view;
 pub mod options;
 pub mod path_popup;
 pub mod preview;
+mod scenes;
 pub mod recycle_view;
 pub mod setup_view;
 pub mod sidebar;

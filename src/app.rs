@@ -14419,7 +14419,7 @@ mod tests {
     #[test]
     fn the_backdrop_turns_the_panels_see_through_and_only_while_switched_on_under_aurora() {
         use ui::theme::Scheme;
-        for (name, scheme, on) in [("app-backdrop-off", Scheme::Aurora, false), ("app-backdrop-other", Scheme::Dracula, true)] {
+        for (name, scheme, on) in [("app-backdrop-off", Scheme::Aurora, false), ("app-backdrop-other", Scheme::Lumen, true)] {
             let (ctx, mut app) = backdrop_app(name, scheme, on);
             let drawn = settled_frame(&ctx, &mut app, 6.0, true, false);
             assert_eq!(drawn.backdrop, None, "{scheme:?} {on}: no backdrop");

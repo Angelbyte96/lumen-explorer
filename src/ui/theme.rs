@@ -239,6 +239,9 @@ impl Scheme {
     pub fn scene(self) -> Option<Scene> {
         match self {
             Scheme::Aurora => Some(Scene::Aurora),
+            Scheme::Gentleman => Some(Scene::Gentleman),
+            Scheme::Dracula => Some(Scene::Dracula),
+            Scheme::Space => Some(Scene::Space),
             _ => None,
         }
     }

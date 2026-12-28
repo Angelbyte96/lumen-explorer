@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect};
 
+use super::scenes;
 use crate::appearance::BackdropMotion;
 use crate::power::{self, Power};
 
@@ -27,7 +28,7 @@ const IDLE: f64 = 120.0;
 pub const PANEL_OPACITY: f32 = 0.45;
 
 /// Upstream's hash, in [0, 1): JavaScript's `Math.imul` and `>>>`.
-fn hash(a: i32, b: i32, c: i32) -> f64 {
+pub(super) fn hash(a: i32, b: i32, c: i32) -> f64 {
     let h = a.wrapping_mul(374_761_393) ^ b.wrapping_mul(668_265_263) ^ c.wrapping_mul(1_442_695_041);
     let h = (h ^ (h as u32 >> 13) as i32).wrapping_mul(1_274_126_177) as u32;
     f64::from(h ^ (h >> 16)) / 4_294_967_296.0
@@ -71,7 +72,7 @@ fn veil_alpha(u: f32) -> f32 {
 }
 
 /// Bands between consecutive columns of `rows` vertices each, the first at `base`.
-fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
+pub(super) fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
     for column in 1..columns {
         let right = base + column * rows;
         let left = right - rows;
@@ -83,7 +84,7 @@ fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
 }
 
 /// A soft disc: `colour` at the centre, fading out to nothing at `radius`.
-fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) {
+pub(super) fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) {
     let base = mesh.vertices.len() as u32;
     let sides = u32::from(sides);
     mesh.colored_vertex(centre, colour);
@@ -97,6 +98,9 @@ fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scene {
     Aurora,
+    Gentleman,
+    Dracula,
+    Space,
 }
 
 impl Scene {
@@ -104,6 +108,9 @@ impl Scene {
     fn paint(self, mesh: &mut Mesh, rect: Rect, t: f64) {
         match self {
             Scene::Aurora => aurora(mesh, rect, t),
+            Scene::Gentleman => scenes::gentleman(mesh, rect, t),
+            Scene::Dracula => scenes::dracula(mesh, rect, t),
+            Scene::Space => scenes::space(mesh, rect, t),
         }
     }
 }
@@ -554,6 +561,16 @@ mod tests {
             }
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
             assert_ne!(picture(scene, rect, 1.0, v.panel_fill), picture(scene, rect, 1.5, v.panel_fill), "{scheme:?}: it moves");
+            // What comes round again does it out of sight: nothing on view jumps.
+            for n in 0..600 {
+                let t = f64::from(n) * 0.5;
+                let (before, after) = (picture(scene, rect, t, v.panel_fill), picture(scene, rect, t + 1.0 / 60.0, v.panel_fill));
+                assert_eq!(before.vertices.len(), after.vertices.len(), "{scheme:?} second {t}");
+                for (a, b) in before.vertices.iter().zip(&after.vertices) {
+                    let seen = |v: &egui::epaint::Vertex| rect.contains(v.pos) && v.color.a() > 12;
+                    assert!(a.pos.distance(b.pos) < 12.0 || !(seen(a) || seen(b)), "{scheme:?} second {t}: from {:?} to {:?}", a.pos, b.pos);
+                }
+            }
             for t in [0.0, 7.0, 19.0, 45.0, 90.0, 200.0] {
                 let mesh = picture(scene, rect, t, v.panel_fill);
                 for (x, y) in (0..20).flat_map(|x| (0..14).map(move |y| (x, y))) {
