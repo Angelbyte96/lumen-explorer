@@ -92,7 +92,7 @@ stateDiagram-v2
 | De | A | Disparador | Guarda | Código |
 |---|---|---|---|---|
 | Normal | Recorriendo | Ctrl+E, o «Toggle Subfolders» del menú ⋮ | no es un marcador (`This PC`, `Recycle Bin`); `next_flat` da raíces: la carpeta entera si no hay carpetas elegidas, o solo las elegidas | `LumenApp::toggle_flat`, `next_flat`, `View::set_flat` |
-| Recorriendo | Listada | termina el recorrido | `roots == flat_roots()` (una raíz de un Ctrl+E anterior se descarta); se vigilan las carpetas leídas | `LumenApp::poll_flat`, `View::apply_flat`, `Watcher::watch` |
+| Recorriendo | Listada | termina el recorrido | `roots == flat_roots()` (una raíz de un Ctrl+E anterior se descarta); las filas llegan ordenadas y corresponden a la vista de ahora (`View::fits`; si no, se ordenan otra vez en un hilo y sigue en Recorriendo); se vigilan las carpetas leídas | `LumenApp::poll_flat`, `View::show_flat`, `Watcher::watch` |
 | Recorriendo | Normal | Esc, con el filtro ya vacío y sin conteo | `Action::Cancel` llama a `cancel_flat` solo si había un recorrido en marcha; muestra «Listing cancelled» | `LumenApp::cancel_flat`, `handle_action` |
 | Recorriendo o Listada | Normal | Ctrl+E otra vez | `next_flat` da vacío si ya se lista toda la carpeta, o si no hay carpetas elegidas y hay raíces; con carpetas elegidas ya listadas, solo se quitan esas | `next_flat`, `View::clear_flat` |
 | cualquiera | Normal | se abre otra carpeta | `View::apply_listing_at` vacía `flat` si la carpeta es otra | `View::apply_listing_at` |

@@ -1,7 +1,9 @@
 //! Application state and the per-frame UI loop.
 
 use std::cmp::Ordering;
+use std::ffi::OsStr;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,6 +140,9 @@ pub struct View {
     flat: Vec<PathBuf>,
     /// What the walk of `flat` found, once it landed.
     flat_found: Vec<Entry>,
+    /// Flattened, `kids` holds `entries` and `flat_found` merged: a filter, a
+    /// sort or Ctrl+H lays the rows out without merging them again.
+    merged: bool,
 }
 
 impl View {
@@ -164,12 +169,17 @@ impl View {
                     self.unselected = false;
                     self.tree.clear();
                     self.flat.clear();
-                    self.flat_found.clear();
+                    self.forget_found();
                 }
                 // Reloading with folders unfolded: the cursor stays where it was.
                 let before = (same_folder && !self.tree.is_empty()).then(|| (self.selected_entry().map(|e| e.path.clone()), self.selected));
+                // Spelled another way ("/a//x"), its own entries cannot be told by their paths.
+                self.merged &= listing.path.as_os_str() == self.current.as_os_str();
                 self.current = listing.path;
                 self.entries = entries;
+                if self.merged {
+                    self.merge_own();
+                }
                 self.last_elapsed = Some(listing.elapsed);
                 self.error = None;
                 self.tree.prune(&self.entries);
@@ -210,6 +220,9 @@ impl View {
         let keep = self.selected_entry().map(|e| e.path.clone());
         let row = self.selected;
         self.entries = entries;
+        if self.merged {
+            self.merge_own();
+        }
         self.last_elapsed = Some(listing.elapsed);
         self.tree.prune(&self.entries);
         self.tree.refresh();
@@ -734,14 +747,14 @@ impl View {
         &self.flat
     }
 
-    /// Flattens `roots`; what they hold shows once [`View::apply_flat`] brings
+    /// Flattens `roots`; what they hold shows once [`View::show_flat`] brings
     /// their walk. The Tree view's unfolded folders are folded.
     pub fn set_flat(&mut self, roots: Vec<PathBuf>) {
         let keep = self.selected_entry().map(|e| e.path.clone());
         self.tree.clear();
         self.want = None;
         self.flat = roots;
-        self.flat_found.clear();
+        self.forget_found();
         self.rebuild_rows(keep.as_deref());
     }
 
@@ -756,24 +769,58 @@ impl View {
             .selected_entry()
             .and_then(|e| e.path.ancestors().find(|a| a.parent() == Some(current.as_path())).map(Path::to_path_buf));
         self.flat.clear();
-        self.flat_found.clear();
+        self.forget_found();
         self.picks.retain(|pick| pick.parent() == Some(current.as_path()));
         self.anchor.take_if(|anchor| anchor.parent() != Some(current.as_path()));
         self.rebuild_rows(keep.as_deref());
     }
 
-    /// Shows a finished walk; one of other roots (an earlier Ctrl+E) is dropped.
-    pub fn apply_flat(&mut self, roots: &[PathBuf], found: Vec<Entry>) {
-        if roots != self.flat.as_slice() {
-            return;
+    /// What laying out a flattened listing takes, as the view is now, so
+    /// another thread can do it.
+    fn flat_order(&self) -> FlatOrder {
+        FlatOrder {
+            generation: self.layout_generation,
+            current: self.current.clone(),
+            entries: self.entries.clone(),
+            totals: self.totals.clone(),
+            filters: self.filters(),
+            filter: self.filter.clone(),
+            sort: self.sort,
         }
+    }
+
+    /// Whether `rows` were laid out for the view as it is now: every change
+    /// that moves a row (the sort, the filter, the hidden files) lays out anew.
+    fn fits(&self, rows: &FlatRows) -> bool {
+        rows.generation == self.layout_generation
+    }
+
+    /// Shows a finished walk whose `rows` fit the view ([`View::fits`]). The
+    /// cursor stays on its entry, or on its row when that is not listed.
+    fn show_flat(&mut self, rows: FlatRows) {
         let keep = self.selected_entry().map(|e| e.path.clone());
         let row = self.selected;
-        self.flat_found = found;
-        self.rebuild_rows(None);
+        free_aside(std::mem::replace(&mut self.flat_found, rows.walk.found));
+        free_aside(std::mem::replace(&mut self.kids, rows.kids));
+        self.merged = true;
+        self.rows = rows.rows;
+        self.depths.clear();
+        self.layout_generation = self.layout_generation.wrapping_add(1);
         let last = self.rows.len().checked_sub(1);
         // With no row before the walk (a filter only subfolders match), the first.
-        self.selected = keep.and_then(|path| self.row_of_path(&path)).or_else(|| Some(row?.min(last?))).or(self.selected);
+        self.selected = keep
+            .and_then(|path| self.row_of_path(&path))
+            .or_else(|| Some(row?.min(last?)))
+            .or((!self.rows.is_empty()).then_some(0));
+    }
+
+    /// Lays out and shows a finished walk at once; one of other roots is dropped.
+    #[cfg(test)]
+    pub fn apply_flat(&mut self, roots: &[PathBuf], found: Vec<Entry>) {
+        if roots == self.flat.as_slice() {
+            let rows = self.flat_order().lay_out(fs::flat::Walk { found, folders: Vec::new() });
+            self.show_flat(rows);
+        }
     }
 
     /// Shows what a re-read found: the folders read again hold what they
@@ -806,6 +853,7 @@ impl View {
             }
         }
         self.flat_found.extend(found);
+        self.merged = false;
         self.rebuild_rows(None);
         let hidden = select.is_some_and(|path| {
             self.row_of_path(path).is_none() && path.parent() == Some(self.current.as_path()) && self.entries.iter().any(|e| e.path == path)
@@ -853,16 +901,19 @@ impl View {
     fn rebuild_rows(&mut self, keep: Option<&Path>) {
         if self.is_flat() {
             // Flattened, `kids` holds every entry listed and `rows` index it.
-            self.kids = flat_entries(&self.entries, &self.flat_found, &self.current);
-            let offset = self.entries.len();
-            self.rows = visible_rows(&self.kids, &self.totals, self.filters(), &self.filter, self.sort)
-                .into_iter()
-                .map(|i| offset + i)
-                .collect();
+            if !self.merged {
+                let kids = flat_entries(&self.entries, &self.flat_found, &self.current);
+                free_aside(std::mem::replace(&mut self.kids, kids));
+                self.merged = true;
+            }
+            self.rows = flat_rows(self.entries.len(), &self.kids, &self.totals, self.filters(), &self.filter, self.sort);
             self.depths.clear();
         } else {
             let top = visible_rows(&self.entries, &self.totals, self.filters(), &self.filter, self.sort);
-            (self.rows, self.kids, self.depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.filters(), self.sort);
+            let (rows, kids, depths) = tree_rows(&self.entries, top, &self.tree, &self.totals, self.filters(), self.sort);
+            (self.rows, self.depths) = (rows, depths);
+            free_aside(std::mem::replace(&mut self.kids, kids));
+            self.merged = false;
         }
         // Laid out afresh: no slide crosses this rebuild, even one that ends
         // with the same cards in the same order.
@@ -870,6 +921,52 @@ impl View {
         self.selected = keep
             .and_then(|path| self.row_of_path(path))
             .or((!self.rows.is_empty()).then_some(0));
+    }
+
+    /// Drops what the walk found; `kids` is merged again when next needed.
+    fn forget_found(&mut self) {
+        free_aside(std::mem::take(&mut self.flat_found));
+        self.merged = false;
+    }
+
+    /// Replaces the folder's own entries in the merged `kids` with `entries`,
+    /// as listed now. What the walk found inside the subfolders did not change,
+    /// nor what they inherit from it, so those stay as they are. When the
+    /// folder's own are many and most of the listing, finding where each goes
+    /// costs more than merging everything again, which is left to
+    /// [`View::rebuild_rows`].
+    fn merge_own(&mut self) {
+        if self.entries.len() > MANY_OWN && self.entries.len() * 32 > self.kids.len() {
+            self.merged = false;
+            return;
+        }
+        let current = self.current.as_path();
+        // A path longer than the folder, a separator and its name is from a
+        // subfolder: told from the lengths, without reading millions of paths.
+        let longest = current.as_os_str().len() + 1;
+        let is_own = |e: &Entry| e.path.as_os_str().len() <= longest + e.name.len() && e.path.parent() == Some(current);
+        let mut own = self.entries.clone();
+        own.sort_by_cached_key(flat_key);
+        // Where each goes: none of them ties with one from a subfolder.
+        let places: Vec<usize> = own
+            .iter()
+            .map(|e| {
+                let key = flat_key(e);
+                self.kids.partition_point(|kid| flat_key(kid) < key)
+            })
+            .collect();
+        let old = std::mem::take(&mut self.kids);
+        self.kids.reserve(old.len() + own.len());
+        let mut own = places.into_iter().zip(own).peekable();
+        for (at, kid) in old.into_iter().enumerate() {
+            while let Some((_, e)) = own.next_if(|&(place, _)| place <= at) {
+                self.kids.push(e);
+            }
+            if !is_own(&kid) {
+                self.kids.push(kid);
+            }
+        }
+        self.kids.extend(own.map(|(_, e)| e));
     }
 
     /// The row of the folder's own entry called `name`.
@@ -943,6 +1040,85 @@ fn next_flat(roots: &[PathBuf], current: &Path, picked: &[PathBuf]) -> Vec<PathB
     next
 }
 
+/// What a [`View`] lays a flattened listing out with, taken from it so the
+/// walk's thread can: ordering the walk of a huge folder takes seconds.
+struct FlatOrder {
+    /// The view's `layout_generation` it was taken at.
+    generation: u64,
+    current: PathBuf,
+    entries: Vec<Entry>,
+    totals: HashMap<PathBuf, Totals>,
+    filters: Filters,
+    filter: String,
+    sort: Sort,
+}
+
+/// A finished walk and its rows, ready to show.
+struct FlatRows {
+    generation: u64,
+    walk: fs::flat::Walk,
+    /// Every entry listed, and the rows that index it: a [`View`]'s own.
+    kids: Vec<Entry>,
+    rows: Vec<usize>,
+}
+
+impl FlatOrder {
+    fn lay_out(self, walk: fs::flat::Walk) -> FlatRows {
+        let kids = flat_entries(&self.entries, &walk.found, &self.current);
+        let rows = flat_rows(self.entries.len(), &kids, &self.totals, self.filters, &self.filter, self.sort);
+        FlatRows { generation: self.generation, walk, kids, rows }
+    }
+}
+
+/// The rows of a flattened view: `kids` ([`flat_entries`]) filtered and
+/// sorted, indexed after the folder's `own` entries.
+fn flat_rows(own: usize, kids: &[Entry], totals: &HashMap<PathBuf, Totals>, filters: Filters, filter: &str, sort: Sort) -> Vec<usize> {
+    let mut rows = visible_rows(kids, totals, filters, filter, sort);
+    rows.iter_mut().for_each(|row| *row += own);
+    rows
+}
+
+/// Own entries up to which a listing of the folder is always put in place.
+const MANY_OWN: usize = 10_000;
+
+/// Entries from which freeing a list takes long enough to be noticed.
+const FREE_ASIDE: usize = 100_000;
+
+/// Drops `old`, on another thread when it is long: millions of entries take a
+/// good part of a second.
+fn free_aside(old: Vec<Entry>) {
+    if old.len() >= FREE_ASIDE {
+        std::thread::spawn(move || drop(old));
+    }
+}
+
+/// `pass` over the indices below `len`, split over threads when there are many;
+/// what each part returns, in order.
+fn in_chunks<T: Send>(len: usize, pass: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    if len < SPLIT_FILTER || threads < 2 {
+        return pass(0..len);
+    }
+    let chunk = len.div_ceil(threads);
+    std::thread::scope(|scope| {
+        let pass = &pass;
+        let parts: Vec<_> = (0..len).step_by(chunk).map(|from| scope.spawn(move || pass(from..len.min(from + chunk)))).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    })
+}
+
+/// Entries from which a filter pass is split over threads.
+const SPLIT_FILTER: usize = 100_000;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread merged or ordered the entries of a listing,
+    /// so a test can tell that the UI thread did not.
+    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread merged everything a flattened view lists.
+    static MERGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The entries of a flattened view: the folder's own (as listed, fresher
 /// than the walk's) and what the walk found inside its subfolders, in the
 /// lister's order (folders first, by name) so `visible_rows` can rely on it.
@@ -950,37 +1126,77 @@ fn next_flat(roots: &[PathBuf], current: &Path, picked: &[PathBuf]) -> Vec<PathB
 /// what a protected (hidden and system) folder holds is protected with it,
 /// so the search's Show System Files rule covers the whole subtree.
 fn flat_entries(entries: &[Entry], found: &[Entry], current: &Path) -> Vec<Entry> {
+    #[cfg(test)]
+    {
+        LAID_OUT.set(LAID_OUT.get() + 1);
+        MERGED.set(MERGED.get() + 1);
+    }
     // The hidden folders the walk found, and whether each is protected too:
     // looked up by path, so a walk of many thousand entries stays linear.
-    let hidden_folders: HashMap<&Path, bool> = found.iter().filter(|e| e.is_dir && e.hidden).map(|e| (e.path.as_path(), e.system)).collect();
+    let hidden_folders: HashMap<&OsStr, bool> = found.iter().filter(|e| e.is_dir && e.hidden).map(|e| (e.path.as_os_str(), e.system)).collect();
     let mut all: Vec<Entry> = entries.to_vec();
+    // What each folder passes down, worked out once per folder. The entries of
+    // one come together in `found`, so the last one is at hand.
+    let mut known: HashMap<&OsStr, (bool, bool)> = HashMap::from([(current.as_os_str(), (false, false))]);
+    let mut last: Option<(&Path, (bool, bool))> = None;
     all.extend(found.iter().filter(|e| e.path.parent() != Some(current)).map(|e| {
+        let (hidden, system) = e.path.parent().map_or((false, false), |folder| match last {
+            Some((at, told)) if at.as_os_str() == folder.as_os_str() => told,
+            _ => {
+                let told = inherited_attributes(folder, current, &hidden_folders, &mut known);
+                last = Some((folder, told));
+                told
+            }
+        });
         let mut e = e.clone();
-        let (hidden, system) = inherited_attributes(&e.path, current, &hidden_folders);
         e.hidden |= hidden;
         e.system |= system;
         e
     }));
-    all.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.path.to_string_lossy().to_lowercase()));
+    all.sort_by_cached_key(flat_key);
     all
 }
 
-/// Whether an entry below `current` is inside a hidden folder or a protected
-/// one: the attributes of each folder between `current` and it, as the walk
-/// found them. A dot-named folder counts as hidden too, like the lister's own
-/// rule, so the walk need not have listed it.
-fn inherited_attributes(path: &Path, current: &Path, hidden_folders: &HashMap<&Path, bool>) -> (bool, bool) {
-    let Some(rel) = path.parent().and_then(|parent| parent.strip_prefix(current).ok()) else { return (false, false) };
+/// The order of a flattened view: the lister's, then by path.
+fn flat_key(e: &Entry) -> (bool, String, String) {
+    (!e.is_dir, e.name.to_lowercase(), e.path.to_string_lossy().to_lowercase())
+}
+
+/// Whether what `folder`, below `current`, holds is inside a hidden folder or a
+/// protected one: what the folders between `current` and it pass down, as the
+/// walk found them. A dot-named folder counts as hidden too, like the lister's
+/// own rule, so the walk need not have listed it. Each folder's answer is kept
+/// in `known`, so a deep tree is not climbed again from every folder in it.
+fn inherited_attributes<'a>(
+    folder: &'a Path,
+    current: &Path,
+    hidden_folders: &HashMap<&OsStr, bool>,
+    known: &mut HashMap<&'a OsStr, (bool, bool)>,
+) -> (bool, bool) {
+    if !folder.starts_with(current) {
+        return (false, false);
+    }
+    // Up to a folder already answered, then back down.
     let (mut hidden, mut system) = (false, false);
-    let mut at = current.to_path_buf();
-    for part in rel.components() {
-        at.push(part);
-        hidden |= crate::fs::entry::is_hidden_name(&part.as_os_str().to_string_lossy());
-        if let Some(&protected) = hidden_folders.get(at.as_path()) {
+    let mut unknown = Vec::new();
+    for at in folder.ancestors() {
+        if let Some(&told) = known.get(at.as_os_str()) {
+            (hidden, system) = told;
+            break;
+        }
+        if at == current {
+            break;
+        }
+        unknown.push(at);
+    }
+    for at in unknown.into_iter().rev() {
+        hidden |= at.file_name().is_some_and(|name| crate::fs::entry::is_hidden_name(&name.to_string_lossy()));
+        if let Some(&protected) = hidden_folders.get(at.as_os_str()) {
             hidden = true;
             // The system attribute alone is no reason to hide what it holds.
             system |= protected;
         }
+        known.insert(at.as_os_str(), (hidden, system));
     }
     (hidden, system)
 }
@@ -1002,21 +1218,35 @@ pub fn visible_rows(
     filter: &str,
     sort: Sort,
 ) -> Vec<usize> {
-    let mut rows: Vec<usize> = (0..entries.len())
-        .filter(|&i| {
+    #[cfg(test)]
+    LAID_OUT.set(LAID_OUT.get() + 1);
+    // With no word typed every name passes and none is the one typed in full.
+    let typed = !filter.trim().is_empty();
+    // Each row passing, and whether its name is the one typed in full.
+    let passed = in_chunks(entries.len(), |part| {
+        part.filter_map(|i| {
             let e = &entries[i];
-            filters.allows(e.hidden, e.system) && crate::ui::path_popup::word_ranges(&e.name, filter).is_some()
+            if !filters.allows(e.hidden, e.system) || (typed && crate::ui::path_popup::word_ranges(&e.name, filter).is_none()) {
+                return None;
+            }
+            Some((i, typed && crate::ui::path_popup::is_exact(&e.name, filter)))
         })
-        .collect();
-    // Kinds are built once, not on every comparison.
-    let kinds: Vec<String> = match sort.column {
-        SortColumn::Type => entries.iter().map(Entry::kind).collect(),
-        _ => Vec::new(),
-    };
+        .collect()
+    });
+    let exact: Vec<usize> = passed.iter().filter(|(_, exact)| *exact).map(|&(i, _)| i).collect();
+    let mut rows: Vec<usize> = passed.into_iter().map(|(i, _)| i).collect();
+    // Kinds are built once, not on every comparison, and only for the rows.
+    let mut kinds: Vec<String> = Vec::new();
+    if sort.column == SortColumn::Type {
+        kinds.resize(entries.len(), String::new());
+        rows.iter().for_each(|&i| kinds[i] = entries[i].kind());
+    }
     rows.sort_by(|&a, &b| compare(entries, totals, &kinds, sort, a, b));
     // The name typed in full goes above the partial matches (a stable sort,
     // so those keep the column order).
-    rows.sort_by_key(|&i| !crate::ui::path_popup::is_exact(&entries[i].name, filter));
+    if !exact.is_empty() {
+        rows.sort_by_key(|&i| exact.binary_search(&i).is_err());
+    }
     rows
 }
 
@@ -1431,7 +1661,7 @@ pub struct Tab {
     /// Reads the folders unfolded in the Tree view.
     readers: Readers,
     /// Walks what a flattened view (Ctrl+E) lists; `None` once it landed.
-    flattener: Option<fs::flat::Flattener>,
+    flattener: Option<fs::flat::Flattener<FlatRows>>,
     /// The flattened view needs a walk (Ctrl+E, a reload): started next frame.
     flat_due: bool,
     /// The folders the last walk (or re-read) listed, in the flattened view.
@@ -4171,7 +4401,9 @@ impl LumenApp {
         // The walk reads everything: a re-read running is of no use.
         self.tab.refresher = None;
         // Replacing an earlier walk drops it, which cancels it.
-        self.tab.flattener = Some(fs::flat::Flattener::start(self.tab.view.flat_roots().to_vec(), move || ctx.request_repaint()));
+        let order = self.tab.view.flat_order();
+        let roots = self.tab.view.flat_roots().to_vec();
+        self.tab.flattener = Some(fs::flat::Flattener::start(roots, move |walk| order.lay_out(walk), move || ctx.request_repaint()));
     }
 
     /// "Listing subfolders… N items" while a flatten walk runs.
@@ -4286,8 +4518,11 @@ impl LumenApp {
         self.settle_load();
     }
 
-    /// Shows the flatten walk once it is done.
-    fn poll_flat(&mut self) {
+    /// Shows the flatten walk once it is done. Its rows come laid out: here,
+    /// a huge folder would freeze the window for seconds.
+    fn poll_flat(&mut self, ctx: &egui::Context) {
+        // Asked before what was read is taken, so a walk that is done left none untaken.
+        let done = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll);
         // What the walk read so far is watched while it runs: a change there waits for it to land.
         if let Some(walking) = &self.tab.flattener
             && walking.roots() == self.tab.view.flat_roots()
@@ -4297,14 +4532,28 @@ impl LumenApp {
                 self.watcher.watch_more(&self.tab.view.current, &read);
             }
         }
-        if let Some((roots, walked)) = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll) {
+        if let Some((roots, rows)) = done {
             self.tab.flattener = None;
             if roots != self.tab.view.flat_roots() {
                 return;
             }
-            self.tab.view.apply_flat(&roots, walked.found);
+            // The sort, the filter or the hidden files changed meanwhile: laid
+            // out again there, and still a walk running until then.
+            if !self.tab.view.fits(&rows) {
+                let (order, ctx) = (self.tab.view.flat_order(), ctx.clone());
+                let FlatRows { walk, kids, .. } = rows;
+                let lay_out = move |walk| {
+                    // Freeing so many entries takes a while too.
+                    drop(kids);
+                    order.lay_out(walk)
+                };
+                self.tab.flattener = Some(fs::flat::Flattener::again(roots, walk, lay_out, move || ctx.request_repaint()));
+                return;
+            }
+            let mut rows = rows;
+            self.tab.flat_folders = std::mem::take(&mut rows.walk.folders);
+            self.tab.view.show_flat(rows);
             self.land_pending_select();
-            self.tab.flat_folders = walked.folders;
             self.tab.flat_refused = false;
             // A change inside a folder listed reads it again too. A walk reads
             // everything anew: folders made anew under a name are watched again.
@@ -4733,7 +4982,7 @@ impl eframe::App for LumenApp {
         }
         self.poll_kids();
         self.read_kids(&ctx);
-        self.poll_flat();
+        self.poll_flat(&ctx);
         self.poll_reread();
         self.walk_flat(&ctx);
         if self.tab.flattener.is_some() {
@@ -6185,7 +6434,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.tab.flattener.is_some() {
             assert!(Instant::now() < deadline, "the walk never landed");
-            app.poll_flat();
+            app.poll_flat(ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -6674,7 +6923,7 @@ mod tests {
                 land(app);
             }
             app.walk_flat(ctx);
-            app.poll_flat();
+            app.poll_flat(ctx);
             app.poll_reread();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -6690,7 +6939,7 @@ mod tests {
                 land(app);
             }
             app.walk_flat(ctx);
-            app.poll_flat();
+            app.poll_flat(ctx);
             app.poll_reread();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -6984,6 +7233,74 @@ mod tests {
         assert!(app.tab.lister.is_pending(app.tab.shown_id), "the change reloads once the walk landed");
     }
 
+    /// S13: ordering a huge walk takes seconds, so the frame that lands it does none of it.
+    #[test]
+    fn a_flatten_walk_lands_without_ordering_it_on_the_ui_thread() {
+        let (ctx, mut app, dir) = app_in("app-flat-off-ui");
+        std::fs::write(dir.join("sub/c.txt"), "C").unwrap();
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let before = LAID_OUT.get();
+        land_flat(&ctx, &mut app);
+        assert_eq!(listed(&app), ["sub", "a.txt", "b.txt", "c.txt"]);
+        assert_eq!(LAID_OUT.get(), before, "ordered on the UI thread");
+    }
+
+    /// S13: the rows are made for the sort, the filter and the hidden files as they are when the walk lands.
+    #[test]
+    fn what_changes_while_a_flatten_walk_runs_is_honoured_when_it_lands() {
+        let (ctx, mut app, dir) = app_in("app-flat-off-ui-changed");
+        for name in ["c.txt", ".hidden.txt", "other.md"] {
+            std::fs::write(dir.join("sub").join(name), "C").unwrap();
+        }
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let hold = fs::flat::held::hold(&dir);
+        app.walk_flat(&ctx);
+        assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
+        app.tab.view.toggle_hidden();
+        app.tab.view.sort_by(SortColumn::Name);
+        assert!(app.tab.view.sort.descending, "Name was the column: it flips");
+        for c in "txt".chars() {
+            app.tab.view.push_filter(c);
+        }
+        app.tab.view.select_prefix("a.txt", None);
+        let before = LAID_OUT.get();
+        drop(hold);
+        land_flat(&ctx, &mut app);
+        assert_eq!(listed(&app), ["c.txt", "b.txt", "a.txt", ".hidden.txt"]);
+        assert_eq!(app.tab.view.selected_entry().map(|e| e.name.as_str()), Some("a.txt"), "the cursor stays on its entry");
+        assert_eq!(LAID_OUT.get(), before, "ordered on the UI thread");
+    }
+
+    /// S12 and S13: a change told while the rows are laid out again shows once they land.
+    #[test]
+    fn a_change_while_a_flatten_walk_is_laid_out_again_shows_once_it_lands() {
+        let (ctx, mut app, dir) = app_in("app-flat-again-change");
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let hold = fs::flat::held::hold(&dir);
+        app.walk_flat(&ctx);
+        assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
+        app.poll_flat(&ctx);
+        app.watcher.settle();
+        app.tab.view.sort_by(SortColumn::Name);
+        let sorted = app.tab.view.layout_generation();
+        drop(hold);
+        // Time for the walk's thread to lay out and send what no longer fits.
+        std::thread::sleep(Duration::from_millis(300));
+        app.poll_flat(&ctx);
+        assert!(app.tab.flattener.is_some(), "laid out again, still a walk running");
+        assert_eq!(app.tab.view.layout_generation(), sorted, "nothing landed");
+        std::fs::write(dir.join("sub/new.txt"), "N").unwrap();
+        assert!(
+            eventually(|| {
+                app.refresh_if_changed(&ctx);
+                app.refresh.wait(Instant::now()).is_some()
+            }),
+            "the change was told"
+        );
+        assert!(app.tab.flattener.is_some(), "it waits");
+        wait_listed(&ctx, &mut app, "new.txt");
+    }
+
     /// S12: a folder the walk read is watched while the walk runs, so a
     /// change in it shows once the walk lands, with no F5.
     #[test]
@@ -6994,7 +7311,7 @@ mod tests {
         app.walk_flat(&ctx);
         assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
         // A frame while it runs, and the watch thread done with what it was told.
-        app.poll_flat();
+        app.poll_flat(&ctx);
         assert!(app.tab.flattener.is_some(), "still walking");
         app.watcher.settle();
         std::fs::write(dir.join("sub/new.txt"), "N").unwrap();
@@ -11381,6 +11698,227 @@ mod tests {
             .collect()
     }
 
+    type Seen = (PathBuf, String, bool, Option<u64>, Option<std::time::SystemTime>, bool, bool);
+
+    fn seen(entries: &[Entry]) -> Vec<Seen> {
+        entries.iter().map(|e| (e.path.clone(), e.name.clone(), e.is_dir, e.size, e.modified, e.hidden, e.system)).collect()
+    }
+
+    /// S14: what the view lists is what merging everything afresh would list.
+    fn assert_merged_afresh(v: &View) {
+        let fresh = flat_entries(&v.entries, &v.flat_found, &v.current);
+        assert_eq!(seen(&v.kids), seen(&fresh));
+        let rows = visible_rows(&fresh, &v.totals, v.filters(), v.filter(), v.sort);
+        assert_eq!(v.rows, rows.into_iter().map(|i| v.entries.len() + i).collect::<Vec<_>>());
+    }
+
+    /// S14: neither a filter key, a sort, Ctrl+H nor a count merges again.
+    #[test]
+    fn a_filter_a_sort_and_ctrl_h_do_not_merge_a_flattened_view_again() {
+        let mut v = flat_view();
+        let before = MERGED.get();
+        v.push_filter('a');
+        assert_eq!(row_paths(&v), ["a.txt", "src/util/a.txt", "src/main.rs"]);
+        v.pop_filter();
+        v.push_filter('t');
+        v.clear_filter();
+        v.sort_by(SortColumn::Name);
+        assert_eq!(row_paths(&v), ["src/util", "src", "src/main.rs", "b.txt", "src/util/a.txt", "a.txt"]);
+        v.toggle_hidden();
+        assert_eq!(row_paths(&v), ["src/util", "src", ".git", "src/main.rs", "b.txt", "src/util/a.txt", "a.txt", ".env", "src/.cache"]);
+        v.set_show_system(true, None);
+        v.sort_by(SortColumn::Size);
+        v.set_totals(PathBuf::from("/x/src"), Totals { bytes: 5, files: 1, folders: 1, unreadable: 0 });
+        assert_eq!(MERGED.get(), before, "merged again");
+        assert_merged_afresh(&v);
+    }
+
+    /// The folder's own entries and what a walk found, with case variants and
+    /// the same names in several folders.
+    fn mixed_view() -> (View, Vec<Entry>) {
+        let own = vec![nested("B", true), nested("b", true), flagged(".h", true, true, false), nested("src", true), nested("A.txt", false), nested("a.txt", false), nested("z.txt", false)];
+        let found = vec![
+            nested("B", true),
+            nested("b", true),
+            flagged(".h", true, true, false),
+            nested("src", true),
+            nested("a.txt", false),
+            nested("B/a.txt", false),
+            nested("B/src", true),
+            nested("b/A.txt", false),
+            nested("b/a.txt", false),
+            nested(".h/a.txt", false),
+            nested("src/z.txt", false),
+            flagged("src/p", true, true, true),
+            nested("src/p/c.txt", false),
+        ];
+        let mut v = View::default();
+        v.apply_listing(ok_listing("/x", own.clone()), None);
+        v.set_flat(vec![PathBuf::from("/x")]);
+        v.apply_flat(&[PathBuf::from("/x")], found);
+        assert_merged_afresh(&v);
+        (v, own)
+    }
+
+    /// The folder listed again with entries added, removed, renamed and changed.
+    fn changed_listings(own: &[Entry]) -> Vec<Vec<Entry>> {
+        let mut added = own.to_vec();
+        added.insert(0, nested("0", true));
+        added.insert(4, nested("c", true));
+        added.push(nested("Z.txt", false));
+        added.push(nested("zz.txt", false));
+        let removed: Vec<Entry> = own.iter().filter(|e| !["b", "a.txt", "z.txt"].contains(&e.name.as_str())).cloned().collect();
+        let mut renamed = own.to_vec();
+        renamed[3] = nested("lib", true);
+        renamed[6] = nested("B.txt", false);
+        renamed.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        let mut changed = own.to_vec();
+        changed[2] = flagged(".h", true, true, true);
+        changed[3].hidden = true;
+        changed[4].size = Some(9);
+        changed[5].modified = Some(std::time::UNIX_EPOCH);
+        // Case variants the other way round.
+        changed.swap(0, 1);
+        changed.swap(4, 5);
+        vec![added, removed, renamed, changed, Vec::new(), own.to_vec()]
+    }
+
+    /// S14: F5 and a reload of a flattened folder only merge its own entries in.
+    #[test]
+    fn a_listing_of_the_same_folder_replaces_its_own_entries_without_merging_the_rest() {
+        let (mut v, own) = mixed_view();
+        v.toggle_hidden();
+        let apply: [fn(&mut View, Listing); 2] = [View::apply_refresh, |v, listing| v.apply_listing(listing, None)];
+        for apply in apply {
+            for entries in changed_listings(&own) {
+                let before = MERGED.get();
+                apply(&mut v, ok_listing("/x", entries.clone()));
+                assert_eq!(MERGED.get(), before, "merged everything again");
+                assert_eq!(seen(&v.entries), seen(&entries));
+                assert_merged_afresh(&v);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reload_clearing_the_filter_or_keeping_the_cursor_works_on_the_new_entries() {
+        let (mut v, mut own) = mixed_view();
+        for c in "z.t".chars() {
+            v.push_filter(c);
+        }
+        let z = v.row_of_path(Path::new("/x/src/z.txt")).unwrap();
+        v.select_row(z);
+        own.insert(0, nested("new", true));
+        v.apply_refresh(ok_listing("/x", own.clone()));
+        assert_eq!(v.selected_entry().unwrap().path, Path::new("/x/src/z.txt"));
+        v.apply_listing(ok_listing("/x", own.clone()), Some("new"));
+        assert_eq!(v.filter(), "");
+        assert_eq!(v.selected_entry().unwrap().path, Path::new("/x/new"));
+        assert_merged_afresh(&v);
+    }
+
+    /// S14: nothing listed before shows after the roots, the folder or what was found change.
+    #[test]
+    fn a_flattened_view_never_lists_what_was_merged_before_a_change() {
+        let (mut v, own) = mixed_view();
+        let x = vec![PathBuf::from("/x")];
+        v.set_flat(vec![PathBuf::from("/x/src")]);
+        assert_merged_afresh(&v);
+        assert_eq!(v.rows.len(), 6, "the folder alone until the walk lands");
+        v.push_filter('a');
+        assert_eq!(row_names(&v), ["A.txt", "a.txt"]);
+        v.clear_filter();
+        v.apply_flat(&[PathBuf::from("/x/src")], vec![nested("src/new.rs", false)]);
+        assert!(row_paths(&v).contains(&"src/new.rs".to_string()) && !row_paths(&v).contains(&"b/a.txt".to_string()));
+        assert_merged_afresh(&v);
+        v.apply_reread(reread_of(&[("src", vec![nested("src/other.rs", false)])], &[], vec![], &[]), None);
+        assert!(row_paths(&v).contains(&"src/other.rs".to_string()) && !row_paths(&v).contains(&"src/new.rs".to_string()));
+        assert_merged_afresh(&v);
+        v.clear_flat();
+        v.push_filter('a');
+        v.clear_filter();
+        assert_eq!(row_names(&v), ["B", "b", "src", "A.txt", "a.txt", "z.txt"]);
+        // Flat again after the folder alone (and its Tree view) was shown.
+        v.toggle_open(0);
+        v.set_flat(x.clone());
+        assert_merged_afresh(&v);
+        v.apply_flat(&x, vec![nested("src/last.rs", false)]);
+        assert_merged_afresh(&v);
+        v.apply_listing(ok_listing("/y", own), None);
+        assert!(!v.is_flat());
+        v.set_flat(vec![PathBuf::from("/y")]);
+        assert_merged_afresh(&v);
+    }
+
+    /// `name`s with folders first, as a lister orders them, enough to split.
+    fn many_entries() -> Vec<Entry> {
+        let mut entries: Vec<Entry> = (0..SPLIT_FILTER * 2 + 7)
+            .map(|i| {
+                let stem = ["report", "Ábaco", "needle", "x"][i % 4];
+                let name = if i % 5_000 == 1 { "needle".to_string() } else { format!("{stem} {i}.txt") };
+                let mut e = nested(&format!("{}/{name}", i % 100), i % 7 == 0);
+                e.hidden = i % 11 == 0;
+                e.system = i % 22 == 0;
+                e.size = Some((i as u64 * 7919) % 1000);
+                e
+            })
+            .collect();
+        entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+        entries
+    }
+
+    /// S14: a list long enough to be filtered on several threads gives the same rows.
+    #[test]
+    fn a_long_list_filters_and_sorts_like_a_short_one() {
+        let entries = many_entries();
+        let totals = HashMap::new();
+        for filter in ["", "needle", "abaco 1", "nothing at all"] {
+            for filters in [Filters::default(), Filters::HIDDEN, Filters::ALL] {
+                for sort in [Sort::default(), Sort { column: SortColumn::Size, descending: true }, Sort { column: SortColumn::Type, descending: false }] {
+                    let kinds: Vec<String> = entries.iter().map(Entry::kind).collect();
+                    let mut expected: Vec<usize> = (0..entries.len())
+                        .filter(|&i| filters.allows(entries[i].hidden, entries[i].system) && crate::ui::path_popup::word_ranges(&entries[i].name, filter).is_some())
+                        .collect();
+                    expected.sort_by(|&a, &b| compare(&entries, &totals, &kinds, sort, a, b));
+                    expected.sort_by_key(|&i| !crate::ui::path_popup::is_exact(&entries[i].name, filter));
+                    assert_eq!(visible_rows(&entries, &totals, filters, filter, sort), expected, "{filter:?} {filters:?} {sort:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_nested_hidden_folders_hold_is_hidden_however_the_walk_interleaves_them() {
+        let found = vec![
+            nested("a", true),
+            flagged("a/h", true, true, false),
+            nested("a/h/one.txt", false),
+            flagged("a/s", true, true, true),
+            nested("a/s/two.txt", false),
+            nested("a/h/deep", true),
+            nested("a/plain.txt", false),
+            nested("a/h/deep/three.txt", false),
+            nested("a/s/in", true),
+            nested("a/h/four.txt", false),
+            nested("a/s/in/five.txt", false),
+            nested("a/.dot/six.txt", false),
+            nested("seven.txt", false),
+        ];
+        let all = flat_entries(&[nested("a", true)], &found, Path::new("/x"));
+        let mut told: Vec<(String, bool, bool)> = all.iter().filter(|e| !e.is_dir).map(|e| (e.name.clone(), e.hidden, e.system)).collect();
+        told.sort();
+        let expected = [
+            ("five.txt", true, true),
+            ("four.txt", true, false),
+            ("one.txt", true, false),
+            ("plain.txt", false, false),
+            ("six.txt", true, false),
+            ("three.txt", true, false),
+            ("two.txt", true, true),
+        ];
+        assert_eq!(told, expected.map(|(n, h, s)| (n.to_string(), h, s)));
+    }
+
     #[test]
     fn a_flattened_view_lists_what_the_subfolders_hold_sorted_with_the_rest() {
         let v = flat_view();
@@ -11467,6 +12005,34 @@ mod tests {
         assert_eq!(parent("src/main.rs").as_deref(), Some("src"));
         assert_eq!(parent("src/util/a.txt").as_deref(), Some("src > util"));
         assert_eq!(loaded_view().relative_parent(&nested("src/main.rs", false)), None, "only while flattened");
+    }
+
+    /// S14: the same folder spelled another way does not list its own entries twice.
+    #[test]
+    fn a_flattened_folder_listed_under_another_spelling_shows_its_entries_once() {
+        let at = |dir: &str| Entry { path: Path::new(dir).join("a.txt"), ..nested("a.txt", false) };
+        let mut v = View::default();
+        v.apply_listing(ok_listing("/w//x", vec![at("/w//x")]), None);
+        v.set_flat(vec![PathBuf::from("/w//x")]);
+        v.apply_flat(&[PathBuf::from("/w//x")], vec![at("/w//x")]);
+        v.apply_listing(ok_listing("/w/x", vec![at("/w/x")]), None);
+        assert_eq!(row_names(&v), ["a.txt"]);
+        assert_merged_afresh(&v);
+    }
+
+    #[test]
+    fn a_new_listing_of_a_folder_that_is_most_of_the_flattened_view_merges_it_whole() {
+        let mut v = flat_view();
+        let own: Vec<Entry> = (0..=MANY_OWN).map(|i| nested(&format!("f{i:05}.txt"), false)).collect();
+        let listing = |entries: Vec<Entry>| Listing { id: 0, path: PathBuf::from("/x"), result: Ok(entries), elapsed: Duration::ZERO };
+        v.apply_refresh(listing(own.clone()));
+        let before = MERGED.get();
+        v.apply_refresh(listing(own[1..].to_vec()));
+        assert_eq!(MERGED.get(), before, "at the limit, put in place");
+        v.apply_refresh(listing(own.clone()));
+        assert_eq!(MERGED.get(), before + 1, "past it, merged whole");
+        let fresh = flat_entries(&own, &v.flat_found, &v.current);
+        assert_eq!(v.kids.iter().map(|e| &e.path).collect::<Vec<_>>(), fresh.iter().map(|e| &e.path).collect::<Vec<_>>());
     }
 
     #[test]

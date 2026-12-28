@@ -75,7 +75,7 @@ flowchart TB
 | `start_index` | Crea un `Crawler` a partir de los discos y recursos de red: al abrir el cuadro sin índice y para renovarlo (la app no lo instala en pruebas). | `src/app.rs:start_index` |
 | `Visits` | Puntúa las carpetas visitadas; la puntuación mejora el orden del salto rápido (aquí se llama `frecent`). Definida en [Lugares](../places/README.md). | `src/places.rs:Visits`, `VISIT_HALF_LIFE`, `VISIT_LIMIT` |
 | Filtro de la carpeta | Texto del filtro en `View`, palabras en cualquier orden, la coincidencia exacta primero; modo filtro (Ctrl+F); seleccionar por prefijo («Select Typed Item»). | `src/app.rs:View::push_filter`, `visible_rows`, `LumenApp::type_to_select`, `src/ui/path_popup.rs:word_ranges`, `is_exact` |
-| Recorrido de Ctrl+E | Lee en un hilo todo lo que hay bajo las carpetas elegidas y vuelve a leer solo las carpetas que cambian. | `src/fs/flat.rs:walk`, `Flattener`, `reread`, `Refresher`; `src/app.rs:View::set_flat`, `next_flat`, `flat_entries` |
+| Recorrido de Ctrl+E | Lee en un hilo todo lo que hay bajo las carpetas elegidas y vuelve a leer solo las carpetas que cambian. | `src/fs/flat.rs:walk`, `Flattener`, `reread`, `Refresher`; `src/app.rs:View::set_flat`, `next_flat`, `flat_entries`, `View::merge_own` |
 | `TabSearch` | Cuadro modal que lista las pestañas abiertas con su carpeta y cuánto hace que se usaron. | `src/ui/tab_search.rs:TabSearch`, `listed`, `ago`, `compact` |
 
 ## Depende de / usado por

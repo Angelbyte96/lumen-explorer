@@ -166,14 +166,14 @@ Constantes (`src/ui/path_popup.rs`): `RESULTS` = 50 resultados guardados; `REFRE
 | `Reread.walked` | `Walk` | Lo que contienen las carpetas nuevas, hasta el fondo | `flat::reread` |
 | `Reread.replaced` | `Vec<PathBuf>` | Carpetas vistas antes y rehechas con el mismo nombre; cuentan como desaparecidas y nuevas | `flat::reread` |
 | `View.flat` | `Vec<PathBuf>` | Carpetas cuyo contenido se lista hasta el fondo, con las propias de la carpeta; vacío: no está activo (`is_flat`) | `View::set_flat`, `clear_flat` |
-| `View.flat_found` | `Vec<Entry>` | Lo que halló el recorrido, una vez aterrizó | `apply_flat`, `apply_reread` |
+| `View.flat_found` | `Vec<Entry>` | Lo que halló el recorrido, una vez aterrizó | `show_flat`, `apply_reread` |
 | `Tab.flat_folders` | `Vec<PathBuf>` | Las carpetas que el último recorrido (o relectura) listó | `poll_flat`, `poll_reread` |
 | `Tab.flat_due` | `bool` | Hace falta un recorrido (Ctrl+E, una recarga): arranca en el fotograma siguiente | `toggle_flat`, `apply` |
 | `Tab.flat_refused` | `bool` | Las carpetas no se vigilan (demasiadas o el sistema se negó): la vista no sigue los cambios hasta F5 | `check_refused` |
 | `Tab.reread_select` | `Option<PathBuf>` | Entrada a seleccionar cuando aterrice la relectura (renombrar, crear…) | `reload_changed` |
 | `Tab.own_ops`, `Tab.reread_gen` | `u64` | Cuántas operaciones propias pidieron relectura y cuántas había cuando empezó la que corre; una relectura que empezó antes de la última operación no la refleja | `reload_changed`, `start_reread` |
 
-Código: `src/fs/flat.rs`, `src/app.rs:View`, `src/app.rs:Tab`. `flat_entries` reordena todo en el orden del listado (carpetas primero, nombre, ruta) y hace que lo que hay dentro de una carpeta oculta (o protegida) herede el atributo, para que Ctrl+H y «Mostrar archivos del sistema» cubran todo el subárbol (`inherited_attributes`).
+Código: `src/fs/flat.rs`, `src/app.rs:View`, `src/app.rs:Tab`. `flat_entries` reordena todo en el orden del listado (carpetas primero, nombre, ruta) y hace que lo que hay dentro de una carpeta oculta (o protegida) herede el atributo, para que Ctrl+H y «Mostrar archivos del sistema» cubran todo el subárbol (`inherited_attributes`, que calcula cada carpeta una sola vez). La unión se guarda en `View.kids` (`View.merged`) hasta que cambian `flat`, `flat_found` o la carpeta; si solo cambian las entradas propias (F5, recarga), `View::merge_own` las sustituye sin unir de nuevo. Las listas de 100 000 entradas o más se liberan en otro hilo (`free_aside`).
 
 ### Buscar pestañas: `tab_search::Entry`
 
