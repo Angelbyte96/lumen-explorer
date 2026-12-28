@@ -3,6 +3,7 @@ title: Navegación — estados
 owner: Angelbyte96
 sources:
   - src/app.rs
+  - src/app/**
   - src/fs/lister.rs
   - src/fs/watch.rs
   - src/ui/tree.rs
@@ -48,7 +49,7 @@ stateDiagram-v2
 | `Forward` | se saca de `forward` y la carpeta que se deja entra en `back` | se descarta el último de `forward` |
 | `Refresh` | no cambia | no cambia |
 
-Si el destino es la misma carpeta que se deja (`from == to`), no se registra nada. Código: `src/app.rs:History::settle`.
+Si el destino es la misma carpeta que se deja (`from == to`), no se registra nada. Código: `src/app/tabs.rs:History::settle`.
 
 ## Carpeta desplegada (vista Árbol)
 
@@ -115,6 +116,6 @@ No es una máquina de estados con guardas complejas: es un valor 0–100 con un 
 
 ## Hallazgos
 
-- **Un marcador no se restaura al reabrir.** La pestaña de `This PC` o `Recycle Bin` se guarda como `tab = This PC` (la ruta del marcador, `places::this_pc`), pero `restore_tabs` solo acepta rutas que sean absolutas y carpetas (`path.is_absolute() && p.is_dir()`, `src/app.rs:restore_tabs`). Un marcador es una ruta relativa, así que cae en la carpeta personal. > Inferred: no es intencional; el código tiene pruebas para carpetas desaparecidas (`restored_tabs_fall_back_to_the_nearest_folder_left_then_home`) pero ninguna para marcadores. Pendiente de confirmar por Angelbyte96.
+- **Un marcador no se restaura al reabrir.** La pestaña de `This PC` o `Recycle Bin` se guarda como `tab = This PC` (la ruta del marcador, `places::this_pc`), pero `restore_tabs` solo acepta rutas que sean absolutas y carpetas (`path.is_absolute() && p.is_dir()`, `src/app/tabs.rs:restore_tabs`). Un marcador es una ruta relativa, así que cae en la carpeta personal. > Inferred: no es intencional; el código tiene pruebas para carpetas desaparecidas (`restored_tabs_fall_back_to_the_nearest_folder_left_then_home`) pero ninguna para marcadores. Pendiente de confirmar por Angelbyte96.
 - **Comentario de documentación fuera de lugar.** El comentario «Flattened, opens the folder row `row` is in, with that row selected.» está sobre `ends_open_folder_click` (`src/app.rs`, justo antes de `fn ends_open_folder_click`), y no sobre `open_folder_of`, que es la función que describe. Es solo un comentario: el comportamiento es correcto.
 - **El historial no tiene tope** (ver [Datos](data.md)). Podría ser intencional.

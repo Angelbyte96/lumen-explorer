@@ -12,6 +12,7 @@ sources:
   - src/ui/thumbnails.rs
   - src/ui/icon_grid.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

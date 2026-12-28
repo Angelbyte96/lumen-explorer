@@ -8,6 +8,7 @@ sources:
   - src/apps.rs
   - src/open_here.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

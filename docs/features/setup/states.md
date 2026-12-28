@@ -8,6 +8,7 @@ sources:
   - src/ui/setup_view.rs
   - src/file_manager1.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

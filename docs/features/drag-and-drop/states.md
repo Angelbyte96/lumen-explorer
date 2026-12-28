@@ -8,6 +8,7 @@ sources:
   - src/windows_drag.rs
   - src/portal.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

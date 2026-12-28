@@ -315,6 +315,7 @@ mod tests {
             ("app.rs", include_str!("../app.rs")),
             ("app/flat.rs", include_str!("../app/flat.rs")),
             ("app/rows.rs", include_str!("../app/rows.rs")),
+            ("app/tabs.rs", include_str!("../app/tabs.rs")),
             ("app/view.rs", include_str!("../app/view.rs")),
             ("config.rs", include_str!("../config.rs")),
             ("places.rs", include_str!("../places.rs")),

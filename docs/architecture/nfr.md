@@ -15,6 +15,7 @@ sources:
   - src/wayland_dnd.rs
   - src/places.rs
   - src/app.rs
+  - src/app/**
   - .github/workflows/release.yml
 verified: db68506
 status: draft

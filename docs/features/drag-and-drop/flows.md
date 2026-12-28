@@ -3,6 +3,7 @@ title: Arrastrar y soltar — flujos
 owner: Angelbyte96
 sources:
   - src/app.rs
+  - src/app/**
   - src/drag.rs
   - src/ui/dnd.rs
   - src/wayland_dnd.rs

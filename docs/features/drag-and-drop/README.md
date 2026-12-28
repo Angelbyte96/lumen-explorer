@@ -13,6 +13,7 @@ sources:
   - src/ui/sidebar.rs
   - src/ui/tabs.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

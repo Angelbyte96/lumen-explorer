@@ -5,6 +5,7 @@ sources:
   - src/main.rs
   - src/config.rs
   - src/app.rs
+  - src/app/**
   - src/ui/options.rs
   - src/fonts.rs
   - src/appearance.rs
