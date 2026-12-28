@@ -136,5 +136,5 @@ El test `every_schemes_scene_covers_the_window_moves_and_leaves_text_readable` r
    Ctrl+, abre Opciones. Los requisitos están en [Puesta en marcha local](../../operations/local-setup.md#probar-la-interfaz-en-una-sesión-remota).
 6. **Documentación** en el mismo cambio.
 7. **Commit** en inglés y con prefijo: `feat(theme): add the <Nombre> color scheme`. Si hay escena, en un commit aparte.
-8. **Pull request** a `main`. El CI compila y prueba en Windows; se fusiona con el CI en verde.
+8. **Pull request** a `main`. El CI compila y prueba en Windows y en Linux, y pasa clippy; se fusiona con el CI en verde.
 9. **Publicación**, aparte: [Publicación y reversión](../../operations/deploy-and-rollback.md).
