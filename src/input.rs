@@ -74,6 +74,8 @@ pub enum Action {
     NewTab,
     /// Ctrl+W: close the tab on screen (not the last one).
     CloseTab,
+    /// Ctrl+Shift+T: open again the tab closed last.
+    ReopenTab,
     /// Ctrl+Tab / Ctrl+Shift+Tab: the next / previous tab, wrapping around.
     NextTab,
     PrevTab,
@@ -256,6 +258,10 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
         }
         if i.consume_key(Modifiers::COMMAND, Key::D) {
             actions.push(Action::ToggleBookmark);
+        }
+        // Read before Ctrl+T: matching ignores an extra Shift.
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+            actions.push(Action::ReopenTab);
         }
         if i.consume_key(Modifiers::COMMAND, Key::T) {
             actions.push(Action::NewTab);
@@ -624,6 +630,7 @@ mod tests {
     fn ctrl_t_w_and_tab_manage_tabs() {
         let with = |m: Modifiers, k: Key| actions_for(vec![Event::ModifiersChanged(m), key(k, m)]);
         assert_eq!(with(Modifiers::COMMAND, Key::T), [Action::NewTab]);
+        assert_eq!(with(Modifiers::COMMAND | Modifiers::SHIFT, Key::T), [Action::ReopenTab], "and no new tab");
         assert_eq!(with(Modifiers::COMMAND, Key::W), [Action::CloseTab]);
         assert_eq!(with(Modifiers::COMMAND, Key::Tab), [Action::NextTab]);
         assert_eq!(with(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab), [Action::PrevTab]);

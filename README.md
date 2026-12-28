@@ -294,6 +294,7 @@ file shown.
 | Ctrl+B | Show / hide the side panel (also the panel button beside ☰) |
 | Ctrl+T | Open the current folder in a new tab (also the + in the tab bar) |
 | Ctrl+W | Close the tab (also its ×); the last tab stays open |
+| Ctrl+Shift+T | Open the tab closed last again, in its place and with its filter, Ctrl+E, order, view, selected item and Back / Forward; again for the one before, up to 20. If its folder is gone, the nearest one left opens. Lumen forgets them when it closes |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+Shift+A | Open Search Tabs (also the ▾ button left of minimize), a box over the window that lists the open tabs, each with its folder icon, name, compact path (home shown as `~`) and how long ago it was used ("Now", "N min ago", "N h ago", "N d ago"; kept in memory only). The search field ("Search N tabs…") keeps the tabs whose name or path holds every word typed, in any case; ↑/↓ pick a row (starting on the active tab), Enter or a click switches to that tab, Escape (or Ctrl+Shift+A again) closes it; while it is open the list reads no keys |
 | Alt+M | Minimize the window (also the first window button at the right end of the tab row) |

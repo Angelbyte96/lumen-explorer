@@ -112,6 +112,7 @@ sequenceDiagram
 - Una pestaña nueva (`new_tab_at`) hereda orden, ocultos, sistema, tamaño de vista y regla aplicada de la pestaña que la abre (`Tab::new(…, like)`), y lista su carpeta enseguida. `Ctrl+T` elige la carpeta según New Tab Show (`new_tab_folder`: la actual, la personal o la raíz / This PC); el comando «Abrir en pestaña nueva» usa la carpeta elegida.
 - Las pestañas que no están en pantalla no se vigilan ni listan hasta que se eligen. Al arrancar con varias pestañas, solo se lista la activa (`LumenApp::start`).
 - Cerrar la pestaña activa (`close_tab`) muestra la vecina de la derecha, o la izquierda si era la última; la última pestaña que queda no se cierra.
+- `Ctrl+Shift+T` (`reopen_tab`) reabre la última cerrada en su lugar de la barra. `close_tab` guarda de cada una un `ClosedTab`, hasta 20 (`CLOSED_TABS`): carpeta, filtro, carpetas aplanadas, orden, ocultos, vista, historial, rastro de la barra de ruta y nombre del elemento seleccionado, pero no sus entradas, para no retener memoria. La carpeta pasa por la regla de los diseños (`layout_tabs`): si ya no existe se abre el padre más cercano, sin filtro, y se avisa. La lista es de la ventana y no se guarda al cerrar. Las pestañas que reemplaza un diseño no entran en ella.
 - Los destinos de soltar de la barra de pestañas se documentan en [Arrastrar y soltar](../drag-and-drop/README.md).
 
 ## Guardar y cargar un diseño
