@@ -9,6 +9,7 @@ sources:
   - src/ui/path_popup.rs
   - src/ui/tab_search.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

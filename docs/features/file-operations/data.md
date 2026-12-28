@@ -9,6 +9,7 @@ sources:
   - src/ui/confirm.rs
   - src/menu.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

@@ -9,6 +9,7 @@ sources:
   - src/file_manager1.rs
   - src/open_here.rs
   - src/app.rs
+  - src/app/**
   - src/main.rs
   - scripts/install-desktop.sh
   - assets/lumen.desktop

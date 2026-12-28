@@ -14,6 +14,7 @@ sources:
   - src/ui/context_menu.rs
   - src/ui/recycle_view.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

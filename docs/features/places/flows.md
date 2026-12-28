@@ -4,6 +4,7 @@ owner: Angelbyte96
 sources:
   - src/places.rs
   - src/app.rs
+  - src/app/**
   - src/config.rs
   - src/ui/sidebar.rs
   - src/ui/drives_view.rs

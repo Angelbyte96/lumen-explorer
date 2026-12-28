@@ -3,6 +3,7 @@ title: Navegación — modelo de datos
 owner: Angelbyte96
 sources:
   - src/app.rs
+  - src/app/**
   - src/fs/entry.rs
   - src/fs/lister.rs
   - src/fs/count.rs
@@ -124,7 +125,7 @@ Regla (`Filters::allows`): una entrada no oculta siempre se lista; una oculta so
 | `last_elapsed` | `Option<Duration>` | Duración del último listado, mostrada en la barra de estado | — | `apply_listing_at`, `apply_refresh` |
 | `error` | `Option<String>` | Línea de error roja; se borra a los 4 s (`NOTICE_TIME`) | — | listados fallidos y operaciones |
 
-Código: `src/app.rs:View`. `layout_generation` es un contador privado que cambia con cada `rebuild_rows`; sirve para comparar una disposición con otra sin recorrer las filas.
+Código: `src/app/view.rs:View`. `layout_generation` es un contador privado que cambia con cada `rebuild_rows`; sirve para comparar una disposición con otra sin recorrer las filas.
 
 ### `Tab` — lo que guarda cada pestaña
 
@@ -140,7 +141,7 @@ Código: `src/app.rs:View`. `layout_generation` es un contador privado que cambi
 | `look_for` | `Option<(PathBuf, Look)>` | Carpeta cuya regla (o predeterminado) se aplicó y la vista tal como se aplicó o guardó | `LumenApp::apply`, `keep_rule` |
 | `used` | `Instant` | Última vez en pantalla; alimenta «hace N min» de Buscar pestañas; no se guarda | `LumenApp::leave_tab` |
 
-Otros campos de `Tab` (`flattener`, `refresher`, `flat_*`, `reread_*`, `own_ops`) pertenecen al Ctrl+E y se explican en [Búsqueda](../search/data.md). Código: `src/app.rs:Tab`.
+Otros campos de `Tab` (`flattener`, `refresher`, `flat_*`, `reread_*`, `own_ops`) pertenecen al Ctrl+E y se explican en [Búsqueda](../search/data.md). Código: `src/app/tabs.rs:Tab`.
 
 ### `Listing` y `ListError`
 
@@ -182,7 +183,7 @@ Código: `src/ui/tree.rs`.
 | `back` | `Vec<PathBuf>` | Carpetas a las que Atrás vuelve; la última es el destino | sin tope en el código | `History::settle` |
 | `forward` | `Vec<PathBuf>` | Ídem para Adelante; se vacía con una navegación nueva | sin tope en el código | `History::settle` |
 
-Código: `src/app.rs:History`. No se guarda en disco: se pierde al cerrar.
+Código: `src/app/tabs.rs:History`. No se guarda en disco: se pierde al cerrar.
 
 ### Vista por carpeta: `Rule`, `Look`, `Scope`, `ViewSize`
 

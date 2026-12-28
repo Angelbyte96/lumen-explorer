@@ -5,6 +5,7 @@ sources:
   - Cargo.toml
   - src/places.rs
   - src/app.rs
+  - src/app/**
   - src/ui/sidebar.rs
   - src/ui/recycle_view.rs
   - src/recycle_bin.rs

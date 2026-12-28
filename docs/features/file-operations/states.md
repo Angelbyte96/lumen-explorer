@@ -6,6 +6,7 @@ sources:
   - src/fs/ops.rs
   - src/recycle_bin.rs
   - src/app.rs
+  - src/app/**
   - src/ui/confirm.rs
 verified: db68506
 status: current

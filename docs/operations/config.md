@@ -7,6 +7,7 @@ sources:
   - src/crash.rs
   - src/layouts.rs
   - src/app.rs
+  - src/app/**
   - src/apps.rs
   - src/open_here.rs
   - src/i18n/mod.rs

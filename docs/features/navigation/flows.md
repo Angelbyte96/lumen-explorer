@@ -3,6 +3,7 @@ title: Navegación — flujos
 owner: Angelbyte96
 sources:
   - src/app.rs
+  - src/app/**
   - src/fs/lister.rs
   - src/fs/watch.rs
   - src/fs/count.rs

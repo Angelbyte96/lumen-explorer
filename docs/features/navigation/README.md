@@ -22,6 +22,7 @@ sources:
   - src/ui/toolbar.rs
   - src/ui/status_bar.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---
@@ -82,9 +83,9 @@ flowchart TB
 | Componente | Responsabilidad | Código |
 |---|---|---|
 | `LumenApp` | Dueña de todo el estado de la ventana; cada fotograma sondea los listados, la vigilancia y los conteos, lee las teclas y dibuja (`LumenApp::ui`). Decide cuándo navegar, recargar, cambiar de pestaña. | `src/app.rs:LumenApp`, `LumenApp::navigate_as`, `LumenApp::apply` |
-| `Tab` | Lo que cada pestaña guarda por su cuenta: `View`, `History`, `Lister`, `Readers`, tamaño de vista, regla de vista aplicada y estado del Ctrl+E. | `src/app.rs:Tab` |
-| `View` | Datos puros (sin egui ni hilos) de lo que se ve: carpeta actual, entradas, filas visibles, selección, orden, ocultos, árbol desplegado. Se prueba sin interfaz. | `src/app.rs:View` |
-| `History` | Listas atrás/adelante; solo registra listados exitosos (`NavKind` decide cómo). | `src/app.rs:History::settle`, `src/app.rs:NavKind` |
+| `Tab` | Lo que cada pestaña guarda por su cuenta: `View`, `History`, `Lister`, `Readers`, tamaño de vista, regla de vista aplicada y estado del Ctrl+E. | `src/app/tabs.rs:Tab` |
+| `View` | Datos puros (sin egui ni hilos) de lo que se ve: carpeta actual, entradas, filas visibles, selección, orden, ocultos, árbol desplegado. Se prueba sin interfaz. | `src/app/view.rs:View` |
+| `History` | Listas atrás/adelante; solo registra listados exitosos (`NavKind` decide cómo). | `src/app/tabs.rs:History::settle`, `src/app/tabs.rs:NavKind` |
 | `Lister` | Lee y ordena una carpeta en un hilo nuevo; cada petición lleva un id creciente y solo cuenta la más reciente. | `src/fs/lister.rs:Lister`, `read_entries`, `sort_entries` |
 | `Readers` | Igual que `Lister`, pero entrega todos los resultados: lee las carpetas desplegadas de la vista Árbol. | `src/fs/lister.rs:Readers` |
 | `Entry` y filtros | Una fila de la lista (nombre, ruta, tamaño, fecha, oculto, sistema) y la regla de qué entradas se listan (`Filters::allows`). | `src/fs/entry.rs:Entry`, `Filters` |
@@ -117,7 +118,7 @@ flowchart TB
 
 ## Preguntas abiertas
 
-- ¿Hay un tope deseado para el historial atrás/adelante? `History` usa dos `Vec` sin límite (`src/app.rs:History`). TBD (owner: Angelbyte96).
+- ¿Hay un tope deseado para el historial atrás/adelante? `History` usa dos `Vec` sin límite (`src/app/tabs.rs:History`). TBD (owner: Angelbyte96).
 - ¿Hay un tope deseado para el número de pestañas? No hay ninguno en `LumenApp::new_tab_at`. TBD (owner: Angelbyte96).
 
 ## Véase también

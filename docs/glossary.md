@@ -38,11 +38,11 @@ Los términos con los que Lumen nombra lo que hace, en orden alfabético. La col
 | Entrada reciclada | Elemento de la Papelera de reciclaje de Windows, con su registro `$I` y su contenido `$R` | Papelera de Linux | `src/recycle_bin.rs:Recycled`, `Info` | [Lugares](features/places/README.md) |
 | Familias curadas | Familias de fuentes que cada lista de fuentes ofrece primero (como máximo 10) | Catalogue, que son todas las instaladas | `src/fonts.rs:UI_FAMILIES`, `CURATED_LIMIT` | [Opciones](features/options/README.md) |
 | FileManager1 | Servicio D-Bus `org.freedesktop.FileManager1` por el que «Mostrar en carpeta» de otras aplicaciones abre Lumen con el archivo seleccionado | Portal de documentos | `src/file_manager1.rs` | [Lumen Setup](features/setup/README.md) |
-| Filtro | Texto escrito en la carpeta que deja visibles solo las filas cuyo nombre contiene todas las palabras | Salto rápido, que busca fuera de la carpeta abierta | `src/app.rs:View.filter`, `visible_rows` | [Búsqueda](features/search/README.md) |
+| Filtro | Texto escrito en la carpeta que deja visibles solo las filas cuyo nombre contiene todas las palabras | Salto rápido, que busca fuera de la carpeta abierta | `src/app/view.rs:View.filter`, `visible_rows` | [Búsqueda](features/search/README.md) |
 | Glass look | Controles y ventanas con marco semitransparente y esquinas más redondas | Palette, que es el juego de colores de un esquema | `src/ui/theme.rs:glass` | [Opciones](features/options/README.md) |
 | glow | Backend OpenGL de `eframe`, elegido en lugar de `wgpu` porque el binario es mucho más pequeño | Lumen patch, que es el cambio en `egui-winit` | `Cargo.toml` (`eframe` sin `default-features`, con `glow`) | [ADR 0001](adr/0001-glow-opengl-backend-instead-of-wgpu.md) |
 | hand_off | Pasar el arrastre al compositor (Wayland) o a Windows y cerrar el ciclo en la interfaz | Outside, que es el arrastre que llega | `src/ui/dnd.rs:hand_off`, `end_hand_off` | [Arrastrar y soltar](features/drag-and-drop/README.md) |
-| Historial | Listas atrás y adelante de cada pestaña, solo en memoria | Recents | `src/app.rs:History` | [Navegación](features/navigation/README.md) |
+| Historial | Listas atrás y adelante de cada pestaña, solo en memoria | Recents | `src/app/tabs.rs:History` | [Navegación](features/navigation/README.md) |
 | Índice (del salto rápido) | Lista en memoria de todo lo que hay bajo las raíces, rastreada en segundo plano y nunca guardada en disco | Listado, que es la lectura de una carpeta | `src/fs/index.rs:Index` | [Búsqueda](features/search/README.md) |
 | INSTALL_HELD | Retención de Install en Windows mientras el `.exe` no esté firmado; vale `cfg!(windows)` | Interruptores, que sí se pueden cambiar (por script) | `src/setup/mod.rs:INSTALL_HELD` | [Lumen Setup](features/setup/README.md) |
 | Interruptores (Switches) | Las cuatro integraciones de Setup: acceso en el escritorio, valor por defecto para carpetas, entradas de clic derecho y `PATH` | Registro de instalación, que apunta dónde y qué versión se instaló | `src/setup/mod.rs:Switches` | [Lumen Setup](features/setup/README.md) |
@@ -57,7 +57,7 @@ Los términos con los que Lumen nombra lo que hace, en orden alfabético. La col
 | mode_for | Qué haría soltar sobre una carpeta: copiar, mover o rechazarlo | Keys, que son los modificadores que lo deciden | `src/drag.rs:Drag::mode_for` | [Arrastrar y soltar](features/drag-and-drop/README.md) |
 | Modo filtro | Ctrl+F: las letras van al filtro aunque «Character Key Action» diga seleccionar | Select Typed Item | `src/app.rs:filter_mode` | [Búsqueda](features/search/README.md) |
 | Mount / Disk | Punto de montaje y su unidad, con uso y tamaño, en la sección Storage | Place, que es una ruta fija del panel | `src/places.rs:Mount`, `Disk` | [Lugares](features/places/README.md) |
-| NavKind | Cómo empezó un listado: `New`, `Back`, `Forward` o `Refresh` | Historial, que encadena los listados | `src/app.rs:NavKind` | [Navegación](features/navigation/README.md) |
+| NavKind | Cómo empezó un listado: `New`, `Back`, `Forward` o `Refresh` | Historial, que encadena los listados | `src/app/tabs.rs:NavKind` | [Navegación](features/navigation/README.md) |
 | OFFERED | Tipos MIME que Wayland ofrece al soltar fuera de la ventana | Content, que es lo que muestra la vista previa | `src/wayland_dnd.rs:OFFERED` | [Arrastrar y soltar](features/drag-and-drop/README.md) |
 | Open With | Submenú con las aplicaciones registradas para el tipo de archivo; solo Linux, vía `gio launch` | Abrir con la aplicación por defecto (Enter) | `src/apps.rs:apps_for`, `menu.rs:Command::OpenWith` | [Operaciones de archivos](features/file-operations/README.md) |
 | Send with Tailscale | Submenú que envía los archivos seleccionados a un dispositivo de la tailnet (Taildrop); solo Linux | Recibir archivos, que Lumen no hace | `src/tailscale.rs`, `menu.rs:send_items` | [Operaciones de archivos](features/file-operations/README.md) |
@@ -70,7 +70,7 @@ Los términos con los que Lumen nombra lo que hace, en orden alfabético. La col
 | Papelera de reciclaje | Papelera de Windows, con una vista propia que lee `$Recycle.Bin` | Papelera de Linux | `src/recycle_bin.rs`, `places.rs:RECYCLE_BIN`, `src/ui/recycle_view.rs` | [Lugares](features/places/README.md) |
 | Peek | Lo que asoma de una carpeta en su miniatura: el primer archivo, solo carpetas o nada | Miniatura de un archivo | `src/fs/thumbs.rs:Peek`, `src/ui/thumbnails.rs:Held` | [Previsualizaciones](features/previews/README.md) |
 | Pegado por lotes | Pegado de varias entradas, ejecutadas una por una como trabajos | Plan de pegado | `src/app.rs:Batch`, `start_batch`, `next_paste` | [Operaciones de archivos](features/file-operations/README.md) |
-| Pestaña (Tab) | Unidad de trabajo con su carpeta, historial, filtro y selección | Ventana, que contiene las pestañas | `src/app.rs:Tab` | [Navegación](features/navigation/README.md) |
+| Pestaña (Tab) | Unidad de trabajo con su carpeta, historial, filtro y selección | Ventana, que contiene las pestañas | `src/app/tabs.rs:Tab` | [Navegación](features/navigation/README.md) |
 | Picture | Píxeles RGBA ya decodificados, con su tamaño original | Content | `src/fs/preview.rs:Picture` | [Previsualizaciones](features/previews/README.md) |
 | Place | Fila de la sección Places del panel lateral: carpeta personal, descargas y demás rutas fijas | Mount / Disk | `src/places.rs:Place` | [Lugares](features/places/README.md) |
 | Plan de pegado | Decisión previa de dónde cae un pegado, calculada sin tocar el disco | Trabajo de transferencia | `src/fs/transfer.rs:Plan` | [Operaciones de archivos](features/file-operations/README.md) |
@@ -103,7 +103,7 @@ Los términos con los que Lumen nombra lo que hace, en orden alfabético. La col
 | Visitas | Puntuación de las carpetas visitadas: cada visita suma uno y decae a la mitad cada 14 días, hasta 200 carpetas | Recents | `src/places.rs:Visits`, `VISIT_HALF_LIFE`, `VISIT_LIMIT` | [Lugares](features/places/README.md) |
 | Vista Árbol | Vista que muestra el contenido de una carpeta sin entrar en ella | Vista plana | `src/ui/tree.rs:Tree` | [Navegación](features/navigation/README.md) |
 | Vista guardada (regla) | Vista y orden guardados de una carpeta, sola (`Folder`) o junto con sus subcarpetas (`Tree`) | Control de tamaño de vista | `src/folder_views.rs:Rule`, `Scope` | [Navegación](features/navigation/README.md) |
-| Vista plana (Toggle Subfolders) | Ctrl+E: una sola lista con todo lo que hay bajo las carpetas, hasta el fondo | Vista Árbol | `src/app.rs:View.flat`, `src/fs/flat.rs:walk` | [Búsqueda](features/search/README.md) |
+| Vista plana (Toggle Subfolders) | Ctrl+E: una sola lista con todo lo que hay bajo las carpetas, hasta el fondo | Vista Árbol | `src/app/view.rs:View.flat`, `src/fs/flat.rs:walk` | [Búsqueda](features/search/README.md) |
 
 ## Open questions
 

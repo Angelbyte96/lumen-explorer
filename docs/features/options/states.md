@@ -6,6 +6,7 @@ sources:
   - src/fonts.rs
   - src/config.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

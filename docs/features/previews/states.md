@@ -8,6 +8,7 @@ sources:
   - src/ui/preview.rs
   - src/ui/thumbnails.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---

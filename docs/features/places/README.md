@@ -11,6 +11,7 @@ sources:
   - src/shell_menu.rs
   - src/config.rs
   - src/app.rs
+  - src/app/**
 verified: db68506
 status: current
 ---
