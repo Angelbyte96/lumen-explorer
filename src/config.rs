@@ -6,7 +6,7 @@
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use crate::appearance::{Appearance, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
+use crate::appearance::{Appearance, BackdropMotion, FONT_SIZES, INSPECTOR_FONT_SIZES, InspectorLayout, SPACINGS};
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::i18n::Language;
 use crate::app::{Sort, SortColumn};
@@ -124,6 +124,7 @@ impl Config {
                 "spacing" => config.appearance.spacing = parse_range(value, SPACINGS).unwrap_or(config.appearance.spacing),
                 "round_corners" => config.appearance.round_corners = parse_bool(value).unwrap_or(config.appearance.round_corners),
                 "animations" => config.appearance.animations = parse_bool(value).unwrap_or(config.appearance.animations),
+                "backdrop_motion" => config.appearance.backdrop_motion = BackdropMotion::from_id(value).unwrap_or(config.appearance.backdrop_motion),
                 "animated_backdrop" => config.appearance.animated_backdrop = parse_bool(value).unwrap_or(config.appearance.animated_backdrop),
                 "show_tooltips" => config.appearance.tooltips = parse_bool(value).unwrap_or(config.appearance.tooltips),
                 "font" => config.appearance.fonts.ui = parse_family(value),
@@ -253,6 +254,9 @@ impl Config {
         }
         if appearance.animated_backdrop != default.animated_backdrop {
             text += &format!("animated_backdrop = {}\n", appearance.animated_backdrop);
+        }
+        if appearance.backdrop_motion != default.backdrop_motion {
+            text += &format!("backdrop_motion = {}\n", appearance.backdrop_motion.id());
         }
         for path in self.bookmarks.iter().filter_map(|p| one_line(p)) {
             text += &format!("bookmark = {path}\n");
@@ -386,6 +390,9 @@ impl Config {
         }
         if was.animated_backdrop != now.animated_backdrop {
             kept.animated_backdrop = now.animated_backdrop;
+        }
+        if was.backdrop_motion != now.backdrop_motion {
+            kept.backdrop_motion = now.backdrop_motion;
         }
         if was.tooltips != now.tooltips {
             kept.tooltips = now.tooltips;
@@ -731,6 +738,7 @@ mod tests {
                 round_corners: false,
                 animations: false,
                 animated_backdrop: true,
+                backdrop_motion: BackdropMotion::Calm,
                 tooltips: false,
                 fonts: Fonts { ui: Some("DejaVu Sans".to_owned()), inspector: Some("Hack".to_owned()) },
                 custom_fonts: vec!["Zeta Sans".to_owned()],
@@ -774,6 +782,27 @@ mod tests {
         let merged = Config::merge(&disk, &before, &here).appearance;
         assert_eq!(merged, Appearance { font_size: 14, spacing: 9, tooltips: false, ..Appearance::default() });
         assert_eq!(Config::merge(&disk, &before, &before).appearance, disk.appearance, "nothing changed here: the other window's stays");
+    }
+
+    #[test]
+    fn the_backdrops_motion_is_kept_as_a_word_and_merged() {
+        assert!(!Config::default().to_text().contains("backdrop_motion"), "the default: no line");
+        for (motion, word) in BackdropMotion::ALL.into_iter().zip(["fluid", "smooth", "calm", "still"]) {
+            let config = Config { appearance: Appearance { backdrop_motion: motion, ..Appearance::default() }, ..Config::default() };
+            assert_eq!(Config::parse(&config.to_text()).appearance.backdrop_motion, motion);
+            assert_eq!(Config::parse(&format!("backdrop_motion = {word}\n")).appearance.backdrop_motion, motion);
+        }
+        assert_eq!(Config::parse("backdrop_motion = fast\n").appearance.backdrop_motion, BackdropMotion::Smooth, "a broken value keeps the default");
+        let before = Appearance::default();
+        let here = Appearance { backdrop_motion: BackdropMotion::Fluid, ..before.clone() };
+        let disk = Appearance { spacing: 9, ..before.clone() };
+        let config = |appearance: &Appearance| Config { appearance: appearance.clone(), ..Config::default() };
+        // Changed here while another window changed the spacing, and the other way round.
+        let both = Appearance { spacing: 9, backdrop_motion: BackdropMotion::Fluid, ..before.clone() };
+        for (mine, theirs) in [(&here, &disk), (&disk, &here)] {
+            let merged = Config::merge(&config(theirs), &config(&before), &config(mine));
+            assert_eq!(merged.appearance, both);
+        }
     }
 
     #[test]

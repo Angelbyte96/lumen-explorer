@@ -2,6 +2,8 @@
 
 use eframe::egui::{self, Color32, Visuals};
 
+use super::backdrop::Scene;
+
 /// The highlight: selected rows, the hovered menu line, a confirming button.
 pub fn accent(visuals: &Visuals) -> Color32 {
     visuals.selection.bg_fill
@@ -12,7 +14,7 @@ pub fn row_hover(visuals: &Visuals) -> Color32 {
     on_panel(visuals, accent(visuals).gamma_multiply(ROW_HOVER_OPACITY))
 }
 
-/// Panels over Aurora's moving sky (`crate::ui::backdrop`) mark themselves
+/// Panels over a scheme's moving scene (`crate::ui::backdrop`) mark themselves
 /// with this stripe: the plain panel's stripes and tabs, see-through.
 pub const SKY_STRIPE: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 
@@ -229,6 +231,15 @@ impl Scheme {
             Scheme::Gentleman => "Gentleman",
             Scheme::Space => "Space",
             Scheme::Aurora => "Aurora",
+        }
+    }
+
+    /// The picture that moves behind its panels with Animated Backdrop on, for
+    /// the schemes that have one.
+    pub fn scene(self) -> Option<Scene> {
+        match self {
+            Scheme::Aurora => Some(Scene::Aurora),
+            _ => None,
         }
     }
 

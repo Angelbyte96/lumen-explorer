@@ -1,11 +1,13 @@
-//! Aurora's animated backdrop (Options > Animated Backdrop): Gentle Shell's
-//! moving sky painted once behind the panels, which turn see-through. The
-//! scene is upstream's `crates/app/themes/scenes/aurora.js`, built as one
-//! mesh: the sky, the stars, three curtains, the horizon's glow and, last,
-//! the veil with the panels' tint in it.
+//! The animated backdrop (Options > Animated Backdrop) of the schemes that
+//! have a [`Scene`] (`Scheme::scene`): a moving picture painted once behind the
+//! panels, which turn see-through. Each picture is one mesh: the scene and,
+//! last, the veil with the panels' tint in it. To add one, see
+//! `docs/features/options/new-scheme.md`.
 //!
-//! It moves only in a focused, shown window with Animations on; otherwise the
-//! last picture stays and no frame is asked for.
+//! It moves at the rate chosen in Backdrop Motion, and only in a focused, shown
+//! window in use, with Animations on; otherwise the last picture stays and no
+//! frame is asked for. On battery it moves at Calm at most, and while saving
+//! power not at all.
 
 use std::f32::consts::TAU;
 use std::sync::Arc;
@@ -13,8 +15,12 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect};
 
-/// How often the scene moves, in frames a second.
-pub const FPS: f64 = 24.0;
+use crate::appearance::BackdropMotion;
+use crate::power::{self, Power};
+
+/// How long without a key or the pointer, in seconds, before the scene rests:
+/// nobody is watching it.
+const IDLE: f64 = 120.0;
 /// How much of the panel colour lies over the scene, across the whole window:
 /// enough for body text to reach 4.5:1 over the brightest the scene can be.
 /// Highlighted rows are solid over it (see `theme::SKY_STRIPE`).
@@ -87,14 +93,36 @@ fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) 
     }
 }
 
-/// The scene at second `t` filling `rect`, under the panels' tint of `bg`.
-/// Nothing for a rect with no area.
-fn scene(rect: Rect, t: f64, bg: Color32) -> Mesh {
-    let mut mesh = Mesh::default();
-    let (w, h) = (rect.width(), rect.height());
-    if !(rect.is_finite() && w > 0.0 && h > 0.0) {
-        return mesh;
+/// What moves behind the panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    Aurora,
+}
+
+impl Scene {
+    /// Paints the scene at second `t` over the whole `rect`, which has an area.
+    fn paint(self, mesh: &mut Mesh, rect: Rect, t: f64) {
+        match self {
+            Scene::Aurora => aurora(mesh, rect, t),
+        }
     }
+}
+
+/// `scene` at second `t` filling `rect`, under the panels' tint of `bg`.
+/// Nothing for a rect with no area.
+fn picture(scene: Scene, rect: Rect, t: f64, bg: Color32) -> Mesh {
+    let mut mesh = Mesh::default();
+    if rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0 {
+        scene.paint(&mut mesh, rect, t);
+        veil(&mut mesh, rect, bg);
+    }
+    mesh
+}
+
+/// Gentle Shell's Aurora (upstream's `crates/app/themes/scenes/aurora.js`): the
+/// sky, the stars, three curtains and the horizon's glow.
+fn aurora(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let (w, h) = (rect.width(), rect.height());
     let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
 
     for x in [0.0, w] {
@@ -102,14 +130,14 @@ fn scene(rect: Rect, t: f64, bg: Color32) -> Mesh {
             mesh.colored_vertex(at(x, h * row as f32 / 2.0), colour);
         }
     }
-    join(&mut mesh, 0, 2, 3);
+    join(mesh, 0, 2, 3);
 
     for i in 0..STARS {
         let centre = at(hash(i, 1, 0) as f32 * w, hash(i, 2, 0) as f32 * h * 0.7);
         let radius = 0.6 + hash(i, 4, 0) as f32 * 1.1;
         let twinkle = 0.5 + 0.5 * (t * (0.8 + hash(i, 3, 0) * 2.0) + f64::from(i)).sin();
         let alpha = STAR_ALPHA * (0.35 + 0.65 * twinkle as f32);
-        fan(&mut mesh, centre, radius * STAR_SPREAD, STAR_SIDES, STAR_COLOR.gamma_multiply(alpha));
+        fan(mesh, centre, radius * STAR_SPREAD, STAR_SIDES, STAR_COLOR.gamma_multiply(alpha));
     }
 
     // Upstream draws strips of 2 * step every step; one smooth strip has the
@@ -130,13 +158,17 @@ fn scene(rect: Rect, t: f64, bg: Color32) -> Mesh {
             mesh.colored_vertex(at(x, top), colour.gamma_multiply(1.0 - (1.0 - a) * (1.0 - a)));
             mesh.colored_vertex(at(x, top + len), Color32::TRANSPARENT);
         }
-        join(&mut mesh, base, samples, 3);
+        join(mesh, base, samples, 3);
     }
 
     let centre = at(w * (0.5 + 0.4 * (t * 0.05).sin() as f32), h * 0.95);
-    fan(&mut mesh, centre, w.max(h) * 0.35, GLOW_SIDES, GLOW_COLOR.gamma_multiply(GLOW_ALPHA));
+    fan(mesh, centre, w.max(h) * 0.35, GLOW_SIDES, GLOW_COLOR.gamma_multiply(GLOW_ALPHA));
+}
 
-    // The veil and the panels' tint as one layer of the panel colour.
+/// The veil and the panels' tint over a scene, as one layer of the panel colour `bg`.
+fn veil(mesh: &mut Mesh, rect: Rect, bg: Color32) {
+    let (w, h) = (rect.width(), rect.height());
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
     let shoulder = |from: f32| (0..=VEIL_STEPS).map(move |n| from + 0.26 * f32::from(n) / f32::from(VEIL_STEPS));
     let columns = [0.0].into_iter().chain(shoulder(0.10)).chain(shoulder(0.64)).chain([1.0]);
     let base = mesh.vertices.len() as u32;
@@ -147,15 +179,14 @@ fn scene(rect: Rect, t: f64, bg: Color32) -> Mesh {
         mesh.colored_vertex(at(u * w, h), colour);
         count += 1;
     }
-    join(&mut mesh, base, count, 2);
-    mesh
+    join(mesh, base, count, 2);
 }
 
 /// The longest a pass moves the scene, so a long wait does not make it jump.
 const LONGEST_STEP: f64 = 0.25;
 
-/// What a picture was built for: the tick, the window and the panel colour.
-type Picture = (u64, Rect, Color32);
+/// What a picture was built for: the scene's second, the scene, the window and the panel colour.
+type Picture = (f64, Scene, Rect, Color32);
 
 /// The backdrop's clock and its last picture.
 #[derive(Default)]
@@ -165,42 +196,56 @@ pub struct Backdrop {
     /// egui's time at the last pass that moved it; None while still.
     last: Option<f64>,
     cache: Option<(Picture, Arc<Mesh>)>,
+    /// egui's time at the last input.
+    touched: f64,
+    power: power::Watch,
 }
 
 impl Backdrop {
-    /// Paints the backdrop behind `ui`, the window's root, while `on`; call it
-    /// each pass before the panels. It tells them (see [`panel_frame`]) whether
-    /// they are see-through.
-    pub fn show(&mut self, ui: &mut egui::Ui, on: bool, animations: bool) {
+    /// Paints `scene` behind `ui`, the window's root, moving as chosen; None
+    /// while the backdrop is off. Call it each pass before the panels: it tells
+    /// them (see [`panel_frame`]) whether they are see-through.
+    pub fn show(&mut self, ui: &mut egui::Ui, scene: Option<(Scene, BackdropMotion)>, animations: bool) {
         let ctx = ui.ctx().clone();
-        ctx.data_mut(|d| d.insert_temp(shown_id(), on));
-        if !on {
+        ctx.data_mut(|d| d.insert_temp(shown_id(), scene.is_some()));
+        let (now, predicted, input) = ctx.input(|i| (i.time, i.predicted_dt, !i.raw.events.is_empty()));
+        if input {
+            self.touched = now;
+        }
+        let Some((scene, chosen)) = scene else {
             self.pause();
             return;
+        };
+        let mut fps = None;
+        if chosen != BackdropMotion::Still && now - self.touched < IDLE && running(&ctx, animations) {
+            fps = eased(chosen, self.power.now(&ctx, now)).fps();
+            if fps.is_none() {
+                // Saving power: look again whether it still is.
+                ctx.request_repaint_after(power::POLL);
+            }
         }
-        if running(&ctx, animations) {
-            let (now, predicted) = ctx.input(|i| (i.time, i.predicted_dt));
+        if let Some(fps) = fps {
             // egui takes its predicted frame time off the delay: given back, so
             // the pass does not come before its tick and have to ask again.
             let predicted = Duration::try_from_secs_f32(predicted).unwrap_or_default();
-            ctx.request_repaint_after(self.advance(now) + predicted + Duration::from_millis(1));
+            ctx.request_repaint_after(self.advance(now, fps) + predicted + Duration::from_millis(1));
         } else {
             self.pause();
         }
         let visuals = ui.visuals();
-        let mesh = self.mesh(ui.max_rect(), visuals.panel_fill);
+        let mesh = self.mesh(scene, ui.max_rect(), visuals.panel_fill, fps);
         ui.painter().add(egui::Shape::Mesh(mesh));
         // Stripes and tabs as strong as on the plain panel, without hiding the sky.
         ui.visuals_mut().faint_bg_color = crate::ui::theme::SKY_STRIPE;
     }
 
     /// Moves the clock to egui's time `now`; returns how long the current tick
-    /// still lasts.
-    fn advance(&mut self, now: f64) -> Duration {
+    /// of `fps` still lasts.
+    fn advance(&mut self, now: f64, fps: f64) -> Duration {
         if let Some(last) = self.last.replace(now) {
             self.clock += (now - last).clamp(0.0, LONGEST_STEP);
         }
-        let next = ((self.clock * FPS).floor() + 1.0) / FPS;
+        let next = ((self.clock * fps).floor() + 1.0) / fps;
         Duration::from_secs_f64((next - self.clock).max(0.0))
     }
 
@@ -209,15 +254,19 @@ impl Backdrop {
         self.last = None;
     }
 
-    /// The picture for the clock's tick, built again only for a new tick, size
-    /// or colour.
-    fn mesh(&mut self, rect: Rect, bg: Color32) -> Arc<Mesh> {
-        let tick = (self.clock * FPS).floor() as u64;
-        let wanted = (tick, rect, bg);
+    /// The picture for the clock's tick of `fps`, or the last one's while still
+    /// (None); built again only for a new tick, size or colour.
+    fn mesh(&mut self, scene: Scene, rect: Rect, bg: Color32, fps: Option<f64>) -> Arc<Mesh> {
+        let second = match (fps, &self.cache) {
+            (Some(fps), _) => (self.clock * fps).floor() / fps,
+            (None, Some(((second, ..), _))) => *second,
+            (None, None) => self.clock,
+        };
+        let wanted = (second, scene, rect, bg);
         match &self.cache {
             Some((built, mesh)) if *built == wanted => mesh.clone(),
             _ => {
-                let mesh = Arc::new(scene(rect, tick as f64 / FPS, bg));
+                let mesh = Arc::new(picture(scene, rect, second, bg));
                 self.cache = Some((wanted, mesh.clone()));
                 mesh
             }
@@ -225,7 +274,16 @@ impl Backdrop {
     }
 }
 
-/// Whether the scene moves: Animations on, in a focused window that is neither
+/// The motion the power state leaves of the chosen one, as in Gentle Shell.
+fn eased(motion: BackdropMotion, power: Power) -> BackdropMotion {
+    match (motion, power) {
+        (_, Power::Saving) => BackdropMotion::Still,
+        (BackdropMotion::Fluid | BackdropMotion::Smooth, Power::Battery) => BackdropMotion::Calm,
+        (motion, _) => motion,
+    }
+}
+
+/// Whether the window lets the scene move: Animations on, in a focused window that is neither
 /// minimized nor hidden.
 fn running(ctx: &egui::Context, animations: bool) -> bool {
     animations && ctx.input(|i| i.focused && i.viewport().minimized != Some(true) && i.viewport().occluded != Some(true))
@@ -250,6 +308,8 @@ mod tests {
     use super::*;
     use crate::ui::theme::{Scheme, contrast, SKY_STRIPE, lit_fill, over, row_hover, row_picked};
     use egui::{pos2, vec2};
+
+    const FPS: f64 = 20.0;
 
     fn bg() -> Color32 {
         Scheme::Aurora.visuals(egui::Theme::Dark).panel_fill
@@ -278,7 +338,7 @@ mod tests {
         for (w, h) in sizes {
             let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, h));
             for t in [0.0, 1.5, 3600.0] {
-                let mesh = scene(rect, t, bg());
+                let mesh = picture(Scene::Aurora, rect, t, bg());
                 assert!(mesh.is_valid() && !mesh.indices.is_empty(), "{w}x{h}");
                 assert!(mesh.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()), "{w}x{h}");
                 assert!(mesh.calc_bounds().contains_rect(rect), "{w}x{h}: {:?}", mesh.calc_bounds());
@@ -286,7 +346,7 @@ mod tests {
             }
         }
         for empty in [Rect::NOTHING, Rect::ZERO, Rect::EVERYTHING, Rect::from_min_size(pos2(5.0, 5.0), vec2(0.0, 100.0)), Rect::from_min_size(pos2(5.0, 5.0), vec2(100.0, -1.0))] {
-            assert!(scene(empty, 1.0, bg()).is_empty(), "{empty:?}");
+            assert!(picture(Scene::Aurora, empty, 1.0, bg()).is_empty(), "{empty:?}");
         }
     }
 
@@ -298,7 +358,7 @@ mod tests {
             assert!((veil_alpha(u) - share * VEIL_PEAK).abs() < 1e-4, "at {u}: {}", veil_alpha(u));
         }
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
-        let mesh = scene(rect, 0.0, bg());
+        let mesh = picture(Scene::Aurora, rect, 0.0, bg());
         for (y, colour) in [(0.0, SKY[0]), (300.0, SKY[1]), (600.0, SKY[2])] {
             assert!(mesh.vertices.iter().any(|v| v.pos == pos2(0.0, y) && v.color == colour), "the sky at {y}");
         }
@@ -313,7 +373,7 @@ mod tests {
     fn the_stars_and_curtains_follow_upstreams_formulas() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1080.0, 600.0));
         let t = 2.0_f64;
-        let mesh = scene(rect, t, bg());
+        let mesh = picture(Scene::Aurora, rect, t, bg());
         // The third star.
         let at = pos2((hash(2, 1, 0) * 1080.0) as f32, (hash(2, 2, 0) * 600.0 * 0.7) as f32);
         let alpha = 0.55 * (0.35 + 0.65 * (0.5 + 0.5 * (t * (0.8 + hash(2, 3, 0) * 2.0) + 2.0).sin()));
@@ -340,32 +400,32 @@ mod tests {
     fn a_tick_draws_the_scene_once() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
         let mut backdrop = Backdrop::default();
-        backdrop.advance(10.0);
-        let first = backdrop.mesh(rect, bg());
-        backdrop.advance(10.0 + 0.5 / FPS);
-        assert!(Arc::ptr_eq(&first, &backdrop.mesh(rect, bg())), "the same tick: the same mesh");
-        backdrop.advance(10.0 + 1.5 / FPS);
-        let next = backdrop.mesh(rect, bg());
+        backdrop.advance(10.0, FPS);
+        let first = backdrop.mesh(Scene::Aurora, rect, bg(), Some(FPS));
+        backdrop.advance(10.0 + 0.5 / FPS, FPS);
+        assert!(Arc::ptr_eq(&first, &backdrop.mesh(Scene::Aurora, rect, bg(), Some(FPS))), "the same tick: the same mesh");
+        backdrop.advance(10.0 + 1.5 / FPS, FPS);
+        let next = backdrop.mesh(Scene::Aurora, rect, bg(), Some(FPS));
         assert!(!Arc::ptr_eq(&first, &next) && *first != *next, "a new tick moves it");
-        let smaller = backdrop.mesh(rect.shrink(10.0), bg());
+        let smaller = backdrop.mesh(Scene::Aurora, rect.shrink(10.0), bg(), Some(FPS));
         assert!(!Arc::ptr_eq(&next, &smaller), "a new size builds it again");
-        assert!(!Arc::ptr_eq(&smaller, &backdrop.mesh(rect.shrink(10.0), Color32::RED)), "and a new colour");
+        assert!(!Arc::ptr_eq(&smaller, &backdrop.mesh(Scene::Aurora, rect.shrink(10.0), Color32::RED, Some(FPS))), "and a new colour");
     }
 
     #[test]
     fn the_clock_runs_only_between_running_passes_and_never_jumps() {
         let mut backdrop = Backdrop::default();
         let tick = 1.0 / FPS;
-        let wait = backdrop.advance(100.0);
+        let wait = backdrop.advance(100.0, FPS);
         assert_eq!(backdrop.clock, 0.0, "the first pass starts where it was");
         assert!((wait.as_secs_f64() - tick).abs() < 1e-6, "{wait:?}");
-        let wait = backdrop.advance(100.0 + tick / 4.0);
+        let wait = backdrop.advance(100.0 + tick / 4.0, FPS);
         assert!((backdrop.clock - tick / 4.0).abs() < 1e-9);
         assert!((wait.as_secs_f64() - tick * 0.75).abs() < 1e-6, "what is left of the tick: {wait:?}");
         backdrop.pause();
-        backdrop.advance(100.0 + 0.2);
+        backdrop.advance(100.0 + 0.2, FPS);
         assert!((backdrop.clock - tick / 4.0).abs() < 1e-9, "no time passed while paused");
-        backdrop.advance(500.0);
+        backdrop.advance(500.0, FPS);
         assert!((backdrop.clock - tick / 4.0 - 0.25).abs() < 1e-9, "a long gap counts as a quarter second");
     }
 
@@ -385,6 +445,126 @@ mod tests {
         assert!(!asked(true, true, false, true), "minimized");
         assert!(!asked(true, false, true, true), "hidden");
         assert!(!asked(true, false, false, false), "Animations off");
+    }
+
+    /// The delay a focused window's pass at `time` with `events` asks for.
+    fn pass(ctx: &egui::Context, backdrop: &mut Backdrop, motion: BackdropMotion, time: f64, events: Vec<egui::Event>) -> Duration {
+        let input = egui::RawInput { time: Some(time), focused: true, events, ..Default::default() };
+        let mut output = ctx.run_ui(input, |ui| backdrop.show(ui, Some((Scene::Aurora, motion)), true));
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn each_motion_draws_at_its_rate_and_still_never_asks_for_a_frame() {
+        assert_eq!(BackdropMotion::ALL.map(BackdropMotion::fps), [Some(60.0), Some(20.0), Some(12.0), None]);
+        for motion in BackdropMotion::ALL {
+            let (ctx, mut backdrop) = (egui::Context::default(), Backdrop::default());
+            for n in 0..5 {
+                pass(&ctx, &mut backdrop, motion, 1.0 + f64::from(n) * 0.001, vec![]);
+            }
+            let clock = backdrop.clock;
+            let delay = pass(&ctx, &mut backdrop, motion, 1.005, vec![]);
+            match motion.fps() {
+                Some(fps) => {
+                    assert!(backdrop.clock > clock, "{motion:?} moves");
+                    let left = 1.0 / fps - backdrop.clock;
+                    assert!((delay.as_secs_f64() - left - 0.001).abs() < 0.002, "{motion:?}: {delay:?}, {left} left of its tick");
+                }
+                None => assert!(backdrop.clock == 0.0 && delay > Duration::from_secs(3600), "{motion:?}: {delay:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn it_rests_after_two_minutes_without_input_and_moves_again_at_the_next() {
+        let (ctx, mut backdrop) = (egui::Context::default(), Backdrop::default());
+        let touch = || vec![egui::Event::PointerMoved(pos2(5.0, 5.0))];
+        pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 10.0, touch());
+        pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 129.8, vec![]);
+        pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 129.9, vec![]);
+        let clock = backdrop.clock;
+        assert!(clock > 0.0);
+        for n in 0..5 {
+            pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 130.0 + f64::from(n) * 0.1, vec![]);
+        }
+        assert_eq!(backdrop.clock, clock, "resting");
+        assert!(pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 131.0, vec![]) > Duration::from_secs(3600), "and no frame asked for");
+        pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 140.0, touch());
+        pass(&ctx, &mut backdrop, BackdropMotion::Smooth, 140.1, vec![]);
+        assert!(backdrop.clock > clock, "touched: it moves");
+    }
+
+    #[test]
+    fn a_battery_slows_it_to_calm_and_saving_power_holds_it_still() {
+        use BackdropMotion::{Calm, Fluid, Smooth, Still};
+        let all = BackdropMotion::ALL;
+        assert_eq!(all.map(|m| eased(m, Power::Plugged)), all);
+        assert_eq!([Fluid, Smooth, Calm, Still].map(|m| eased(m, Power::Battery)), [Calm, Calm, Calm, Still]);
+        assert_eq!(all.map(|m| eased(m, Power::Saving)), [Still; 4]);
+        let (ctx, mut backdrop) = (egui::Context::default(), Backdrop::default());
+        backdrop.power.set(Power::Saving);
+        for n in 0..5 {
+            pass(&ctx, &mut backdrop, Fluid, 1.0 + f64::from(n) * 0.1, vec![]);
+        }
+        let delay = pass(&ctx, &mut backdrop, Fluid, 1.6, vec![]);
+        assert!(backdrop.clock == 0.0 && delay > Duration::from_secs(15) && delay <= power::POLL, "looked at again: {delay:?}");
+    }
+
+    #[test]
+    fn stopping_keeps_the_picture_on_view() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut backdrop = Backdrop { clock: 1.234, ..Default::default() };
+        let moving = backdrop.mesh(Scene::Aurora, rect, bg(), Some(FPS));
+        assert!(Arc::ptr_eq(&moving, &backdrop.mesh(Scene::Aurora, rect, bg(), None)));
+    }
+
+    /// The colour `mesh` shows at `p`: its triangles laid one over another.
+    fn shown_at(mesh: &Mesh, p: Pos2) -> Color32 {
+        let mut shown = [0.0_f32; 4];
+        for corners in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|n| mesh.vertices[corners[n] as usize]);
+            let cross = |o: Pos2, u: Pos2, v: Pos2| (u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x);
+            let area = cross(a.pos, b.pos, c.pos);
+            let shares = [cross(p, b.pos, c.pos), cross(p, c.pos, a.pos), cross(p, a.pos, b.pos)].map(|s| s / area);
+            if area == 0.0 || shares.iter().any(|&s| s < 0.0) {
+                continue;
+            }
+            let colour: [f32; 4] = std::array::from_fn(|n| a.color[n] as f32 * shares[0] + b.color[n] as f32 * shares[1] + c.color[n] as f32 * shares[2]);
+            shown = std::array::from_fn(|n| colour[n] + shown[n] * (1.0 - colour[3] / 255.0));
+        }
+        let [r, g, b, a] = shown.map(|v| v.round() as u8);
+        Color32::from_rgba_premultiplied(r, g, b, a)
+    }
+
+    /// Every scheme with a scene, present and future: the picture covers the
+    /// window whatever its size, stays cheap, moves, and leaves the scheme's
+    /// text readable over it.
+    #[test]
+    fn every_schemes_scene_covers_the_window_moves_and_leaves_text_readable() {
+        assert_eq!(Scheme::Aurora.scene(), Some(Scene::Aurora));
+        assert_eq!(Scheme::Lumen.scene(), None, "it follows the system: no colours of its own");
+        for (scheme, scene) in Scheme::ALL.into_iter().filter_map(|s| Some((s, s.scene()?))) {
+            let v = scheme.visuals(egui::Theme::Dark);
+            for (w, h) in [(3840.0, 2160.0), (1920.0, 1080.0), (90.0, 700.0), (2.0, 2.0), (0.01, 0.01)] {
+                let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, h));
+                let mesh = picture(scene, rect, 1.5, v.panel_fill);
+                assert!(mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()), "{scheme:?} {w}x{h}");
+                assert!(mesh.vertices.len() <= 10_000, "{scheme:?} {w}x{h}: {} vertices", mesh.vertices.len());
+            }
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+            assert_ne!(picture(scene, rect, 1.0, v.panel_fill), picture(scene, rect, 1.5, v.panel_fill), "{scheme:?}: it moves");
+            for t in [0.0, 7.0, 19.0, 45.0, 90.0, 200.0] {
+                let mesh = picture(scene, rect, t, v.panel_fill);
+                for (x, y) in (0..20).flat_map(|x| (0..14).map(move |y| (x, y))) {
+                    let p = pos2(3.0 + x as f32 * 67.0, 3.0 + y as f32 * 61.0);
+                    let behind = shown_at(&mesh, p);
+                    assert!(behind.a() >= 254, "{scheme:?} at {p:?}, second {t}: a hole in the picture, {behind:?}");
+                    let read = contrast(v.text_color(), behind);
+                    assert!(read >= 4.5, "{scheme:?} at {p:?}, second {t}: text on {behind:?} {read:.2}");
+                }
+            }
+        }
     }
 
     /// The scene's brightest points: any of its layers over the top of the sky,

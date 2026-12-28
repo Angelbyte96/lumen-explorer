@@ -29,6 +29,7 @@ mod layouts;
 mod menu;
 mod shell_menu;
 mod places;
+mod power;
 mod recycle_bin;
 mod setup;
 mod ui;

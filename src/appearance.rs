@@ -91,6 +91,66 @@ impl InspectorLayout {
     }
 }
 
+/// How much the animated backdrop moves: Gentle Shell's Scene motion, with its
+/// names and rates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackdropMotion {
+    Fluid,
+    #[default]
+    Smooth,
+    Calm,
+    /// One still picture.
+    Still,
+}
+
+impl BackdropMotion {
+    pub const ALL: [Self; 4] = [Self::Fluid, Self::Smooth, Self::Calm, Self::Still];
+
+    /// The most frames a second it draws; None for a still picture.
+    pub fn fps(self) -> Option<f64> {
+        match self {
+            Self::Fluid => Some(60.0),
+            Self::Smooth => Some(20.0),
+            Self::Calm => Some(12.0),
+            Self::Still => None,
+        }
+    }
+
+    /// Its short form, on the row.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fluid => tr!("Fluid"),
+            Self::Smooth => tr!("Smooth"),
+            Self::Calm => tr!("Calm"),
+            Self::Still => tr!("Still"),
+        }
+    }
+
+    /// Its line in the list of choices.
+    pub fn line(self) -> &'static str {
+        match self {
+            Self::Fluid => tr!("Fluid: up to 60 fps, uses more CPU"),
+            Self::Smooth => tr!("Smooth: up to 20 fps"),
+            Self::Calm => tr!("Calm: up to 12 fps, easier on the battery"),
+            Self::Still => tr!("Still: no motion, costs nothing"),
+        }
+    }
+
+    /// The word the settings file keeps.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Fluid => "fluid",
+            Self::Smooth => "smooth",
+            Self::Calm => "calm",
+            Self::Still => "still",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|motion| motion.id() == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Appearance {
     pub font_size: u8,
@@ -100,6 +160,8 @@ pub struct Appearance {
     /// Aurora's moving sky behind see-through panels (see
     /// [`crate::ui::backdrop`]); it does nothing under another scheme.
     pub animated_backdrop: bool,
+    /// How much it moves.
+    pub backdrop_motion: BackdropMotion,
     pub tooltips: bool,
     /// The families chosen for the whole UI and for the inspector's preview;
     /// egui's bundled ones for `None`. [`Appearance::apply`] leaves them to
@@ -124,6 +186,7 @@ impl Default for Appearance {
             round_corners: true,
             animations: true,
             animated_backdrop: false,
+            backdrop_motion: BackdropMotion::Smooth,
             tooltips: true,
             fonts: Fonts::default(),
             custom_fonts: Vec::new(),

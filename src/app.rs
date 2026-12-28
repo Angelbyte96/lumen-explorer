@@ -1953,7 +1953,7 @@ pub struct LumenApp {
     /// The appearance options (Options window): scale, spacing, corners,
     /// animations and tooltips.
     appearance: crate::appearance::Appearance,
-    /// Aurora's animated backdrop: its clock and last picture.
+    /// The scheme's animated backdrop: its clock and last picture.
     backdrop: ui::backdrop::Backdrop,
     /// The behavior options (Options window).
     behavior: crate::behavior::Behavior,
@@ -5051,9 +5051,9 @@ impl eframe::App for LumenApp {
             return;
         }
 
-        // Aurora's moving sky, when switched on: before every panel, so behind them all.
-        let aurora = self.schemes.for_theme(ctx.theme()) == ui::theme::Scheme::Aurora;
-        self.backdrop.show(ui, aurora && self.appearance.animated_backdrop, self.appearance.animations);
+        // The scheme's moving scene, when switched on: before every panel, so behind them all.
+        let scene = self.schemes.for_theme(ctx.theme()).scene().filter(|_| self.appearance.animated_backdrop);
+        self.backdrop.show(ui, scene.map(|scene| (scene, self.appearance.backdrop_motion)), self.appearance.animations);
 
         egui::Panel::top("tabs").frame(ui::backdrop::panel_frame(&ctx, ui::caption::frame(ui.style()))).show(ui, |ui| {
             // The tab row is the window's title bar: its empty space moves the window.
@@ -14441,7 +14441,7 @@ mod tests {
     #[test]
     fn the_backdrop_asks_for_frames_only_while_it_moves() {
         use ui::theme::Scheme;
-        let tick = Duration::from_secs_f64(1.0 / ui::backdrop::FPS);
+        let tick = Duration::from_secs_f64(1.0 / crate::appearance::BackdropMotion::Smooth.fps().unwrap());
         let (ctx, mut app) = backdrop_app("app-backdrop-repaint", Scheme::Aurora, true);
         let drawn = settled_frame(&ctx, &mut app, 6.0, true, false);
         assert!(!drawn.repaint.is_zero() && drawn.repaint <= tick + Duration::from_millis(2), "the next tick: {:?}", drawn.repaint);

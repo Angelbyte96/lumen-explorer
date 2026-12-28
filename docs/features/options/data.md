@@ -9,6 +9,7 @@ sources:
   - src/ui/theme.rs
   - src/ui/options.rs
   - src/ui/backdrop.rs
+  - src/power.rs
   - src/i18n/mod.rs
 verified: db68506
 status: current
@@ -52,6 +53,7 @@ erDiagram
         bool round_corners
         bool animations
         bool animated_backdrop
+        BackdropMotion backdrop_motion
         bool tooltips
         u8 inspector_font_size
     }
@@ -93,7 +95,8 @@ erDiagram
 | Spacing | `spacing` | `u8` | 4 (`DEFAULT_SPACING`) | 0 a 10 (`SPACINGS`) | `item_spacing.y = spacing * 0.75` puntos (`GAP_PER_STEP`) | `Options` (control deslizante) |
 | Animations | `animations` | `bool` | `true` | `true`/`false` | tiempo de animación de egui, desplazamiento suave y parpadeo del cursor | `Options` |
 | Round Corners | `round_corners` | `bool` | `true` | `true`/`false` | con `false`, esquinas de ventana, menú y controles a cero | `Options` |
-| Animated Backdrop (solo con Aurora en uso) | `animated_backdrop` | `bool` | `false` | `true`/`false` | con `true` y Aurora en pantalla, fondo animado detrás de paneles translúcidos (`src/ui/backdrop.rs:Backdrop::show`); se mueve solo con la ventana enfocada, visible y `animations` activado | `Options` |
+| Animated Backdrop (solo con un esquema con escena en uso) | `animated_backdrop` | `bool` | `false` | `true`/`false` | con `true` y un esquema con escena en pantalla (`Scheme::scene`; hoy Aurora), escena animada detrás de paneles translúcidos (`src/ui/backdrop.rs:Backdrop::show`) | `Options` |
+| Backdrop Motion (solo con Animated Backdrop activado) | `backdrop_motion` | `BackdropMotion` | `Smooth` | `fluid` (60 fps), `smooth` (20), `calm` (12), `still` (quieta) | ritmo de la escena; se mueve solo con la ventana enfocada, visible y `animations` activado, descansa tras 120 s sin entrada (`IDLE`), con batería baja a `calm` y en ahorro de energía queda quieta (`src/power.rs`, leído cada 20 s) | `Options` |
 | Show Tooltips | `show_tooltips` | `bool` | `true` | `true`/`false` | con `false`, `tooltip_delay = 1.0e7` (`NO_TOOLTIPS`) | `Options` |
 | Inspector Layout | `inspector_layout` | `InspectorLayout` | `Auto` | `auto`, `horizontal`, `vertical` (minúsculas, `from_key`) | lado del panel de vista previa | `Options` |
 | (lista de Font) | `custom_font` (repetible) | `Vec<String>` | vacía | una familia por línea; sin repetidas (sin distinguir mayúsculas) | familias añadidas por la persona a la lista de Font | `Options` (`add_family`, `remove_family`) |
