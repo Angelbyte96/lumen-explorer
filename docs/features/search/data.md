@@ -173,7 +173,7 @@ Constantes (`src/ui/path_popup.rs`): `RESULTS` = 50 resultados guardados; `REFRE
 | `Tab.reread_select` | `Option<PathBuf>` | Entrada a seleccionar cuando aterrice la relectura (renombrar, crear…) | `reload_changed` |
 | `Tab.own_ops`, `Tab.reread_gen` | `u64` | Cuántas operaciones propias pidieron relectura y cuántas había cuando empezó la que corre; una relectura que empezó antes de la última operación no la refleja | `reload_changed`, `start_reread` |
 
-Código: `src/fs/flat.rs`, `src/app.rs:View`, `src/app.rs:Tab`. `flat_entries` reordena todo en el orden del listado (carpetas primero, nombre, ruta) y hace que lo que hay dentro de una carpeta oculta (o protegida) herede el atributo, para que Ctrl+H y «Mostrar archivos del sistema» cubran todo el subárbol (`inherited_attributes`).
+Código: `src/fs/flat.rs`, `src/app.rs:View`, `src/app.rs:Tab`. `flat_entries` reordena todo en el orden del listado (carpetas primero, nombre, ruta) y hace que lo que hay dentro de una carpeta oculta (o protegida) herede el atributo, para que Ctrl+H y «Mostrar archivos del sistema» cubran todo el subárbol (`inherited_attributes`, que calcula cada carpeta una sola vez). La unión se guarda en `View.kids` (`View.merged`) hasta que cambian `flat`, `flat_found` o la carpeta; si solo cambian las entradas propias (F5, recarga), `View::merge_own` las sustituye sin unir de nuevo. Las listas de 100 000 entradas o más se liberan en otro hilo (`free_aside`).
 
 ### Buscar pestañas: `tab_search::Entry`
 

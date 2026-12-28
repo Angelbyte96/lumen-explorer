@@ -118,7 +118,7 @@ Regla (`Filters::allows`): una entrada no oculta siempre se lista; una oculta so
 | `filter` | `String` | Texto del filtro; vive en `View`, su comportamiento está en [Búsqueda](../search/flows.md) | — | `push_filter`, `pop_filter`, `clear_filter` |
 | `totals` | `HashMap<PathBuf, Totals>` | Conteos de Alt+R por ruta; se descartan al cambiar de carpeta | — | `View::set_totals` |
 | `tree` | `Tree` | Carpetas desplegadas (vista Árbol) | — | `View::toggle_open`, `apply_kids` |
-| `kids` | `Vec<Entry>` | Contenido de las carpetas desplegadas (o, con Ctrl+E, todas las entradas listadas) | — | `rebuild_rows` |
+| `kids` | `Vec<Entry>` | Contenido de las carpetas desplegadas (o, con Ctrl+E, todas las entradas listadas, que no se vuelven a unir al filtrar u ordenar) | — | `rebuild_rows`, `show_flat`, `merge_own` |
 | `depths` | `Vec<usize>` | Profundidad de cada fila; vacío (todo 0) fuera de la vista Árbol | — | `rebuild_rows` |
 | `flat`, `flat_found` | `Vec<PathBuf>`, `Vec<Entry>` | Raíces de Ctrl+E y lo que halló el recorrido; ver [Búsqueda](../search/data.md) | — | `set_flat`, `show_flat`, `apply_reread` |
 | `last_elapsed` | `Option<Duration>` | Duración del último listado, mostrada en la barra de estado | — | `apply_listing_at`, `apply_refresh` |
