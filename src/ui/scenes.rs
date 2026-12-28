@@ -225,3 +225,171 @@ pub(super) fn space(mesh: &mut Mesh, rect: Rect, t: f64) {
         fan(mesh, at(rect, 0.5 + place.x, 0.5 + place.y), 1.5 + 3.5 * (1.0 - depth).powi(2), 8, colour);
     }
 }
+
+/// Pollux: embers rising from a glowing amber horizon, swaying as they cool.
+pub(super) fn pollux(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let size = rect.size();
+    sky(mesh, rect, [0x120D0A, 0x1E1510, 0x4A2810]);
+    // The fire below, breathing.
+    for (i, (x, radius, colour, strength)) in [(0.12, 0.42, 0xE0852E, 0.5), (0.55, 0.5, 0xB8541A, 0.42), (0.94, 0.44, 0xF0A040, 0.5)].into_iter().enumerate() {
+        let breath = (t * (0.35 + 0.1 * i as f64) + i as f64 * 2.0).sin() as f32;
+        haze(mesh, at(rect, x, 1.04), vec2(radius, radius * 0.62 * (1.0 + 0.1 * breath)) * size.max_elem(), rgb(colour).gamma_multiply(strength * (1.0 + 0.12 * breath)));
+    }
+    for i in 0..110 {
+        let near = hash(i, 41, 0) as f32;
+        let life = (hash(i, 42, 0) + t * f64::from(0.03 + 0.045 * near)).fract() as f32;
+        let sway = (t * (0.5 + 0.6 * hash(i, 43, 0)) + f64::from(i)).sin() as f32;
+        let place = at(rect, hash(i, 44, 0) as f32 + 0.025 * sway * (0.3 + life), 1.05 - 1.05 * life);
+        let flicker = 0.75 + 0.25 * (t * (3.0 + 3.0 * hash(i, 45, 0)) + f64::from(i)).sin() as f32;
+        // Bright from the fire, gone before the top.
+        let heat = (1.0 - life).powf(0.8) * flicker;
+        let radius = size.y.max(1.0) * (0.0022 + 0.0035 * near);
+        fan(mesh, place, radius * 4.0, 10, rgb(0xE0702A).gamma_multiply(0.35 * heat));
+        fan(mesh, place, radius * 1.5, 8, rgb(0xFFC878).gamma_multiply(0.9 * heat));
+    }
+}
+
+/// Eridanus: a river of turquoise light winding across a navy night, with
+/// glints carried by its current.
+pub(super) fn eridanus(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let size = rect.size();
+    sky(mesh, rect, [0x080D17, 0x0D1A2B, 0x0A1522]);
+    stars(mesh, rect, t, 60, 0.5, rgb(0xCFE6F5));
+    // The river's middle at `u` of the width, and how wide it is there.
+    let middle = |u: f64| (0.68 - 0.1 * u + 0.075 * (u * 5.2 + t * 0.09).sin() + 0.03 * (u * 11.0 - t * 0.13).sin()) as f32;
+    let half = |u: f64| (0.13 + 0.035 * (u * 4.0 + t * 0.11).sin()) as f32;
+    haze(mesh, at(rect, 0.08, middle(0.08)), vec2(0.36, 0.3) * size.max_elem(), rgb(0x1FA7A0).gamma_multiply(0.35));
+    haze(mesh, at(rect, 0.93, middle(0.93)), vec2(0.36, 0.3) * size.max_elem(), rgb(0x2A7FC0).gamma_multiply(0.35));
+    // Strands side by side, each with its own ripple.
+    const COLUMNS: u32 = 96;
+    for k in 0..9 {
+        let lane = (k as f32 - 4.0) / 4.0;
+        let colour = rgb([0x1FA7A0, 0x3BD0C4, 0x2F8FD0][k % 3]);
+        let base = mesh.vertices.len() as u32;
+        for i in 0..=COLUMNS {
+            let u = f64::from(i) / f64::from(COLUMNS);
+            let ripple = (u * (14.0 + 2.0 * k as f64) - t * (0.7 + 0.08 * k as f64) + k as f64 * 1.3).sin() as f32;
+            let y = middle(u) + half(u) * (lane + 0.13 * ripple);
+            let thick = half(u) * (0.2 + 0.07 * ripple);
+            let light = 0.3 * (1.0 - 0.45 * lane.abs()) * (0.75 + 0.25 * (u * 6.0 - t * 0.5 + k as f64).sin() as f32);
+            mesh.colored_vertex(at(rect, u as f32, y - thick), Color32::TRANSPARENT);
+            mesh.colored_vertex(at(rect, u as f32, y), colour.gamma_multiply(light));
+            mesh.colored_vertex(at(rect, u as f32, y + thick), Color32::TRANSPARENT);
+        }
+        join(mesh, base, COLUMNS + 1, 3);
+    }
+    for i in 0..60 {
+        let along = (hash(i, 51, 0) + t * (0.02 + 0.03 * hash(i, 52, 0))).fract() * 1.1 - 0.05;
+        let lane = hash(i, 53, 0) as f32 * 1.8 - 0.9;
+        let glint = 0.55 + 0.45 * (t * (1.0 + hash(i, 54, 0)) + f64::from(i)).sin() as f32;
+        let place = at(rect, along as f32, middle(along) + half(along) * lane);
+        fan(mesh, place, size.y.max(1.0) * (0.003 + 0.004 * hash(i, 55, 0) as f32), 8, rgb(0xC8FFF6).gamma_multiply(0.75 * glint));
+    }
+}
+
+/// Regulus: a blue-violet sky full of stars, a pale band across it and now and
+/// then a shooting star.
+pub(super) fn regulus(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let size = rect.size();
+    sky(mesh, rect, [0x0B0C18, 0x15162A, 0x2A2C58]);
+    // The band, a chain of clouds from the lower left to the upper right.
+    for i in 0..7 {
+        let u = i as f32 / 6.0;
+        let drift = (t * 0.05 + f64::from(i)).sin() as f32;
+        let place = at(rect, u, 0.88 - 0.62 * u + 0.02 * drift);
+        let colour = rgb([0x5563DE, 0x7A5FD8, 0x4A7BE0][i as usize % 3]);
+        haze(mesh, place, vec2(0.22, 0.17 + 0.015 * drift) * size.max_elem(), colour.gamma_multiply(0.36));
+    }
+    stars(mesh, rect, t, 190, 1.0, rgb(0xE6E9FF));
+    // Each lane has its own beat; every round it starts from another place.
+    for lane in 0..4 {
+        const VISIBLE: f64 = 0.16;
+        let beat = t / (8.0 + 2.5 * f64::from(lane)) + hash(lane, 61, 0);
+        let (round, part) = (beat.floor() as i32, beat.fract());
+        let gone = (part / VISIBLE).min(1.0) as f32;
+        let start = vec2(0.25 + 0.8 * hash(lane, 62, round) as f32, 0.26 + 0.36 * hash(lane, 63, round) as f32);
+        let path = vec2(-0.3, 0.24);
+        let light = (gone * TAU / 2.0).sin().max(0.0);
+        let head = at(rect, start.x + path.x * gone, start.y + path.y * gone);
+        let tail = head - path * size * 0.55 * light;
+        let across = (head - tail).rot90().normalized() * (1.5 + size.y * 0.0026);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(tail, Color32::TRANSPARENT);
+        mesh.colored_vertex(head + across, Color32::TRANSPARENT);
+        mesh.colored_vertex(head, rgb(0xDDE2FF).gamma_multiply(0.9 * light));
+        mesh.colored_vertex(head - across, Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+        fan(mesh, head, 3.0 + size.y * 0.006, 10, rgb(0xFFFFFF).gamma_multiply(0.9 * light));
+    }
+}
+
+/// Sirius: a bright blue-white star low on the right of a pale morning, its
+/// rays turning slowly, and sparkles around it.
+pub(super) fn sirius(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let size = rect.size();
+    sky(mesh, rect, [0xD3E3FA, 0xE9F1FC, 0xC9DCF8]);
+    let star = at(rect, 0.88, 0.55);
+    let reach = size.max_elem();
+    haze(mesh, at(rect, 0.05, 0.95), vec2(0.42, 0.36) * reach, rgb(0x8FB6F5).gamma_multiply(0.5));
+    haze(mesh, star, Vec2::splat(0.4 * reach), rgb(0x7FA9F4).gamma_multiply(0.6));
+    for ray in 0..12 {
+        let long = ray % 3 == 0;
+        let pulse = 1.0 + 0.12 * (t * 0.5 + f64::from(ray) * 1.7).sin() as f32;
+        let length = reach * if long { 0.42 } else { 0.24 } * pulse;
+        let out = Vec2::angled(TAU * ray as f32 / 12.0 + (t * 0.025) as f32);
+        let across = out.rot90() * reach * if long { 0.012 } else { 0.007 };
+        let base = mesh.vertices.len() as u32;
+        let colour = Color32::WHITE.gamma_multiply(0.75);
+        mesh.colored_vertex(star, colour);
+        mesh.colored_vertex(star + across + out * length * 0.1, colour.gamma_multiply(0.5));
+        mesh.colored_vertex(star + out * length, Color32::TRANSPARENT);
+        mesh.colored_vertex(star - across + out * length * 0.1, colour.gamma_multiply(0.5));
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    }
+    haze(mesh, star, Vec2::splat(0.075 * reach), Color32::WHITE);
+    for i in 0..54 {
+        let rise = (hash(i, 71, 0) + t * (0.006 + 0.01 * hash(i, 72, 0))).fract() as f32;
+        let sway = (t * 0.3 + f64::from(i)).sin() as f32;
+        let place = at(rect, hash(i, 73, 0) as f32 + 0.01 * sway, 1.06 - 1.12 * rise);
+        let twinkle = (t * (0.7 + 0.9 * hash(i, 74, 0)) + f64::from(i) * 2.4).sin().max(0.0) as f32;
+        let colour = rgb(if i % 3 == 0 { 0xFFFFFF } else { 0x2F6FEB }).gamma_multiply(0.75 * twinkle);
+        sparkle(mesh, place, size.y.max(1.0) * (0.009 + 0.014 * hash(i, 75, 0) as f32) * (0.6 + 0.4 * twinkle), colour);
+    }
+}
+
+/// A four-pointed sparkle reaching `radius` up, down and to the sides.
+fn sparkle(mesh: &mut Mesh, centre: Pos2, radius: f32, colour: Color32) {
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(centre, colour);
+    for n in 0..8 {
+        let out = Vec2::angled(TAU * n as f32 / 8.0) * radius;
+        mesh.colored_vertex(centre + if n % 2 == 0 { out } else { out * 0.2 }, colour.gamma_multiply(if n % 2 == 0 { 0.1 } else { 0.8 }));
+    }
+    for n in 0..8 {
+        mesh.add_triangle(base, base + 1 + n, base + 1 + (n + 1) % 8);
+    }
+}
+
+/// Altair: a summer afternoon, its low sun behind drifting leaves of burnt
+/// orange and cream carried by the wind.
+pub(super) fn altair(mesh: &mut Mesh, rect: Rect, t: f64) {
+    let size = rect.size();
+    sky(mesh, rect, [0xFBEFD9, 0xFAEBD3, 0xF3CFA0]);
+    let sun = at(rect, 0.9, 0.7);
+    let breath = 1.0 + 0.04 * (t * 0.3).sin() as f32;
+    haze(mesh, at(rect, 0.04, 1.0), vec2(0.4, 0.34) * size.max_elem(), rgb(0xEFA765).gamma_multiply(0.45));
+    haze(mesh, sun, Vec2::splat(0.4 * size.max_elem() * breath), rgb(0xF2A050).gamma_multiply(0.55));
+    disc(mesh, sun, size.y * 0.075, size.y * 0.02 + 1.0, rgb(0xFFE3B0));
+    for i in 0..44 {
+        let near = hash(i, 81, 0) as f32;
+        let along = (hash(i, 82, 0) + t * f64::from(0.014 + 0.026 * near)).fract() as f32;
+        let lift = (f64::from(along) * 7.0 + t * 0.25 + f64::from(i)).sin() as f32;
+        let place = at(rect, along * 1.14 - 0.07, 0.05 + 0.9 * hash(i, 83, 0) as f32 + 0.045 * lift + 0.08 * along);
+        let turn = (hash(i, 84, 0) * 6.3 + t * (0.2 + 0.4 * hash(i, 85, 0))) as f32 + 0.6 * lift;
+        let width = 0.22 + 0.35 * (t * (0.5 + 0.4 * hash(i, 86, 0)) + f64::from(i) * 1.3).cos().abs() as f32;
+        let colour = rgb([0xC8622A, 0xE39A4A, 0xB84A1C, 0xD9B36A][i as usize % 4]).gamma_multiply(0.4 + 0.35 * near);
+        petal(mesh, place, size.y.max(1.0) * (0.01 + 0.015 * near), width, turn, colour);
+    }
+}

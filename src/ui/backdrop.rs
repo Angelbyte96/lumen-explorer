@@ -101,6 +101,11 @@ pub enum Scene {
     Gentleman,
     Dracula,
     Space,
+    Pollux,
+    Eridanus,
+    Regulus,
+    Sirius,
+    Altair,
 }
 
 impl Scene {
@@ -111,6 +116,11 @@ impl Scene {
             Scene::Gentleman => scenes::gentleman(mesh, rect, t),
             Scene::Dracula => scenes::dracula(mesh, rect, t),
             Scene::Space => scenes::space(mesh, rect, t),
+            Scene::Pollux => scenes::pollux(mesh, rect, t),
+            Scene::Eridanus => scenes::eridanus(mesh, rect, t),
+            Scene::Regulus => scenes::regulus(mesh, rect, t),
+            Scene::Sirius => scenes::sirius(mesh, rect, t),
+            Scene::Altair => scenes::altair(mesh, rect, t),
         }
     }
 }
@@ -243,7 +253,8 @@ impl Backdrop {
         let mesh = self.mesh(scene, ui.max_rect(), visuals.panel_fill, fps);
         ui.painter().add(egui::Shape::Mesh(mesh));
         // Stripes and tabs as strong as on the plain panel, without hiding the sky.
-        ui.visuals_mut().faint_bg_color = crate::ui::theme::SKY_STRIPE;
+        let stripe = crate::ui::theme::scene_stripe(ui.visuals().dark_mode);
+        ui.visuals_mut().faint_bg_color = stripe;
     }
 
     /// Moves the clock to egui's time `now`; returns how long the current tick
@@ -313,7 +324,7 @@ pub fn panel_frame(ctx: &egui::Context, frame: egui::Frame) -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme::{Scheme, contrast, SKY_STRIPE, lit_fill, over, row_hover, row_picked};
+    use crate::ui::theme::{Scheme, contrast, lit_fill, over, row_hover, row_picked, scene_stripe};
     use egui::{pos2, vec2};
 
     const FPS: f64 = 20.0;
@@ -584,6 +595,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn highlights_over_every_scene_are_solid_in_the_plain_panels_colour() {
+        for scheme in Scheme::ALL.into_iter().filter(|s| s.scene().is_some()) {
+            let v = scheme.visuals(egui::Theme::Dark);
+            let over_scene = egui::Visuals { faint_bg_color: scene_stripe(v.dark_mode), ..v.clone() };
+            for highlight in [row_picked, row_hover, lit_fill] {
+                assert_eq!(highlight(&over_scene), over(highlight(&v), v.panel_fill), "{scheme:?}");
+            }
+            assert!(row_picked(&v).a() < 255, "{scheme:?}: see-through on a plain panel");
+        }
+    }
+
     /// The scene's brightest points: any of its layers over the top of the sky,
     /// under the panel's tint where no veil darkens it (the window's sides).
     #[test]
@@ -600,11 +623,6 @@ mod tests {
             body = body.min(contrast(v.text_color(), behind));
         }
         assert!(body >= 4.5, "body text {body:.2}");
-        // Highlights hide the sky: the same solid colour the plain panel shows.
-        let sky = egui::Visuals { faint_bg_color: SKY_STRIPE, ..v.clone() };
-        for (plain, solid) in [(row_picked(&v), row_picked(&sky)), (row_hover(&v), row_hover(&sky)), (lit_fill(&v), lit_fill(&sky))] {
-            assert_eq!((plain.a() < 255, solid), (true, over(plain, v.panel_fill)));
-        }
         const { assert!(PANEL_OPACITY < 0.9, "still see-through") };
     }
 }

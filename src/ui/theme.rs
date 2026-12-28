@@ -18,11 +18,16 @@ pub fn row_hover(visuals: &Visuals) -> Color32 {
 /// with this stripe: the plain panel's stripes and tabs, see-through.
 pub const SKY_STRIPE: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 
+/// [`SKY_STRIPE`], or its like on a light scheme, where white would not show.
+pub const fn scene_stripe(dark: bool) -> Color32 {
+    if dark { SKY_STRIPE } else { Color32::from_rgba_premultiplied(0, 0, 0, 10) }
+}
+
 /// The highlight `colour` as a panel shows it: see-through on a plain one,
-/// solid, in the same colour, over the moving sky ([`SKY_STRIPE`]), where the
+/// solid, in the same colour, over a moving scene ([`scene_stripe`]), where the
 /// sky's brightest parts would leave its text at 3:1.
 fn on_panel(visuals: &Visuals, colour: Color32) -> Color32 {
-    if visuals.faint_bg_color == SKY_STRIPE { over(colour, visuals.panel_fill) } else { colour }
+    if visuals.faint_bg_color == scene_stripe(visuals.dark_mode) { over(colour, visuals.panel_fill) } else { colour }
 }
 
 /// How much of the accent a hovered row shows.
@@ -242,7 +247,12 @@ impl Scheme {
             Scheme::Gentleman => Some(Scene::Gentleman),
             Scheme::Dracula => Some(Scene::Dracula),
             Scheme::Space => Some(Scene::Space),
-            _ => None,
+            Scheme::Pollux => Some(Scene::Pollux),
+            Scheme::Eridanus => Some(Scene::Eridanus),
+            Scheme::Regulus => Some(Scene::Regulus),
+            Scheme::Sirius => Some(Scene::Sirius),
+            Scheme::Altair => Some(Scene::Altair),
+            Scheme::Lumen => None,
         }
     }
 
