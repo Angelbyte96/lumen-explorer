@@ -1745,6 +1745,42 @@ impl Tab {
     }
 }
 
+/// How many closed tabs Ctrl+Shift+T can open again.
+const CLOSED_TABS: usize = 20;
+
+/// What opens a closed tab again as it was. Not the [`Tab`] itself, which
+/// would keep every entry of its folder in memory.
+struct ClosedTab {
+    /// Its place in the bar.
+    index: usize,
+    kept: LayoutTab,
+    /// The name of the entry selected.
+    selected: Option<String>,
+    sort: Sort,
+    show_hidden: bool,
+    view_size: ui::view_size::ViewSize,
+    look_for: Option<(PathBuf, Look)>,
+    history: History,
+    trail: Option<PathBuf>,
+}
+
+impl ClosedTab {
+    fn new(index: usize, tab: Tab) -> Self {
+        let view = tab.view;
+        Self {
+            index,
+            selected: view.selected_entry().map(|entry| entry.name.clone()),
+            sort: view.sort,
+            show_hidden: view.show_hidden,
+            view_size: tab.view_size,
+            look_for: tab.look_for,
+            history: tab.history,
+            trail: tab.trail,
+            kept: LayoutTab { folder: view.current, filter: view.filter, flat: view.flat },
+        }
+    }
+}
+
 pub struct LumenApp {
     /// The tab on screen.
     tab: Tab,
@@ -1752,6 +1788,8 @@ pub struct LumenApp {
     tabs: Vec<Option<Tab>>,
     /// Index of the tab on screen in `tabs`.
     active: usize,
+    /// The tabs closed in this window, the last one at the end; not saved.
+    closed_tabs: Vec<ClosedTab>,
     /// Print listing times (LUMEN_LOG=1); new tabs inherit it.
     log: bool,
     /// Where settings are saved; `None` keeps them in memory (tests).
@@ -2017,6 +2055,7 @@ impl LumenApp {
         let mut app = Self {
             tab: Tab::new(start.clone(), None, log),
             tabs: vec![None],
+            closed_tabs: Vec::new(),
             active: 0,
             log,
             config_path: None,
@@ -3698,13 +3737,19 @@ impl LumenApp {
 
     /// Opens `folder` in a new tab after this one.
     fn new_tab_at(&mut self, ctx: &egui::Context, folder: PathBuf) {
-        let tab = Tab::new(folder.clone(), Some(&self.tab), self.log);
+        let tab = Tab::new(folder, Some(&self.tab), self.log);
+        self.show_new_tab(ctx, tab, self.active + 1, None);
+    }
+
+    /// Puts `tab`, not in the bar yet, on screen as tab `index` and lists its
+    /// folder, with the entry named `select` selected.
+    fn show_new_tab(&mut self, ctx: &egui::Context, tab: Tab, index: usize, select: Option<String>) {
         self.leave_tab();
         let old = std::mem::replace(&mut self.tab, tab);
         self.tabs[self.active] = Some(old);
-        self.active += 1;
-        self.tabs.insert(self.active, None);
-        self.navigate(ctx, folder, None);
+        self.active = index;
+        self.tabs.insert(index, None);
+        self.navigate(ctx, self.tab.view.current.clone(), select);
     }
 
     /// Ctrl+W or ×: closes tab `index`; the last tab stays open.
@@ -3712,19 +3757,45 @@ impl LumenApp {
         if self.tabs.len() < 2 || index >= self.tabs.len() {
             return;
         }
-        if index != self.active {
-            self.tabs.remove(index);
-            if index < self.active {
-                self.active -= 1;
-            }
-            return;
+        if index == self.active {
+            // Show the right neighbour, or the left one when closing the last tab.
+            let next = if index + 1 < self.tabs.len() { index + 1 } else { index - 1 };
+            self.select_tab(ctx, next);
         }
-        // Show the right neighbour, or the left one when closing the last tab.
-        let next = if index + 1 < self.tabs.len() { index + 1 } else { index - 1 };
-        self.select_tab(ctx, next);
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
         if index < self.active {
             self.active -= 1;
+        }
+        if let Some(tab) = closed {
+            if self.closed_tabs.len() == CLOSED_TABS {
+                self.closed_tabs.remove(0);
+            }
+            self.closed_tabs.push(ClosedTab::new(index, tab));
+        }
+    }
+
+    /// Ctrl+Shift+T: opens the tab closed last again, where it was in the bar.
+    /// A folder that is gone gives way to the nearest one left, without its
+    /// search or view, as in a layout.
+    fn reopen_tab(&mut self, ctx: &egui::Context) {
+        let Some(closed) = self.closed_tabs.pop() else { return };
+        let home = fs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let (mut kept, replaced) = layout_tabs(std::slice::from_ref(&closed.kept), &home, cfg!(windows));
+        let kept = kept.swap_remove(0);
+        let mut tab = Tab::new(kept.folder, Some(&self.tab), self.log);
+        // Set before the listing lands: one of the same folder keeps them all.
+        tab.view.set_flat(kept.flat);
+        tab.view.filter = kept.filter;
+        tab.view.sort = closed.sort;
+        tab.view.show_hidden = closed.show_hidden;
+        tab.view_size = closed.view_size;
+        tab.look_for = closed.look_for;
+        tab.history = closed.history;
+        tab.trail = closed.trail;
+        self.show_new_tab(ctx, tab, closed.index.min(self.tabs.len()), closed.selected);
+        if replaced {
+            let name = file_name(&closed.kept.folder).unwrap_or_else(|| closed.kept.folder.display().to_string());
+            self.notice = Some(tr!("“{0}” is gone: this is the nearest folder left", name));
         }
     }
 
@@ -4883,6 +4954,7 @@ impl LumenApp {
             Action::ToggleBookmark => self.toggle_bookmark(self.tab.view.current.clone()),
             Action::NewTab => self.new_tab_shown(ctx),
             Action::CloseTab => self.close_tab(ctx, self.active),
+            Action::ReopenTab => self.reopen_tab(ctx),
             Action::NextTab => self.select_tab(ctx, (self.active + 1) % self.tabs.len()),
             Action::PrevTab => {
                 self.select_tab(ctx, (self.active + self.tabs.len() - 1) % self.tabs.len());
@@ -9186,6 +9258,88 @@ mod tests {
         assert_eq!(app.tab.view.current, dir.join("sub"));
     }
 
+    #[test]
+    fn a_closed_tab_opens_again_as_it_was_and_where_it_was() {
+        let (ctx, mut app, dir) = app_in("app-tab-reopen");
+        let sub = dir.join("sub");
+        std::fs::write(sub.join("in1.txt"), "1").unwrap();
+        std::fs::write(sub.join("in2.txt"), "2").unwrap();
+        app.handle_toolbar(&ctx, ToolbarEvent::Go(sub.clone()));
+        land(&mut app);
+        app.handle_action(&ctx, Action::TypeChar('i'));
+        app.handle_action(&ctx, Action::TypeChar('n'));
+        app.tab.view.sort = Sort { column: SortColumn::Size, descending: true };
+        app.tab.view.show_hidden = true;
+        app.tab.view.selected = app.tab.view.rows.iter().position(|&i| app.tab.view.entry(i).name == "in2.txt");
+        app.new_tab_at(&ctx, dir.clone());
+        land(&mut app);
+        app.tab.view.show_hidden = false;
+        app.close_tab(&ctx, 0);
+        assert_eq!(app.tab_folders(), std::slice::from_ref(&dir));
+
+        app.handle_action(&ctx, Action::ReopenTab);
+        assert_eq!((app.tab_folders(), app.active), (vec![sub.clone(), dir.clone()], 0), "in its place and on screen");
+        land(&mut app);
+        assert_eq!(app.tab.view.filter(), "in");
+        assert_eq!(app.tab.view.sort, Sort { column: SortColumn::Size, descending: true });
+        assert!(app.tab.view.show_hidden);
+        assert_eq!(app.tab.view.selected_entry().unwrap().name, "in2.txt");
+        assert_eq!(app.tab.history.back_target(), Some(&dir), "Back goes on from where it was");
+        assert_eq!(app.notice, None);
+
+        app.handle_action(&ctx, Action::ReopenTab);
+        assert_eq!(app.tabs.len(), 2, "each closed tab opens again once");
+    }
+
+    #[test]
+    fn a_flattened_tab_opens_again_flattened() {
+        let (ctx, mut app, dir) = app_in("app-tab-reopen-flat");
+        std::fs::write(dir.join("sub/inner.txt"), "I").unwrap();
+        app.new_tab_at(&ctx, dir.clone());
+        land(&mut app);
+        app.handle_action(&ctx, Action::ToggleFlat);
+        land_flat(&ctx, &mut app);
+        app.handle_action(&ctx, Action::CloseTab);
+        app.handle_action(&ctx, Action::ReopenTab);
+        assert_eq!(app.active, 1);
+        land(&mut app);
+        land_flat(&ctx, &mut app);
+        assert!(app.tab.view.is_flat() && shown_names(&app).contains(&"inner.txt".to_owned()));
+    }
+
+    #[test]
+    fn closed_tabs_open_again_last_first_and_only_the_last_twenty() {
+        let (ctx, mut app, dir) = app_in("app-tab-reopen-many");
+        app.handle_action(&ctx, Action::ReopenTab);
+        assert_eq!(app.tabs.len(), 1, "nothing was closed");
+        for i in 0..22 {
+            let folder = dir.join(format!("f{i}"));
+            std::fs::create_dir(&folder).unwrap();
+            app.new_tab_at(&ctx, folder);
+            app.handle_action(&ctx, Action::CloseTab);
+        }
+        for i in (2..22).rev() {
+            app.handle_action(&ctx, Action::ReopenTab);
+            assert_eq!(app.tab.view.current, dir.join(format!("f{i}")));
+        }
+        app.handle_action(&ctx, Action::ReopenTab);
+        assert_eq!(app.tabs.len(), 21, "the first two were forgotten");
+    }
+
+    #[test]
+    fn a_closed_tab_whose_folder_is_gone_opens_the_nearest_one_without_its_filter() {
+        let (ctx, mut app, dir) = app_in("app-tab-reopen-gone");
+        app.new_tab_at(&ctx, dir.join("sub"));
+        land(&mut app);
+        app.handle_action(&ctx, Action::TypeChar('x'));
+        app.handle_action(&ctx, Action::CloseTab);
+        std::fs::remove_dir_all(dir.join("sub")).unwrap();
+        app.handle_action(&ctx, Action::ReopenTab);
+        land(&mut app);
+        assert_eq!((app.tab.view.current.clone(), app.tab.view.filter()), (dir, ""));
+        assert_eq!(app.notice.as_deref(), Some("“sub” is gone: this is the nearest folder left"));
+    }
+
     fn saved_config() -> Config {
         Config {
             sort: Sort { column: SortColumn::Size, descending: true },
@@ -10082,8 +10236,9 @@ mod tests {
             (seed >> 33) as usize % n
         };
         for _ in 0..2000 {
-            match next(8) {
+            match next(9) {
                 0 => app.handle_action(&ctx, Action::NewTab),
+                8 => app.handle_action(&ctx, Action::ReopenTab),
                 1 => app.handle_action(&ctx, Action::NextTab),
                 2 => app.handle_action(&ctx, Action::PrevTab),
                 3 => app.handle_action(&ctx, Action::CloseTab),

@@ -34,7 +34,7 @@ Quién la usa: cualquier persona que abre Lumen (Linux y Windows). Usos principa
 
 - Abrir una carpeta con Enter, doble clic, una miga de pan, el cuadro de ruta (Ctrl+L) o un lugar del panel lateral.
 - Subir (Retroceso con el filtro vacío, Alt+Arriba o el botón ↑) y moverse por el historial (Alt+Izquierda/Derecha, botones, botones laterales del ratón).
-- Abrir, cerrar y cambiar de pestaña (Ctrl+T, Ctrl+W, Ctrl+Tab).
+- Abrir, cerrar y cambiar de pestaña (Ctrl+T, Ctrl+W, Ctrl+Tab) y reabrir la última cerrada (Ctrl+Shift+T).
 - Guardar las pestañas con su búsqueda como un diseño con nombre y volver a cargarlo, actualizarlo o borrarlo (☰ ▸ Save Layout / Load Layout).
 - Cambiar la vista con el control deslizante (Ctrl+rueda, Ctrl+Más/Menos, Ctrl+0) y guardar la vista por carpeta (candado de la barra).
 - Ver los cambios hechos en disco sin pulsar nada (vigilancia de la carpeta) o forzarlos con F5.

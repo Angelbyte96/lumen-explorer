@@ -49,6 +49,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Layout “{0}” deleted", "Diseño “{0}” eliminado"),
     ("{0}; 1 tab could not be kept", "{0}; no se pudo conservar 1 pestaña"),
     ("{0}; {1} tabs could not be kept", "{0}; no se pudieron conservar {1} pestañas"),
+    ("“{0}” is gone: this is the nearest folder left", "“{0}” ya no existe: esta es la carpeta más cercana que queda"),
     ("Layout “{0}” loaded; folders that are gone were replaced", "Diseño “{0}” cargado; las carpetas que ya no existen se reemplazaron"),
     // app.rs: errors.
     ("Cannot save settings: {0}", "No se pudo guardar la configuración: {0}"),
