@@ -31,6 +31,18 @@ Working from a remote session, `scripts/ui-sandbox.sh start` opens Lumen on a
 virtual screen that an agent can look at and use (Linux; see the script's
 header for what it needs).
 
+## If Lumen closes by itself
+
+Lumen writes an unexpected error (a Rust panic) to `crash.log`, beside the
+settings file: `~/.config/lumen/crash.log`, on Windows
+`%APPDATA%\lumen\crash.log`. Each entry has the date (UTC), the version, the
+place in the code and the message. Attach it when you
+[report the problem](https://github.com/Angelbyte96/lumen-explorer/issues):
+nothing is sent by itself. The message may name one of your files or folders,
+so read it first. At 512 KiB the log becomes `crash.old.log` and a new one
+starts. A crash outside Lumen's own code (a graphics driver, for example)
+leaves no entry.
+
 ## Lumen Setup
 
 Lumen installs itself for your user only: no admin rights on

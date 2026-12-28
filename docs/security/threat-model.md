@@ -174,6 +174,7 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 |---|---|---|---|
 | T | Edición manual o malintencionada del archivo | `Config::parse` ignora claves desconocidas y líneas rotas, aplica rangos (`parse_range`, tope 100 en `view`) y nunca ejecuta valores | Ninguna conocida |
 | I | El archivo guarda rutas (marcadores, pestañas, carpetas visitadas) que revelan hábitos | Se escribe con los permisos por defecto del sistema (`Config::save` no cambia el modo) | > Inferred: legible por quien pueda leer la carpeta personal. Sin acción |
+| I | `crash.log` guarda el mensaje de un panic, que puede nombrar un archivo o carpeta | Queda en la carpeta de ajustes, no se envía a ningún lado y su tamaño está limitado (`src/crash.rs`); `README.md` pide leerlo antes de adjuntarlo a un reporte | Ninguna conocida |
 | D | Archivo ilegible o corrupto impide arrancar | Un error de lectura arranca con valores por defecto y no guarda esa sesión (`config::open`); un byte no UTF-8 solo estropea su línea (`Config::load`) | Ninguna conocida |
 
 ## Open questions
