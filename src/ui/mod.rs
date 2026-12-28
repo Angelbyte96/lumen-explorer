@@ -313,7 +313,9 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
         let sources = [
             ("app.rs", include_str!("../app.rs")),
+            ("app/flat.rs", include_str!("../app/flat.rs")),
             ("app/rows.rs", include_str!("../app/rows.rs")),
+            ("app/view.rs", include_str!("../app/view.rs")),
             ("config.rs", include_str!("../config.rs")),
             ("places.rs", include_str!("../places.rs")),
             ("recycle_bin.rs", include_str!("../recycle_bin.rs")),
