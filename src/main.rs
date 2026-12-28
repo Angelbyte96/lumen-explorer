@@ -9,6 +9,7 @@ mod apps;
 mod open_here;
 mod behavior;
 mod config;
+mod crash;
 mod drag;
 #[cfg(not(windows))]
 mod file_manager1;
@@ -60,6 +61,13 @@ fn main() -> eframe::Result {
     if raw.first().is_some_and(|flag| flag == fs::svg::HELPER_FLAG) {
         std::process::exit(fs::svg::helper(&raw[1..]));
     }
+    let config_home = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let location = config::location(cfg!(windows), fs::home_dir().as_deref(), config_home.as_deref(), appdata.as_deref());
+    // Not in the SVG helper above: a file it cannot draw is no crash of Lumen's.
+    if let Some(location) = &location {
+        crash::install(&location.path);
+    }
     // LUMEN_LOG=1 prints how long every folder listing takes to stderr.
     let log = std::env::var_os("LUMEN_LOG").is_some_and(|v| v != "0");
     let args = std::env::args().skip(1).collect::<Vec<_>>();
@@ -78,9 +86,6 @@ fn main() -> eframe::Result {
     // `--setup` (Windows' Apps & features "Uninstall") opens Lumen Setup.
     let setup = app::wants_setup(&args);
     let home = fs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
-    let config_home = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    let location = config::location(cfg!(windows), fs::home_dir().as_deref(), config_home.as_deref(), appdata.as_deref());
     let settings = config::open(location.map(config::Location::resolve));
 
     let wayland = cfg!(target_os = "linux") && on_wayland(|name| std::env::var(name).ok());
