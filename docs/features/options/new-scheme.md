@@ -4,6 +4,7 @@ owner: Angelbyte96
 sources:
   - src/ui/theme.rs
   - src/ui/backdrop.rs
+  - src/ui/scenes.rs
   - src/ui/options.rs
   - scripts/ui-sandbox.sh
   - .github/workflows/windows.yml
@@ -13,7 +14,7 @@ status: current
 
 # Añadir un esquema de color
 
-Un esquema es una paleta en `src/ui/theme.rs` y, si quieres, una escena animada en `src/ui/backdrop.rs`. Los esquemas van compilados en Lumen: no se cargan de un archivo.
+Un esquema es una paleta en `src/ui/theme.rs` y, si quieres, una escena animada en `src/ui/scenes.rs`. Los esquemas van compilados en Lumen: no se cargan de un archivo.
 
 La forma más corta es darle a un agente el prompt de abajo. Las secciones siguientes son la referencia que el agente lee, y sirven igual para hacerlo a mano.
 
@@ -31,7 +32,7 @@ Añade a Lumen un esquema de color nuevo.
 
 Lee entero docs/features/options/new-scheme.md y síguelo. Antes de escribir
 código, mira en src/ui/theme.rs el esquema existente más parecido y, si hay
-escena, la función `aurora` de src/ui/backdrop.rs.
+escena, las funciones de src/ui/scenes.rs.
 
 1. Describe la idea en pocas líneas: un protagonista, dos o tres elementos de
    apoyo, cómo se mueve cada uno y una paleta de 3 a 5 colores.
@@ -56,8 +57,8 @@ comprobaste en pantalla y qué quedó sin comprobar.
 |---|---|
 | `src/ui/theme.rs` | La variante en `Scheme`, al final de `Scheme::ALL` (sube el tamaño del array), su nombre en `Scheme::name` y su `Palette` en `Scheme::palette` |
 | `src/ui/theme.rs`, tests | El nombre en `the_schemes_are_…` y un test propio que fije sus colores. Si es claro, añádelo a `light` en `every_other_scheme_looks_the_same_…` |
-| `src/ui/backdrop.rs` | Solo con escena: ver [La escena](#la-escena) |
-| `README.md` | El nombre en el punto **Color Scheme** |
+| `src/ui/backdrop.rs`, `src/ui/scenes.rs` | Solo con escena: ver [La escena](#la-escena) |
+| `README.md` | El nombre en el punto **Color Scheme** y, con escena, en **Animated Backdrop** |
 | `docs/` | La lista de nombres y el «otros nueve» de [data.md](data.md), y el número de esquemas en [README.md](README.md) y en el [glosario](../../glossary.md) |
 
 La ventana Opciones, el archivo de ajustes y la mayoría de los tests recorren `Scheme::ALL`, así que recogen el esquema nuevo sin tocarlos. Los nombres propios no se traducen.
@@ -94,8 +95,8 @@ Un acento muy claro suele fallar en el texto seleccionado. La solución es oscur
 
 Una escena es una función que pinta una malla de egui para el segundo `t`. El reloj, los fps, las pausas, el velo y los paneles translúcidos ya están resueltos.
 
-1. Añade la variante a `Scene` y su rama en `Scene::paint`.
-2. Escribe la función, con la misma firma que `aurora(mesh, rect, t)`.
+1. Añade la variante a `Scene` y su rama en `Scene::paint` (`src/ui/backdrop.rs`).
+2. Escribe la función en `src/ui/scenes.rs`, con la firma `(mesh, rect, t)` de las demás.
 3. Devuélvela en `Scheme::scene` (`src/ui/theme.rs`). Con eso aparecen las filas **Animated Backdrop** y **Backdrop Motion** al usar el esquema.
 
 Reglas:
@@ -105,9 +106,11 @@ Reglas:
 - **Mide en partes del ancho y del alto**, para que sirva a cualquier tamaño.
 - **Movimiento lento y continuo.** Debe verse bien a 12 fps y también quieta.
 - **Lo brillante, a los lados.** El velo oscurece el centro, donde está la lista.
-- **Hasta 10 000 vértices.** Ayudan `fan` (disco suave) y `join` (bandas entre columnas).
+- **Nada salta a la vista.** Lo que cruza la ventana empieza y termina fuera de ella, o transparente.
+- **La luz, donde no moleste.** Lo grande y claro (una luna) va bajo y a un lado: arriba están las filas.
+- **Hasta 10 000 vértices.** Ayudan `sky` (fondo), `haze` (nube de luz), `disc`, `fan` (punto suave), `stars` y `join` (bandas entre columnas).
 
-El test `every_schemes_scene_covers_the_window_moves_and_leaves_text_readable` recorre los esquemas con escena y comprueba el tamaño, los huecos, que se mueva y que el texto llegue a 4.5:1 en una cuadrícula de puntos y varios segundos. Es una muestra: mira también las capturas.
+El test `every_schemes_scene_covers_the_window_moves_and_leaves_text_readable` recorre los esquemas con escena y comprueba el tamaño, los huecos, que se mueva sin saltos y que el texto llegue a 4.5:1 en una cuadrícula de puntos y varios segundos. Es una muestra: mira también las capturas.
 
 ## Flujo de trabajo
 

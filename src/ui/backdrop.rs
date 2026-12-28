@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect};
 
+use super::scenes;
 use crate::appearance::BackdropMotion;
 use crate::power::{self, Power};
 
@@ -27,7 +28,7 @@ const IDLE: f64 = 120.0;
 pub const PANEL_OPACITY: f32 = 0.45;
 
 /// Upstream's hash, in [0, 1): JavaScript's `Math.imul` and `>>>`.
-fn hash(a: i32, b: i32, c: i32) -> f64 {
+pub(super) fn hash(a: i32, b: i32, c: i32) -> f64 {
     let h = a.wrapping_mul(374_761_393) ^ b.wrapping_mul(668_265_263) ^ c.wrapping_mul(1_442_695_041);
     let h = (h ^ (h as u32 >> 13) as i32).wrapping_mul(1_274_126_177) as u32;
     f64::from(h ^ (h >> 16)) / 4_294_967_296.0
@@ -71,7 +72,7 @@ fn veil_alpha(u: f32) -> f32 {
 }
 
 /// Bands between consecutive columns of `rows` vertices each, the first at `base`.
-fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
+pub(super) fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
     for column in 1..columns {
         let right = base + column * rows;
         let left = right - rows;
@@ -83,7 +84,7 @@ fn join(mesh: &mut Mesh, base: u32, columns: u32, rows: u32) {
 }
 
 /// A soft disc: `colour` at the centre, fading out to nothing at `radius`.
-fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) {
+pub(super) fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) {
     let base = mesh.vertices.len() as u32;
     let sides = u32::from(sides);
     mesh.colored_vertex(centre, colour);
@@ -97,6 +98,14 @@ fn fan(mesh: &mut Mesh, centre: Pos2, radius: f32, sides: u16, colour: Color32) 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scene {
     Aurora,
+    Gentleman,
+    Dracula,
+    Space,
+    Pollux,
+    Eridanus,
+    Regulus,
+    Sirius,
+    Altair,
 }
 
 impl Scene {
@@ -104,6 +113,14 @@ impl Scene {
     fn paint(self, mesh: &mut Mesh, rect: Rect, t: f64) {
         match self {
             Scene::Aurora => aurora(mesh, rect, t),
+            Scene::Gentleman => scenes::gentleman(mesh, rect, t),
+            Scene::Dracula => scenes::dracula(mesh, rect, t),
+            Scene::Space => scenes::space(mesh, rect, t),
+            Scene::Pollux => scenes::pollux(mesh, rect, t),
+            Scene::Eridanus => scenes::eridanus(mesh, rect, t),
+            Scene::Regulus => scenes::regulus(mesh, rect, t),
+            Scene::Sirius => scenes::sirius(mesh, rect, t),
+            Scene::Altair => scenes::altair(mesh, rect, t),
         }
     }
 }
@@ -236,7 +253,8 @@ impl Backdrop {
         let mesh = self.mesh(scene, ui.max_rect(), visuals.panel_fill, fps);
         ui.painter().add(egui::Shape::Mesh(mesh));
         // Stripes and tabs as strong as on the plain panel, without hiding the sky.
-        ui.visuals_mut().faint_bg_color = crate::ui::theme::SKY_STRIPE;
+        let stripe = crate::ui::theme::scene_stripe(ui.visuals().dark_mode);
+        ui.visuals_mut().faint_bg_color = stripe;
     }
 
     /// Moves the clock to egui's time `now`; returns how long the current tick
@@ -306,7 +324,7 @@ pub fn panel_frame(ctx: &egui::Context, frame: egui::Frame) -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme::{Scheme, contrast, SKY_STRIPE, lit_fill, over, row_hover, row_picked};
+    use crate::ui::theme::{Scheme, contrast, lit_fill, over, row_hover, row_picked, scene_stripe};
     use egui::{pos2, vec2};
 
     const FPS: f64 = 20.0;
@@ -542,8 +560,11 @@ mod tests {
     /// text readable over it.
     #[test]
     fn every_schemes_scene_covers_the_window_moves_and_leaves_text_readable() {
-        assert_eq!(Scheme::Aurora.scene(), Some(Scene::Aurora));
-        assert_eq!(Scheme::Lumen.scene(), None, "it follows the system: no colours of its own");
+        for scheme in Scheme::ALL {
+            // Each its own, of its name; Lumen follows the system and has none.
+            let own = scheme.scene().map(|scene| format!("{scene:?}"));
+            assert_eq!(own.as_deref(), (scheme != Scheme::Lumen).then_some(scheme.name()));
+        }
         for (scheme, scene) in Scheme::ALL.into_iter().filter_map(|s| Some((s, s.scene()?))) {
             let v = scheme.visuals(egui::Theme::Dark);
             for (w, h) in [(3840.0, 2160.0), (1920.0, 1080.0), (90.0, 700.0), (2.0, 2.0), (0.01, 0.01)] {
@@ -554,6 +575,24 @@ mod tests {
             }
             let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
             assert_ne!(picture(scene, rect, 1.0, v.panel_fill), picture(scene, rect, 1.5, v.panel_fill), "{scheme:?}: it moves");
+            // What comes round again does it out of sight: nothing on view
+            // jumps. Five minutes without a gap, a tenth of a second at a time,
+            // and each tenth where something went far frame by frame.
+            let at = |frame: u32| picture(scene, rect, f64::from(frame) / 60.0, v.panel_fill);
+            let jump = |before: &Mesh, after: &Mesh, far: f32| {
+                assert_eq!(before.vertices.len(), after.vertices.len(), "{scheme:?}");
+                let seen = |v: &egui::epaint::Vertex| rect.contains(v.pos) && v.color.a() > 12;
+                before.vertices.iter().zip(&after.vertices).find(|(a, b)| a.pos.distance(b.pos) >= far && (seen(a) || seen(b))).map(|(a, b)| (a.pos, b.pos))
+            };
+            let mut after = at(0);
+            for tenth in 0..3000 {
+                let before = std::mem::replace(&mut after, at(tenth * 6 + 6));
+                if jump(&before, &after, 72.0).is_some() {
+                    for frame in tenth * 6..tenth * 6 + 6 {
+                        assert_eq!(jump(&at(frame), &at(frame + 1), 12.0), None, "{scheme:?}, frame {frame}");
+                    }
+                }
+            }
             for t in [0.0, 7.0, 19.0, 45.0, 90.0, 200.0] {
                 let mesh = picture(scene, rect, t, v.panel_fill);
                 for (x, y) in (0..20).flat_map(|x| (0..14).map(move |y| (x, y))) {
@@ -564,6 +603,18 @@ mod tests {
                     assert!(read >= 4.5, "{scheme:?} at {p:?}, second {t}: text on {behind:?} {read:.2}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn highlights_over_every_scene_are_solid_in_the_plain_panels_colour() {
+        for scheme in Scheme::ALL.into_iter().filter(|s| s.scene().is_some()) {
+            let v = scheme.visuals(egui::Theme::Dark);
+            let over_scene = egui::Visuals { faint_bg_color: scene_stripe(v.dark_mode), ..v.clone() };
+            for highlight in [row_picked, row_hover, lit_fill] {
+                assert_eq!(highlight(&over_scene), over(highlight(&v), v.panel_fill), "{scheme:?}");
+            }
+            assert!(row_picked(&v).a() < 255, "{scheme:?}: see-through on a plain panel");
         }
     }
 
@@ -583,11 +634,6 @@ mod tests {
             body = body.min(contrast(v.text_color(), behind));
         }
         assert!(body >= 4.5, "body text {body:.2}");
-        // Highlights hide the sky: the same solid colour the plain panel shows.
-        let sky = egui::Visuals { faint_bg_color: SKY_STRIPE, ..v.clone() };
-        for (plain, solid) in [(row_picked(&v), row_picked(&sky)), (row_hover(&v), row_hover(&sky)), (lit_fill(&v), lit_fill(&sky))] {
-            assert_eq!((plain.a() < 255, solid), (true, over(plain, v.panel_fill)));
-        }
         const { assert!(PANEL_OPACITY < 0.9, "still see-through") };
     }
 }
