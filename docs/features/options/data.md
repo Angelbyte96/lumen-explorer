@@ -73,12 +73,12 @@ erDiagram
 
 | Fila de la ventana | Clave | Tipo | Por defecto | Valores válidos | Escribe |
 |---|---|---|---|---|---|
-| Color Scheme | `color_scheme` | `Scheme` | `Lumen` | `Sirius`, `Pollux`, `Eridanus`, `Lumen`, `Regulus`, `Altair`, `Dracula`, `Gentleman`, `Space`; en el archivo se compara sin distinguir mayúsculas (`Scheme::from_name`) | `Options` (`Opt::choose`) |
+| Color Scheme | `color_scheme` | `Scheme` | `Lumen` | `Sirius`, `Pollux`, `Eridanus`, `Lumen`, `Regulus`, `Altair`, `Dracula`, `Gentleman`, `Space`, `Aurora`; en el archivo se compara sin distinguir mayúsculas (`Scheme::from_name`) | `Options` (`Opt::choose`) |
 | System Light / Dark Scheme | `system_scheme` | `bool` | `false` | `true` o `false` exactos (`parse_bool`) | `Options` (`Opt::flip`) |
 | Light Color Scheme | `light_scheme` | `Scheme` | `Lumen` | como `color_scheme`; solo se usa con `system_scheme = true` | `Options` |
 | Dark Color Scheme | `dark_scheme` | `Scheme` | `Lumen` | ídem | `Options` |
 
-`Schemes::for_theme(theme)` elige el esquema: `scheme` si `follow_system` es falso; `light` o `dark` según el tema del sistema si es verdadero. El esquema `Lumen` no tiene paleta propia: usa los `Visuals` de egui del tema (`Scheme::palette` devuelve `None`); los otros ocho son paletas fijas, claras u oscuras (`Palette.dark`): `Sirius` y `Altair` son claros, el resto oscuros.
+`Schemes::for_theme(theme)` elige el esquema: `scheme` si `follow_system` es falso; `light` o `dark` según el tema del sistema si es verdadero. El esquema `Lumen` no tiene paleta propia: usa los `Visuals` de egui del tema (`Scheme::palette` devuelve `None`); los otros nueve son paletas fijas, claras u oscuras (`Palette.dark`): `Sirius` y `Altair` son claros, el resto oscuros.
 
 ### Apariencia (`Appearance`, `src/appearance.rs`)
 

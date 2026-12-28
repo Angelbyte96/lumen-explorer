@@ -1567,14 +1567,14 @@ mod tests {
         }
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert!(schemes.follow_system, "wrapped to the switch");
-        // On Color Scheme's list, five up from Regulus wraps round to Space, the last.
+        // On Color Scheme's list, six up from Regulus wraps round to Space, the last but one.
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         let mut chosen = Schemes { follow_system: false, ..schemes };
         let (ctx, mut options, _) = opened(chosen);
         step(&ctx, &mut options, &mut chosen, key(Key::ArrowDown));
         step(&ctx, &mut options, &mut chosen, key(Key::ArrowDown));
         step(&ctx, &mut options, &mut chosen, key(Key::Enter));
-        for _ in 0..5 {
+        for _ in 0..6 {
             step(&ctx, &mut options, &mut chosen, key(Key::ArrowUp));
         }
         step(&ctx, &mut options, &mut chosen, key(Key::Enter));
