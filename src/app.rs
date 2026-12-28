@@ -734,7 +734,7 @@ impl View {
         &self.flat
     }
 
-    /// Flattens `roots`; what they hold shows once [`View::apply_flat`] brings
+    /// Flattens `roots`; what they hold shows once [`View::show_flat`] brings
     /// their walk. The Tree view's unfolded folders are folded.
     pub fn set_flat(&mut self, roots: Vec<PathBuf>) {
         let keep = self.selected_entry().map(|e| e.path.clone());
@@ -762,18 +762,51 @@ impl View {
         self.rebuild_rows(keep.as_deref());
     }
 
-    /// Shows a finished walk; one of other roots (an earlier Ctrl+E) is dropped.
-    pub fn apply_flat(&mut self, roots: &[PathBuf], found: Vec<Entry>) {
-        if roots != self.flat.as_slice() {
-            return;
+    /// What laying out a flattened listing takes, as the view is now, so
+    /// another thread can do it.
+    fn flat_order(&self) -> FlatOrder {
+        FlatOrder {
+            generation: self.layout_generation,
+            current: self.current.clone(),
+            entries: self.entries.clone(),
+            totals: self.totals.clone(),
+            filters: self.filters(),
+            filter: self.filter.clone(),
+            sort: self.sort,
         }
+    }
+
+    /// Whether `rows` were laid out for the view as it is now: every change
+    /// that moves a row (the sort, the filter, the hidden files) lays out anew.
+    fn fits(&self, rows: &FlatRows) -> bool {
+        rows.generation == self.layout_generation
+    }
+
+    /// Shows a finished walk whose `rows` fit the view ([`View::fits`]). The
+    /// cursor stays on its entry, or on its row when that is not listed.
+    fn show_flat(&mut self, rows: FlatRows) {
         let keep = self.selected_entry().map(|e| e.path.clone());
         let row = self.selected;
-        self.flat_found = found;
-        self.rebuild_rows(None);
+        self.flat_found = rows.walk.found;
+        self.kids = rows.kids;
+        self.rows = rows.rows;
+        self.depths.clear();
+        self.layout_generation = self.layout_generation.wrapping_add(1);
         let last = self.rows.len().checked_sub(1);
         // With no row before the walk (a filter only subfolders match), the first.
-        self.selected = keep.and_then(|path| self.row_of_path(&path)).or_else(|| Some(row?.min(last?))).or(self.selected);
+        self.selected = keep
+            .and_then(|path| self.row_of_path(&path))
+            .or_else(|| Some(row?.min(last?)))
+            .or((!self.rows.is_empty()).then_some(0));
+    }
+
+    /// Lays out and shows a finished walk at once; one of other roots is dropped.
+    #[cfg(test)]
+    pub fn apply_flat(&mut self, roots: &[PathBuf], found: Vec<Entry>) {
+        if roots == self.flat.as_slice() {
+            let rows = self.flat_order().lay_out(fs::flat::Walk { found, folders: Vec::new() });
+            self.show_flat(rows);
+        }
     }
 
     /// Shows what a re-read found: the folders read again hold what they
@@ -853,12 +886,7 @@ impl View {
     fn rebuild_rows(&mut self, keep: Option<&Path>) {
         if self.is_flat() {
             // Flattened, `kids` holds every entry listed and `rows` index it.
-            self.kids = flat_entries(&self.entries, &self.flat_found, &self.current);
-            let offset = self.entries.len();
-            self.rows = visible_rows(&self.kids, &self.totals, self.filters(), &self.filter, self.sort)
-                .into_iter()
-                .map(|i| offset + i)
-                .collect();
+            (self.kids, self.rows) = flat_rows(&self.entries, &self.flat_found, &self.current, &self.totals, self.filters(), &self.filter, self.sort);
             self.depths.clear();
         } else {
             let top = visible_rows(&self.entries, &self.totals, self.filters(), &self.filter, self.sort);
@@ -943,6 +971,58 @@ fn next_flat(roots: &[PathBuf], current: &Path, picked: &[PathBuf]) -> Vec<PathB
     next
 }
 
+/// What a [`View`] lays a flattened listing out with, taken from it so the
+/// walk's thread can: ordering the walk of a huge folder takes seconds.
+struct FlatOrder {
+    /// The view's `layout_generation` it was taken at.
+    generation: u64,
+    current: PathBuf,
+    entries: Vec<Entry>,
+    totals: HashMap<PathBuf, Totals>,
+    filters: Filters,
+    filter: String,
+    sort: Sort,
+}
+
+/// A finished walk and its rows, ready to show.
+struct FlatRows {
+    generation: u64,
+    walk: fs::flat::Walk,
+    /// Every entry listed, and the rows that index it: a [`View`]'s own.
+    kids: Vec<Entry>,
+    rows: Vec<usize>,
+}
+
+impl FlatOrder {
+    fn lay_out(self, walk: fs::flat::Walk) -> FlatRows {
+        let (kids, rows) = flat_rows(&self.entries, &walk.found, &self.current, &self.totals, self.filters, &self.filter, self.sort);
+        FlatRows { generation: self.generation, walk, kids, rows }
+    }
+}
+
+/// The entries of a flattened view ([`flat_entries`]) and its rows, which
+/// index them after the folder's own `entries`.
+fn flat_rows(
+    entries: &[Entry],
+    found: &[Entry],
+    current: &Path,
+    totals: &HashMap<PathBuf, Totals>,
+    filters: Filters,
+    filter: &str,
+    sort: Sort,
+) -> (Vec<Entry>, Vec<usize>) {
+    let kids = flat_entries(entries, found, current);
+    let rows = visible_rows(&kids, totals, filters, filter, sort).into_iter().map(|i| entries.len() + i).collect();
+    (kids, rows)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread merged or ordered the entries of a listing,
+    /// so a test can tell that the UI thread did not.
+    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The entries of a flattened view: the folder's own (as listed, fresher
 /// than the walk's) and what the walk found inside its subfolders, in the
 /// lister's order (folders first, by name) so `visible_rows` can rely on it.
@@ -950,6 +1030,8 @@ fn next_flat(roots: &[PathBuf], current: &Path, picked: &[PathBuf]) -> Vec<PathB
 /// what a protected (hidden and system) folder holds is protected with it,
 /// so the search's Show System Files rule covers the whole subtree.
 fn flat_entries(entries: &[Entry], found: &[Entry], current: &Path) -> Vec<Entry> {
+    #[cfg(test)]
+    LAID_OUT.set(LAID_OUT.get() + 1);
     // The hidden folders the walk found, and whether each is protected too:
     // looked up by path, so a walk of many thousand entries stays linear.
     let hidden_folders: HashMap<&Path, bool> = found.iter().filter(|e| e.is_dir && e.hidden).map(|e| (e.path.as_path(), e.system)).collect();
@@ -1002,6 +1084,8 @@ pub fn visible_rows(
     filter: &str,
     sort: Sort,
 ) -> Vec<usize> {
+    #[cfg(test)]
+    LAID_OUT.set(LAID_OUT.get() + 1);
     let mut rows: Vec<usize> = (0..entries.len())
         .filter(|&i| {
             let e = &entries[i];
@@ -1431,7 +1515,7 @@ pub struct Tab {
     /// Reads the folders unfolded in the Tree view.
     readers: Readers,
     /// Walks what a flattened view (Ctrl+E) lists; `None` once it landed.
-    flattener: Option<fs::flat::Flattener>,
+    flattener: Option<fs::flat::Flattener<FlatRows>>,
     /// The flattened view needs a walk (Ctrl+E, a reload): started next frame.
     flat_due: bool,
     /// The folders the last walk (or re-read) listed, in the flattened view.
@@ -4171,7 +4255,9 @@ impl LumenApp {
         // The walk reads everything: a re-read running is of no use.
         self.tab.refresher = None;
         // Replacing an earlier walk drops it, which cancels it.
-        self.tab.flattener = Some(fs::flat::Flattener::start(self.tab.view.flat_roots().to_vec(), move || ctx.request_repaint()));
+        let order = self.tab.view.flat_order();
+        let roots = self.tab.view.flat_roots().to_vec();
+        self.tab.flattener = Some(fs::flat::Flattener::start(roots, move |walk| order.lay_out(walk), move || ctx.request_repaint()));
     }
 
     /// "Listing subfolders… N items" while a flatten walk runs.
@@ -4286,8 +4372,9 @@ impl LumenApp {
         self.settle_load();
     }
 
-    /// Shows the flatten walk once it is done.
-    fn poll_flat(&mut self) {
+    /// Shows the flatten walk once it is done. Its rows come laid out: here,
+    /// a huge folder would freeze the window for seconds.
+    fn poll_flat(&mut self, ctx: &egui::Context) {
         // What the walk read so far is watched while it runs: a change there waits for it to land.
         if let Some(walking) = &self.tab.flattener
             && walking.roots() == self.tab.view.flat_roots()
@@ -4297,14 +4384,28 @@ impl LumenApp {
                 self.watcher.watch_more(&self.tab.view.current, &read);
             }
         }
-        if let Some((roots, walked)) = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll) {
+        if let Some((roots, rows)) = self.tab.flattener.as_ref().and_then(fs::flat::Flattener::poll) {
             self.tab.flattener = None;
             if roots != self.tab.view.flat_roots() {
                 return;
             }
-            self.tab.view.apply_flat(&roots, walked.found);
+            // The sort, the filter or the hidden files changed meanwhile: laid
+            // out again there, and still a walk running until then.
+            if !self.tab.view.fits(&rows) {
+                let (order, ctx) = (self.tab.view.flat_order(), ctx.clone());
+                let FlatRows { walk, kids, .. } = rows;
+                let lay_out = move |walk| {
+                    // Freeing so many entries takes a while too.
+                    drop(kids);
+                    order.lay_out(walk)
+                };
+                self.tab.flattener = Some(fs::flat::Flattener::again(roots, walk, lay_out, move || ctx.request_repaint()));
+                return;
+            }
+            let mut rows = rows;
+            self.tab.flat_folders = std::mem::take(&mut rows.walk.folders);
+            self.tab.view.show_flat(rows);
             self.land_pending_select();
-            self.tab.flat_folders = walked.folders;
             self.tab.flat_refused = false;
             // A change inside a folder listed reads it again too. A walk reads
             // everything anew: folders made anew under a name are watched again.
@@ -4733,7 +4834,7 @@ impl eframe::App for LumenApp {
         }
         self.poll_kids();
         self.read_kids(&ctx);
-        self.poll_flat();
+        self.poll_flat(&ctx);
         self.poll_reread();
         self.walk_flat(&ctx);
         if self.tab.flattener.is_some() {
@@ -6185,7 +6286,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.tab.flattener.is_some() {
             assert!(Instant::now() < deadline, "the walk never landed");
-            app.poll_flat();
+            app.poll_flat(ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -6674,7 +6775,7 @@ mod tests {
                 land(app);
             }
             app.walk_flat(ctx);
-            app.poll_flat();
+            app.poll_flat(ctx);
             app.poll_reread();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -6690,7 +6791,7 @@ mod tests {
                 land(app);
             }
             app.walk_flat(ctx);
-            app.poll_flat();
+            app.poll_flat(ctx);
             app.poll_reread();
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -6984,6 +7085,44 @@ mod tests {
         assert!(app.tab.lister.is_pending(app.tab.shown_id), "the change reloads once the walk landed");
     }
 
+    /// S13: ordering a huge walk takes seconds, so the frame that lands it does none of it.
+    #[test]
+    fn a_flatten_walk_lands_without_ordering_it_on_the_ui_thread() {
+        let (ctx, mut app, dir) = app_in("app-flat-off-ui");
+        std::fs::write(dir.join("sub/c.txt"), "C").unwrap();
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let before = LAID_OUT.get();
+        land_flat(&ctx, &mut app);
+        assert_eq!(listed(&app), ["sub", "a.txt", "b.txt", "c.txt"]);
+        assert_eq!(LAID_OUT.get(), before, "ordered on the UI thread");
+    }
+
+    /// S13: the rows are made for the sort, the filter and the hidden files as they are when the walk lands.
+    #[test]
+    fn what_changes_while_a_flatten_walk_runs_is_honoured_when_it_lands() {
+        let (ctx, mut app, dir) = app_in("app-flat-off-ui-changed");
+        for name in ["c.txt", ".hidden.txt", "other.md"] {
+            std::fs::write(dir.join("sub").join(name), "C").unwrap();
+        }
+        app.handle_action(&ctx, Action::ToggleFlat);
+        let hold = fs::flat::held::hold(&dir);
+        app.walk_flat(&ctx);
+        assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
+        app.tab.view.toggle_hidden();
+        app.tab.view.sort_by(SortColumn::Name);
+        assert!(app.tab.view.sort.descending, "Name was the column: it flips");
+        for c in "txt".chars() {
+            app.tab.view.push_filter(c);
+        }
+        app.tab.view.select_prefix("a.txt", None);
+        let before = LAID_OUT.get();
+        drop(hold);
+        land_flat(&ctx, &mut app);
+        assert_eq!(listed(&app), ["c.txt", "b.txt", "a.txt", ".hidden.txt"]);
+        assert_eq!(app.tab.view.selected_entry().map(|e| e.name.as_str()), Some("a.txt"), "the cursor stays on its entry");
+        assert_eq!(LAID_OUT.get(), before, "ordered on the UI thread");
+    }
+
     /// S12: a folder the walk read is watched while the walk runs, so a
     /// change in it shows once the walk lands, with no F5.
     #[test]
@@ -6994,7 +7133,7 @@ mod tests {
         app.walk_flat(&ctx);
         assert!(eventually(|| fs::flat::held::is_waiting(&dir)), "the walk read everything");
         // A frame while it runs, and the watch thread done with what it was told.
-        app.poll_flat();
+        app.poll_flat(&ctx);
         assert!(app.tab.flattener.is_some(), "still walking");
         app.watcher.settle();
         std::fs::write(dir.join("sub/new.txt"), "N").unwrap();

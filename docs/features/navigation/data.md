@@ -120,7 +120,7 @@ Regla (`Filters::allows`): una entrada no oculta siempre se lista; una oculta so
 | `tree` | `Tree` | Carpetas desplegadas (vista Árbol) | — | `View::toggle_open`, `apply_kids` |
 | `kids` | `Vec<Entry>` | Contenido de las carpetas desplegadas (o, con Ctrl+E, todas las entradas listadas) | — | `rebuild_rows` |
 | `depths` | `Vec<usize>` | Profundidad de cada fila; vacío (todo 0) fuera de la vista Árbol | — | `rebuild_rows` |
-| `flat`, `flat_found` | `Vec<PathBuf>`, `Vec<Entry>` | Raíces de Ctrl+E y lo que halló el recorrido; ver [Búsqueda](../search/data.md) | — | `set_flat`, `apply_flat`, `apply_reread` |
+| `flat`, `flat_found` | `Vec<PathBuf>`, `Vec<Entry>` | Raíces de Ctrl+E y lo que halló el recorrido; ver [Búsqueda](../search/data.md) | — | `set_flat`, `show_flat`, `apply_reread` |
 | `last_elapsed` | `Option<Duration>` | Duración del último listado, mostrada en la barra de estado | — | `apply_listing_at`, `apply_refresh` |
 | `error` | `Option<String>` | Línea de error roja; se borra a los 4 s (`NOTICE_TIME`) | — | listados fallidos y operaciones |
 

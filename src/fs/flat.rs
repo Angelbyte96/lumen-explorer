@@ -52,33 +52,51 @@ fn walk_telling(roots: &[PathBuf], cancel: &AtomicBool, seen: &AtomicUsize, read
     (!cancel.load(Ordering::Relaxed)).then_some(Walk { found, folders })
 }
 
-/// A walk running on its own thread. Dropping it cancels the walk.
-pub struct Flattener {
+/// A walk running on its own thread, which also makes a `T` of what it found
+/// (the rows to show). Dropping it cancels the walk.
+pub struct Flattener<T> {
     roots: Vec<PathBuf>,
-    rx: Receiver<Walk>,
+    rx: Receiver<T>,
     cancel: Arc<AtomicBool>,
     seen: Arc<AtomicUsize>,
     /// The folders read since the last [`Flattener::take_read`].
     read: Arc<Mutex<Vec<PathBuf>>>,
 }
 
-impl Flattener {
-    /// Starts [`walk`] on a new thread; `wake` runs there once it is done.
-    pub fn start(roots: Vec<PathBuf>, wake: impl Fn() + Send + 'static) -> Self {
+impl<T: Send + 'static> Flattener<T> {
+    /// Starts [`walk`] on a new thread, and `finish` there on what it found;
+    /// `wake` runs there once both are done.
+    pub fn start(roots: Vec<PathBuf>, finish: impl FnOnce(Walk) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Self {
+        let walked = roots.clone();
+        Self::spawn(roots, 0, wake, move |cancel, seen, read| {
+            let walk = walk_telling(&walked, cancel, seen, Some(read))?;
+            #[cfg(test)]
+            held::wait(&walked);
+            Some(finish(walk))
+        })
+    }
+
+    /// `finish` again, on a new thread, on a `walk` of `roots` already done.
+    pub fn again(roots: Vec<PathBuf>, walk: Walk, finish: impl FnOnce(Walk) -> T + Send + 'static, wake: impl Fn() + Send + 'static) -> Self {
+        Self::spawn(roots, walk.found.len(), wake, move |_, _, _| Some(finish(walk)))
+    }
+
+    /// Runs `work` on a new thread, with `found` entries found so far.
+    fn spawn(
+        roots: Vec<PathBuf>,
+        found: usize,
+        wake: impl Fn() + Send + 'static,
+        work: impl FnOnce(&AtomicBool, &AtomicUsize, &Mutex<Vec<PathBuf>>) -> Option<T> + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let seen = Arc::new(AtomicUsize::new(0));
-        let count = seen.clone();
-        let walked = roots.clone();
+        let seen = Arc::new(AtomicUsize::new(found));
         let read: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-        let telling = read.clone();
+        let (flag, count, telling) = (cancel.clone(), seen.clone(), read.clone());
         thread::spawn(move || {
-            if let Some(found) = walk_telling(&walked, &flag, &count, Some(&telling)) {
-                #[cfg(test)]
-                held::wait(&walked);
+            if let Some(done) = work(&flag, &count, &telling) {
                 // The receiver only disappears when the walk is no longer wanted.
-                let _ = tx.send(found);
+                let _ = tx.send(done);
                 wake();
             }
         });
@@ -101,13 +119,13 @@ impl Flattener {
         self.seen.load(Ordering::Relaxed)
     }
 
-    /// The roots walked and what they hold, once the walk is done.
-    pub fn poll(&self) -> Option<(Vec<PathBuf>, Walk)> {
-        self.rx.try_recv().ok().map(|found| (self.roots.clone(), found))
+    /// The roots walked and what was made of the walk, once it is done.
+    pub fn poll(&self) -> Option<(Vec<PathBuf>, T)> {
+        self.rx.try_recv().ok().map(|done| (self.roots.clone(), done))
     }
 }
 
-impl Drop for Flattener {
+impl<T> Drop for Flattener<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -385,7 +403,7 @@ mod tests {
     fn a_flattener_delivers_its_walk() {
         let root = tree("flat-walk-thread");
         let (tx, rx) = mpsc::channel();
-        let flattener = Flattener::start(vec![root.join("deps")], move || {
+        let flattener = Flattener::start(vec![root.join("deps")], |walk| walk, move || {
             let _ = tx.send(());
         });
         rx.recv().unwrap();
@@ -397,9 +415,9 @@ mod tests {
 
     /// Starts a walk of `root` and tells, once it got to the end (or after
     /// 2 s), whether it waits on a hold without being delivered.
-    fn held_back(root: &Path) -> (Flattener, mpsc::Receiver<()>, bool) {
+    fn held_back(root: &Path) -> (Flattener<Walk>, mpsc::Receiver<()>, bool) {
         let (tx, rx) = mpsc::channel();
-        let flattener = Flattener::start(vec![root.to_path_buf()], move || {
+        let flattener = Flattener::start(vec![root.to_path_buf()], |walk| walk, move || {
             let _ = tx.send(());
         });
         let until = std::time::Instant::now() + std::time::Duration::from_secs(2);

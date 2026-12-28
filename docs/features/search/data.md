@@ -166,7 +166,7 @@ Constantes (`src/ui/path_popup.rs`): `RESULTS` = 50 resultados guardados; `REFRE
 | `Reread.walked` | `Walk` | Lo que contienen las carpetas nuevas, hasta el fondo | `flat::reread` |
 | `Reread.replaced` | `Vec<PathBuf>` | Carpetas vistas antes y rehechas con el mismo nombre; cuentan como desaparecidas y nuevas | `flat::reread` |
 | `View.flat` | `Vec<PathBuf>` | Carpetas cuyo contenido se lista hasta el fondo, con las propias de la carpeta; vacío: no está activo (`is_flat`) | `View::set_flat`, `clear_flat` |
-| `View.flat_found` | `Vec<Entry>` | Lo que halló el recorrido, una vez aterrizó | `apply_flat`, `apply_reread` |
+| `View.flat_found` | `Vec<Entry>` | Lo que halló el recorrido, una vez aterrizó | `show_flat`, `apply_reread` |
 | `Tab.flat_folders` | `Vec<PathBuf>` | Las carpetas que el último recorrido (o relectura) listó | `poll_flat`, `poll_reread` |
 | `Tab.flat_due` | `bool` | Hace falta un recorrido (Ctrl+E, una recarga): arranca en el fotograma siguiente | `toggle_flat`, `apply` |
 | `Tab.flat_refused` | `bool` | Las carpetas no se vigilan (demasiadas o el sistema se negó): la vista no sigue los cambios hasta F5 | `check_refused` |
