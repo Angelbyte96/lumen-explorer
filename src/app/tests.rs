@@ -10123,9 +10123,9 @@ fn a_key_saved_in_options_works_in_the_list_at_once_and_its_menu_shows_it() {
     app_frame(&ctx, &mut app, vec![]);
     pick(&mut app, &["a.txt"]);
     app_frame(&ctx, &mut app, key_press(egui::Key::F10, egui::Modifiers::SHIFT));
+    wait_for_menu(&mut app);
     app_frame(&ctx, &mut app, vec![]);
-    let (texts, _) = app_frame(&ctx, &mut app, vec![]);
-    assert!(texts.iter().any(|t| t == "F4") && !texts.iter().any(|t| t == "F2"), "the menu's Rename row: {texts:?}");
+    assert_eq!(menu_item(&app, &Command::Rename).and_then(|item| item.shortcut), Some("F4"));
     app_frame(&ctx, &mut app, key_press(egui::Key::Escape, egui::Modifiers::NONE));
     app_frame(&ctx, &mut app, vec![]);
     app_frame(&ctx, &mut app, key_press(egui::Key::F4, egui::Modifiers::NONE));
