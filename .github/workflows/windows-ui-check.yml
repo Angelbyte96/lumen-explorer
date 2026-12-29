@@ -5,8 +5,9 @@
 # Then open the run -> Artifacts -> windows-ui-check, and look at the screenshots:
 # a green run only says that Lumen started, never closed by itself and quit on Alt+F4,
 # that files copied and cut went both ways between Lumen and File Explorer, that
-# layouts gave back their tabs, searches and window size, and that every scheme's
-# scene moved and held still when it should.
+# layouts gave back their tabs, searches and window size, that every scheme's
+# scene moved and held still when it should, and that a user's color theme followed
+# its file.
 name: Windows UI check
 
 on:
@@ -77,6 +78,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: scripts\windows-ui-check\backdrop.ps1
+      - name: Create, change, break and delete a color theme
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\themes.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
