@@ -284,8 +284,13 @@ impl LumenApp {
 
     /// Opens `folder` in a new tab after this one.
     pub(super) fn new_tab_at(&mut self, ctx: &egui::Context, folder: PathBuf) {
+        self.new_tab_selecting(ctx, folder, None);
+    }
+
+    /// Opens `folder` in a new tab after this one, with the entry named `select` selected.
+    pub(super) fn new_tab_selecting(&mut self, ctx: &egui::Context, folder: PathBuf, select: Option<String>) {
         let tab = Tab::new(folder, Some(&self.tab), self.log);
-        self.show_new_tab(ctx, tab, self.active + 1, None);
+        self.show_new_tab(ctx, tab, self.active + 1, select);
     }
 
     /// Puts `tab`, not in the bar yet, on screen as tab `index` and lists its

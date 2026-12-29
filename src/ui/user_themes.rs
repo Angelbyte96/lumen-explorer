@@ -155,7 +155,6 @@ pub(super) fn named(name: &str) -> Option<ThemeId> {
 }
 
 /// Reads the themes in `folder` from now on.
-#[cfg_attr(not(test), expect(dead_code, reason = "the app opens the folder in T2"))]
 pub fn open(folder: PathBuf) {
     REGISTRY.with_borrow_mut(|r| r.folder = Some(folder));
     reload();
@@ -181,13 +180,18 @@ pub fn reload() {
     REGISTRY.with_borrow_mut(|r| r.take_in(files));
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Options and the app ask for it in T2"))]
 pub fn folder() -> Option<PathBuf> {
     REGISTRY.with_borrow(|r| r.folder.clone())
 }
 
+/// Makes the themes folder, if it is not there, and returns it.
+pub fn make_folder() -> Result<PathBuf, String> {
+    let folder = folder().ok_or_else(|| tr!("There is no folder for the themes").to_owned())?;
+    fs::create_dir_all(&folder).map_err(|error| tr!("Cannot open the themes folder: {0}", error))?;
+    Ok(folder)
+}
+
 /// The themes some file gives, by name.
-#[cfg_attr(not(test), expect(dead_code, reason = "Options lists them in T2"))]
 pub fn listed() -> Vec<Scheme> {
     let mut listed: Vec<(String, Scheme)> = REGISTRY.with_borrow(|r| {
         let given = r.entries.iter().zip(0..=u16::MAX).filter(|(entry, _)| entry.palette.is_some());
@@ -198,20 +202,17 @@ pub fn listed() -> Vec<Scheme> {
 }
 
 /// What is wrong with the folder's files.
-#[cfg_attr(not(test), expect(dead_code, reason = "Options shows them in T2"))]
 pub fn notes() -> Vec<String> {
     REGISTRY.with_borrow(|r| r.notes.iter().map(Note::text).collect())
 }
 
 /// Whether `scheme` is a user theme no file gives.
-#[cfg_attr(not(test), expect(dead_code, reason = "Options says so in T2"))]
 pub fn is_missing(scheme: Scheme) -> bool {
     matches!(scheme, Scheme::User(id) if palette(id).is_none())
 }
 
 /// Writes a new theme file that starts from `base`'s background, text and
 /// accent, never over an existing one, and reads the folder again.
-#[cfg_attr(not(test), expect(dead_code, reason = "Options creates themes in T2"))]
 pub fn create(base: &Visuals) -> Result<(Scheme, PathBuf), String> {
     let folder = REGISTRY.with_borrow(|r| r.folder.clone()).ok_or_else(|| tr!("There is no folder for the themes").to_owned())?;
     reload();

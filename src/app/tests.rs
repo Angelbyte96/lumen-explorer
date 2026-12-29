@@ -9722,3 +9722,190 @@ fn the_window_size_is_known_where_the_system_tells_no_position() {
     assert_eq!(frame(egui::vec2(160.0, 28.0), true), Some([700.0, 500.0]), "a minimized window keeps its size");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const OCEAN: &str = "background = #101418\ntext = #c8ccd4\naccent = #3b82c4\n";
+const OCEAN_FILL: egui::Color32 = egui::Color32::from_rgb(0x10, 0x14, 0x18);
+const PLUM: &str = "background = #201020\ntext = #e0d0e0\naccent = #b060c0\n";
+const PLUM_FILL: egui::Color32 = egui::Color32::from_rgb(0x20, 0x10, 0x20);
+
+/// A folder with `config` as its settings, started as Lumen starts, and the
+/// themes folder beside the settings, holding `files`; no folder with none.
+fn themed_app(name: &str, config: impl FnOnce() -> Config, files: &[(&str, &str)]) -> (egui::Context, LumenApp, PathBuf, PathBuf) {
+    let (ctx, _, dir) = app_in(name);
+    let path = dir.join("cfg/lumen/config");
+    let themes = path.with_file_name("themes");
+    for (file, text) in files {
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join(file), text).unwrap();
+    }
+    config().save(&path).unwrap();
+    let path_dir = dir.clone();
+    let app = LumenApp::with_config(&ctx, dir, false, crate::config::open(Some(path)));
+    if let Some(watcher) = &app.themes_watcher {
+        watcher.settle();
+    }
+    (ctx, app, path_dir, themes)
+}
+
+fn ocean_chosen() -> Config {
+    let scheme = ui::theme::Scheme::named("Ocean").unwrap();
+    Config { schemes: ui::theme::Schemes { scheme, ..Default::default() }, ..Config::default() }
+}
+
+fn panel_fill(ctx: &egui::Context) -> egui::Color32 {
+    ctx.style_of(egui::Theme::Dark).visuals.panel_fill
+}
+
+/// Runs frames, as long as news of a folder may take to land, until `done`.
+fn frames_until(ctx: &egui::Context, app: &mut LumenApp, what: &str, done: impl Fn(&egui::Context, &LumenApp) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        run_frame(ctx, app, vec![]);
+        if done(ctx, app) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {:?}, {:?}", panel_fill(ctx), ui::user_themes::notes());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// One frame on a tall screen, and the texts it paints.
+fn app_texts(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    fn collect(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => texts.push((t.galley.text().to_owned(), t.galley.rect.translate(t.pos.to_vec2()))),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+            _ => {}
+        }
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1300.0));
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    output.shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+    texts
+}
+
+fn app_click(ctx: &egui::Context, app: &mut LumenApp, text: &str) {
+    app_texts(ctx, app, vec![]);
+    let texts = app_texts(ctx, app, vec![]);
+    let pos = texts.iter().find(|(t, _)| t == text).unwrap_or_else(|| panic!("{text:?} not painted: {texts:?}")).1.center();
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    app_texts(ctx, app, vec![egui::Event::PointerMoved(pos), button(true), button(false)]);
+}
+
+#[test]
+fn a_chosen_theme_of_the_users_shows_at_start() {
+    let (ctx, app, ..) = themed_app("app-theme-start", ocean_chosen, &[("Ocean.txt", OCEAN)]);
+    assert_eq!(app.schemes.scheme.name(), "Ocean");
+    assert_eq!(panel_fill(&ctx), OCEAN_FILL);
+    assert!(app.themes_watcher.is_some(), "its folder is watched");
+}
+
+#[test]
+fn the_chosen_themes_file_is_followed_as_it_is_saved_broken_deleted_and_restored() {
+    let config = || {
+        let mut config = ocean_chosen();
+        config.appearance.spacing = 8;
+        config.appearance.round_corners = false;
+        config
+    };
+    let (ctx, mut app, _, themes) = themed_app("app-theme-live", config, &[("Ocean.txt", OCEAN)]);
+    let file = themes.join("Ocean.txt");
+    let lumen = ui::theme::Scheme::Lumen.visuals(egui::Theme::Dark).panel_fill;
+    let kept = |ctx: &egui::Context| {
+        let style = ctx.style_of(egui::Theme::Dark);
+        assert_eq!(style.spacing.item_spacing.y, 6.0, "the spacing chosen");
+        assert!(!ui::theme::rounded(&style.visuals), "square corners still");
+    };
+    // Frames with nothing new on disk leave the style alone.
+    ctx.all_styles_mut(|style| style.visuals.panel_fill = egui::Color32::RED);
+    for _ in 0..3 {
+        run_frame(&ctx, &mut app, vec![]);
+    }
+    assert_eq!(panel_fill(&ctx), egui::Color32::RED);
+    std::fs::write(&file, PLUM).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+    kept(&ctx);
+    assert!(!app.options.is_open());
+    std::fs::write(&file, "background = #2").unwrap();
+    frames_until(&ctx, &mut app, "broken", |_, _| !ui::user_themes::notes().is_empty());
+    assert_eq!(panel_fill(&ctx), PLUM_FILL, "the last good colors stay");
+    std::fs::remove_file(&file).unwrap();
+    frames_until(&ctx, &mut app, "deleted", |ctx, _| panel_fill(ctx) == lumen);
+    kept(&ctx);
+    assert_eq!(app.schemes.scheme.name(), "Ocean", "the name stays chosen");
+    std::fs::write(&file, OCEAN).unwrap();
+    frames_until(&ctx, &mut app, "restored", |ctx, _| panel_fill(ctx) == OCEAN_FILL);
+    kept(&ctx);
+}
+
+/// Whether `folder` is the tab on screen, listed, with `selected` selected.
+fn shows_folder(app: &LumenApp, folder: &Path, selected: Option<&str>) -> bool {
+    app.tab.view.current == folder
+        && !app.tab.lister.is_pending(app.tab.shown_id)
+        && selected.is_none_or(|name| app.tab.view.selected_entry().is_some_and(|e| e.name == name))
+}
+
+#[test]
+fn creating_a_theme_opens_its_folder_in_a_new_tab_saves_its_name_and_follows_the_file() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-create", Config::default, &[]);
+    assert!(app.themes_watcher.is_none(), "no folder yet");
+    let first = app.tab.view.current.clone();
+    app.handle_menu(&ctx, AppMenuEvent::Options);
+    app_click(&ctx, &mut app, "Color Scheme");
+    app_click(&ctx, &mut app, "Create a theme…");
+    assert!(!app.options.is_open());
+    frames_until(&ctx, &mut app, "the folder", |_, app| shows_folder(app, &themes, Some("my-theme.txt")));
+    assert_eq!((app.tabs.len(), app.active), (2, 1), "a new tab");
+    assert_eq!(app.tab_folders(), [first, themes.clone()]);
+    let saved = Config::load(&themes.with_file_name("config")).unwrap();
+    assert_eq!(saved.schemes.scheme.name(), "My theme");
+    app.themes_watcher.as_ref().expect("watched once made").settle();
+    std::fs::write(themes.join("my-theme.txt"), format!("name = My theme\n{PLUM}")).unwrap();
+    frames_until(&ctx, &mut app, "edited", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+}
+
+#[test]
+fn open_themes_folder_makes_it_opens_it_in_a_new_tab_and_watches_it() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-folder", Config::default, &[]);
+    app.handle_menu(&ctx, AppMenuEvent::Options);
+    app_click(&ctx, &mut app, "Color Scheme");
+    app_click(&ctx, &mut app, "Open themes folder");
+    assert!(themes.is_dir() && !app.options.is_open());
+    frames_until(&ctx, &mut app, "the folder", |_, app| shows_folder(app, &themes, None));
+    assert_eq!((app.tabs.len(), app.active), (2, 1));
+    assert!(app.themes_watcher.is_some());
+}
+
+#[test]
+fn opening_options_reads_themes_made_since_the_start_and_watches_their_folder() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-options", ocean_chosen, &[]);
+    assert!(app.themes_watcher.is_none());
+    std::fs::create_dir_all(&themes).unwrap();
+    std::fs::write(themes.join("Ocean.txt"), OCEAN).unwrap();
+    app.handle_menu(&ctx, AppMenuEvent::Options);
+    assert_eq!(panel_fill(&ctx), OCEAN_FILL);
+    app.themes_watcher.as_ref().expect("watched now").settle();
+    std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+}
+
+// Windows keeps a watched folder's name until its handle closes.
+#[cfg(unix)]
+#[test]
+fn a_themes_folder_removed_and_made_again_is_watched_after_options_opens() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-remade", ocean_chosen, &[("Ocean.txt", OCEAN)]);
+    let lumen = ui::theme::Scheme::Lumen.visuals(egui::Theme::Dark).panel_fill;
+    std::fs::remove_file(themes.join("Ocean.txt")).unwrap();
+    std::fs::remove_dir(&themes).unwrap();
+    frames_until(&ctx, &mut app, "removed", |ctx, app| panel_fill(ctx) == lumen && app.themes_watcher.is_none());
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("Ocean.txt"), OCEAN).unwrap();
+    app.handle_menu(&ctx, AppMenuEvent::Options);
+    assert_eq!(panel_fill(&ctx), OCEAN_FILL);
+    app.themes_watcher.as_ref().expect("watched again").settle();
+    std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+}

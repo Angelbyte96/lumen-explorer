@@ -9,7 +9,7 @@
 //! other installed family, read once per session.
 
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
@@ -18,6 +18,7 @@ use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::fonts::Catalogue;
 use crate::i18n::{Language, tr};
 use crate::ui::theme::{Scheme, Schemes};
+use crate::ui::user_themes;
 
 /// Every setting the window edits.
 #[derive(Clone, PartialEq, Default)]
@@ -223,7 +224,13 @@ impl Opt {
     fn choices(self, prefs: &Prefs, here: &Path) -> Vec<Choice> {
         match self {
             Opt::Language => Language::ALL.map(Choice::Language).to_vec(),
-            Opt::Scheme | Opt::Light | Opt::Dark => Scheme::ALL.map(Choice::Scheme).to_vec(),
+            Opt::Scheme | Opt::Light | Opt::Dark => {
+                let mut all: Vec<Choice> = Scheme::ALL.into_iter().chain(user_themes::listed()).map(Choice::Scheme).collect();
+                if user_themes::folder().is_some() {
+                    all.extend([Choice::NewTheme, Choice::ThemesFolder]);
+                }
+                all
+            }
             Opt::CharKey => CharKey::ALL.map(Choice::CharKey).to_vec(),
             Opt::NewTab => NewTab::ALL.map(Choice::NewTab).to_vec(),
             Opt::InspectorLayout => InspectorLayout::ALL.map(Choice::Layout).to_vec(),
@@ -400,6 +407,9 @@ enum Choice {
     Language(Language),
     Layout(InspectorLayout),
     Motion(BackdropMotion),
+    /// The two lines after the schemes: actions, never the one in use.
+    NewTheme,
+    ThemesFolder,
 }
 
 impl Choice {
@@ -415,6 +425,8 @@ impl Choice {
             Choice::Startup(Startup::LastSession) => tr!("Last Session").to_owned(),
             Choice::Startup(Startup::Home) => tr!("Home").to_owned(),
             Choice::Startup(Startup::Folder(path)) => tr!("Folder: {0}", path.display()),
+            Choice::NewTheme => tr!("Create a theme…").to_owned(),
+            Choice::ThemesFolder => tr!("Open themes folder").to_owned(),
         }
     }
 
@@ -430,6 +442,14 @@ impl Choice {
 
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The themes folder Options asks the app to open, with the new file in it
+/// to select, if one was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRequest {
+    pub folder: PathBuf,
+    pub file: Option<PathBuf>,
 }
 
 /// The rows the window shows: the options that apply now (the ones of
@@ -546,6 +566,10 @@ pub struct Options {
     all_fonts: bool,
     /// The installed families, scanned once and kept for the session.
     catalogue: Catalogue,
+    /// Why the last theme action failed, shown in the scheme list.
+    theme_error: Option<String>,
+    /// The themes folder to open, until the app takes it.
+    folder_request: Option<FolderRequest>,
 }
 
 impl Options {
@@ -559,19 +583,62 @@ impl Options {
         self.open
     }
 
-    fn close(&mut self) {
-        // Closing only hides the window: the families stay for the session.
-        let catalogue = std::mem::take(&mut self.catalogue);
-        *self = Self { catalogue, ..Self::default() };
+    /// The themes folder a line of a scheme list asked for, once.
+    pub fn take_folder_request(&mut self) -> Option<FolderRequest> {
+        self.folder_request.take()
     }
 
-    /// Enter or a click on the row (or choice) `index`.
-    fn use_row(&mut self, prefs: &mut Prefs, here: &Path, index: usize) {
+    /// "Create a theme…": writes a file that starts from the colors of the
+    /// row's scheme, chooses it in that row and closes to show the file.
+    fn new_theme(&mut self, prefs: &mut Prefs, row: Opt, system: egui::Theme) {
+        let Some(Choice::Scheme(current)) = row.chosen(prefs) else { return };
+        let theme = match row {
+            Opt::Light => egui::Theme::Light,
+            Opt::Dark => egui::Theme::Dark,
+            _ => system,
+        };
+        match user_themes::create(&current.visuals(theme)) {
+            Ok((scheme, file)) => {
+                row.choose(prefs, Choice::Scheme(scheme));
+                self.close();
+                self.folder_request = user_themes::folder().map(|folder| FolderRequest { folder, file: Some(file) });
+            }
+            Err(error) => self.theme_error = Some(error),
+        }
+    }
+
+    /// "Open themes folder": makes it if needed and closes to show it.
+    fn themes_folder(&mut self) {
+        match user_themes::make_folder() {
+            Ok(folder) => {
+                self.close();
+                self.folder_request = Some(FolderRequest { folder, file: None });
+            }
+            Err(error) => self.theme_error = Some(error),
+        }
+    }
+
+    fn close(&mut self) {
+        // Closing only hides the window: the families stay for the session,
+        // and a folder asked for stays until the app takes it.
+        let catalogue = std::mem::take(&mut self.catalogue);
+        let folder_request = self.folder_request.take();
+        *self = Self { catalogue, folder_request, ..Self::default() };
+    }
+
+    /// Enter or a click on the row (or choice) `index`, the system using
+    /// the `system` theme.
+    fn use_row(&mut self, prefs: &mut Prefs, here: &Path, index: usize, system: egui::Theme) {
         if let Some(opt) = self.list {
             if opt.is_font() {
                 self.choose_font(prefs, opt, index);
             } else if let Some(choice) = opt.choices(prefs, here).into_iter().nth(index) {
-                opt.choose(prefs, choice);
+                self.theme_error = None;
+                match choice {
+                    Choice::NewTheme => self.new_theme(prefs, opt, system),
+                    Choice::ThemesFolder => self.themes_folder(),
+                    choice => opt.choose(prefs, choice),
+                }
             }
             return;
         }
@@ -707,6 +774,7 @@ impl Options {
     fn back(&mut self, prefs: &Prefs) {
         self.all_fonts = false;
         self.list_search.clear();
+        self.theme_error = None;
         if let Some(opt) = self.list.take() {
             self.picked = listed(prefs, &self.search, self.windows).iter().position(|&o| o == opt).unwrap_or(0);
         }
@@ -773,7 +841,11 @@ impl Options {
                 self.picked = (self.picked + count - 1) % count;
             }
             if keys.enter {
-                self.use_row(prefs, here, self.picked);
+                self.use_row(prefs, here, self.picked, ctx.theme());
+                // A theme action closed the window: draw no more of it.
+                if !self.open {
+                    return;
+                }
             }
             if keys.reset {
                 let opt = self.list.or_else(|| listed(prefs, &self.search, self.windows).get(self.picked).copied());
@@ -811,6 +883,7 @@ impl Options {
         let all = self.all_fonts;
         // The arrows bring the row they pick into view; the wheel is left alone.
         let follow = keys.up || keys.down;
+        let theme_error = self.theme_error.as_deref();
         let search = &mut self.search;
         let list_search = &mut self.list_search;
         let mut ask = None;
@@ -829,7 +902,7 @@ impl Options {
                 }
                 Some(opt) => {
                     ctx.memory_mut(|m| m.surrender_focus(field_id()));
-                    ask = list_of(ui, opt, shown, here, picked);
+                    ask = list_of(ui, opt, shown, here, OpenList { picked, follow, error: theme_error });
                 }
                 None => {
                     ui.horizontal(|ui| {
@@ -871,7 +944,9 @@ impl Options {
         match ask {
             Some(Ask::Use(index)) => {
                 self.picked = index;
-                self.use_row(prefs, here, index);
+                self.use_row(prefs, here, index, ctx.theme());
+                // The line that says why an action failed shows next frame.
+                ctx.request_repaint();
             }
             Some(Ask::Reset(opt)) => opt.restore(prefs),
             Some(Ask::Number(opt, value)) => opt.set_number(prefs, value),
@@ -1044,17 +1119,44 @@ fn choice_row(ui: &mut egui::Ui, name: &str, marked: bool, picked: bool, index: 
     (row.response.clicked().then_some(Ask::Use(index)), row.response)
 }
 
-/// The choices for `opt`, under a back button and its name.
-fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, picked: usize) -> Option<Ask> {
+/// What a list of choices draws besides them: the line picked, whether the
+/// arrows picked it (to bring it into view) and why a theme action failed.
+struct OpenList<'a> {
+    picked: usize,
+    follow: bool,
+    error: Option<&'a str>,
+}
+
+/// The choices for `opt`, under a back button and its name; a color scheme's
+/// list ends with what is wrong with the user's themes.
+fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, list: OpenList<'_>) -> Option<Ask> {
     let mut ask = list_header(ui, opt);
-    let current = opt.chosen(prefs);
-    for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
-        let name = choice.name();
-        let (clicked, _) = choice_row(ui, &name, current.as_ref() == Some(&choice), picked == index, index);
-        if clicked.is_some() {
-            ask = clicked;
-        }
+    // Over the lines, so it shows wherever they are scrolled to.
+    let top = ui.cursor().top();
+    if let Some(error) = list.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
     }
+    let current = opt.chosen(prefs);
+    let room = (ui.ctx().content_rect().height() - CHROME - (ui.cursor().top() - top)).max(0.0);
+    let scroll = egui::ScrollArea::vertical().id_salt(("lumen_options_choices", opt.label())).max_height(room).min_scrolled_height(room);
+    scroll.show(ui, |ui| {
+        for (index, choice) in opt.choices(prefs, here).into_iter().enumerate() {
+            let name = choice.name();
+            let (clicked, line) = choice_row(ui, &name, current.as_ref() == Some(&choice), list.picked == index, index);
+            if list.follow && list.picked == index {
+                line.scroll_to_me(None);
+            }
+            if clicked.is_some() {
+                ask = clicked;
+            }
+        }
+        if let Some(Choice::Scheme(chosen)) = current {
+            let gone = user_themes::is_missing(chosen).then(|| tr!("{0}: its file is not in the themes folder, so Lumen's colors show", chosen.name()));
+            for line in user_themes::notes().into_iter().chain(gone) {
+                ui.colored_label(ui.visuals().warn_fg_color, line);
+            }
+        }
+    });
     ask
 }
 
@@ -1252,6 +1354,7 @@ mod tests {
     use crate::fonts::{CURATED_LIMIT, Catalogue, Fonts, curated};
     use crate::ui::testing::run_on;
     use crate::ui::theme::Scheme;
+    use crate::ui::user_themes;
     use eframe::egui::{Event, Key, Modifiers};
 
     const SYSTEM: &str = "System Light / Dark Scheme";
@@ -1615,6 +1718,7 @@ mod tests {
         here: std::path::PathBuf,
         /// Whether the platform is Windows: Show System Files shows only there.
         windows: bool,
+        screen: egui::Rect,
     }
 
     impl Window {
@@ -1641,7 +1745,7 @@ mod tests {
         }
 
         fn with(behavior: Behavior, windows: bool, appearance: Appearance) -> Self {
-            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), appearance, behavior, here: "/srv/work".into(), windows };
+            let mut window = Window { ctx: egui::Context::default(), options: Options::default(), schemes: Schemes::default(), appearance, behavior, here: "/srv/work".into(), windows, screen: SCREEN };
             window.options.open();
             window.step(vec![]);
             window.step(vec![]);
@@ -1649,8 +1753,8 @@ mod tests {
         }
 
         fn step(&mut self, events: Vec<Event>) -> Texts {
-            let Window { ctx, options, schemes, appearance, behavior, here, windows } = self;
-            texts_of(&run_on(ctx, SCREEN, events, |ui| options.show(ui.ctx(), schemes, appearance, behavior, here, *windows)).1)
+            let Window { ctx, options, schemes, appearance, behavior, here, windows, screen } = self;
+            texts_of(&run_on(ctx, *screen, events, |ui| options.show(ui.ctx(), schemes, appearance, behavior, here, *windows)).1)
         }
 
         fn click_on(&mut self, text: &str) -> Texts {
@@ -2624,5 +2728,282 @@ mod tests {
         window.step(key(Key::ArrowLeft));
         assert_eq!(caret(&window), end.map(|i| i - 1), "the caret keeps left");
         assert_eq!(window.appearance.font_size, DEFAULT_FONT_SIZE, "the number is left alone");
+    }
+
+    const CREATE: &str = "Create a theme…";
+    const OPEN_FOLDER: &str = "Open themes folder";
+    const OCEAN: &str = "background = #101418\ntext = #c8ccd4\naccent = #3b82c4\n";
+
+    /// A themes folder of the test's own, removed when the test ends.
+    struct Themes(std::path::PathBuf);
+
+    impl Themes {
+        fn new(name: &str) -> Self {
+            Self(crate::fs::ops::tests::fresh_fixture(&format!("options-themes-{name}")).join("themes"))
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            std::fs::create_dir_all(&self.0).unwrap();
+            std::fs::write(self.0.join(file), text).unwrap();
+        }
+
+        fn open(&self) {
+            user_themes::open(self.0.clone());
+        }
+    }
+
+    impl Drop for Themes {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    fn mine(name: &str) -> Scheme {
+        Scheme::named(name).unwrap()
+    }
+
+    /// Whether the "•" is on the line of `text`.
+    fn marked(texts: &Texts, text: &str) -> bool {
+        texts.iter().any(|(t, r)| t == CURRENT && (r.center().y - at(texts, text).center().y).abs() < 1.0)
+    }
+
+    fn shows_scheme(window: &Window, scheme: Scheme) {
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            assert_eq!(window.ctx.style_of(theme).visuals, scheme.visuals(theme), "{scheme:?} applied to {theme:?}");
+        }
+    }
+
+    #[test]
+    fn the_scheme_list_shows_the_users_themes_after_the_built_ins_and_a_click_applies_one_at_once() {
+        let themes = Themes::new("click");
+        themes.write("1.txt", &format!("name = Beta\n{OCEAN}"));
+        themes.write("2.txt", &format!("name = Alpha\n{OCEAN}"));
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        let list = window.click_on("Color Scheme");
+        let lines: Vec<&str> = Scheme::ALL.iter().map(|s| s.name()).chain(["Alpha", "Beta", CREATE, OPEN_FOLDER]).collect();
+        let tops: Vec<f32> = lines.iter().map(|t| at(&list, t).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "built-ins, then the user's by name, then the actions: {tops:?}");
+        assert!(marked(&list, "Lumen"));
+        let list = window.click_on("Beta");
+        assert_eq!(window.schemes, Schemes { scheme: mine("Beta"), ..Schemes::default() });
+        shows_scheme(&window, mine("Beta"));
+        assert_eq!(window.ctx.style_of(egui::Theme::Dark).visuals.panel_fill, egui::Color32::from_rgb(0x10, 0x14, 0x18));
+        assert!(marked(&list, "Beta"), "the one in use is marked");
+        assert_eq!(list.iter().filter(|(t, _)| t == CURRENT).count(), 1);
+        assert!(window.options.is_open());
+        assert_eq!(window.options.take_folder_request(), None);
+        at(&window.back(), "Beta ›");
+    }
+
+    #[test]
+    fn the_arrows_and_enter_choose_a_users_theme() {
+        let themes = Themes::new("keys");
+        themes.write("1.txt", &format!("name = Alpha\n{OCEAN}"));
+        themes.write("2.txt", &format!("name = Beta\n{OCEAN}"));
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        window.click_on("Color Scheme");
+        // Opens picked on Lumen; Beta is the last theme.
+        let beta = Scheme::ALL.len() + 1;
+        for _ in window.options.picked..beta {
+            window.step(key(Key::ArrowDown));
+        }
+        window.step(key(Key::Enter));
+        assert_eq!(window.schemes.scheme, mine("Beta"));
+        shows_scheme(&window, mine("Beta"));
+        assert!(marked(&window.step(vec![]), "Beta"));
+        // Past the two action lines the pick wraps round to the first scheme.
+        for _ in 0..3 {
+            window.step(key(Key::ArrowDown));
+        }
+        window.step(key(Key::Enter));
+        assert_eq!(window.schemes.scheme, Scheme::ALL[0]);
+    }
+
+    #[test]
+    fn without_a_themes_folder_the_scheme_list_has_no_action_lines() {
+        let mut window = Window::opened(Behavior::default());
+        let list = window.click_on("Color Scheme");
+        at(&list, "Aurora");
+        assert!(!painted(&list, CREATE) && !painted(&list, OPEN_FOLDER), "{list:?}");
+        assert_eq!(window.options.count(&Prefs::default(), Path::new("/")), Scheme::ALL.len());
+    }
+
+    fn background_line(visuals: &egui::Visuals) -> String {
+        let c = visuals.panel_fill;
+        format!("background = #{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+    }
+
+    #[test]
+    fn create_a_theme_starts_from_the_rows_scheme_chooses_it_there_and_closes_asking_for_the_folder() {
+        let themes = Themes::new("create");
+        themes.open();
+        // Lumen follows the system theme, so each row starts from its own colors.
+        let cases = [
+            (false, "Color Scheme", egui::Theme::Dark, "My theme", "my-theme.txt"),
+            (true, "Light Color Scheme", egui::Theme::Light, "My theme 2", "my-theme-2.txt"),
+            (true, "Dark Color Scheme", egui::Theme::Dark, "My theme 3", "my-theme-3.txt"),
+        ];
+        for (follow_system, row, theme, name, file) in cases {
+            let mut window = Window::opened(Behavior::default());
+            window.schemes.follow_system = follow_system;
+            window.step(vec![]);
+            window.click_on(row);
+            let after = window.click_on(CREATE);
+            assert!(!window.options.is_open(), "{row}: closed");
+            assert!(!painted(&after, footer_text()));
+            let request = window.options.take_folder_request();
+            assert_eq!(request, Some(FolderRequest { folder: themes.0.clone(), file: Some(themes.0.join(file)) }), "{row}");
+            assert_eq!(window.options.take_folder_request(), None, "asked once");
+            let mut expected = Schemes { follow_system, ..Schemes::default() };
+            *match row {
+                "Color Scheme" => &mut expected.scheme,
+                "Light Color Scheme" => &mut expected.light,
+                _ => &mut expected.dark,
+            } = mine(name);
+            assert_eq!(window.schemes, expected, "{row}: chosen in that row only");
+            assert_eq!(window.ctx.style_of(theme).visuals, mine(name).visuals(theme), "{row}: applied");
+            let text = std::fs::read_to_string(themes.0.join(file)).unwrap();
+            let base = background_line(&Scheme::Lumen.visuals(theme));
+            assert!(text.lines().any(|line| line == base), "{row}: {base:?} in {text}");
+        }
+    }
+
+    #[test]
+    fn enter_on_create_a_theme_does_the_same() {
+        let themes = Themes::new("create-keys");
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        window.click_on("Color Scheme");
+        for _ in window.options.picked..Scheme::ALL.len() {
+            window.step(key(Key::ArrowDown));
+        }
+        let after = window.step(key(Key::Enter));
+        assert!(!window.options.is_open());
+        assert!(!painted(&after, CREATE) && !painted(&after, footer_text()), "nothing of the window on that frame: {after:?}");
+        assert_eq!(window.schemes.scheme, mine("My theme"));
+        assert!(themes.0.join("my-theme.txt").is_file());
+        assert!(window.options.take_folder_request().is_some());
+    }
+
+    #[test]
+    fn a_theme_action_that_fails_says_why_keeps_the_window_and_changes_nothing() {
+        let themes = Themes::new("fail");
+        std::fs::write(&themes.0, "not a folder").unwrap();
+        themes.open();
+        let said = |list: &Texts, start: &str| list.iter().any(|(t, _)| t.starts_with(start));
+        let mut window = Window::opened(Behavior::default());
+        window.click_on("Color Scheme");
+        window.click_on(CREATE);
+        let list = window.step(vec![]);
+        assert!(said(&list, "Cannot create the theme: "), "{list:?}");
+        assert!(window.options.is_open() && painted(&list, CREATE));
+        assert_eq!(window.schemes, Schemes::default());
+        assert_eq!(window.options.take_folder_request(), None);
+        window.click_on(OPEN_FOLDER);
+        let list = window.step(vec![]);
+        assert!(said(&list, "Cannot open the themes folder: "), "{list:?}");
+        assert!(!said(&list, "Cannot create the theme: "), "only the last failure");
+        assert!(window.options.is_open());
+        assert_eq!(window.options.take_folder_request(), None);
+        assert_eq!(std::fs::read_to_string(&themes.0).unwrap(), "not a folder");
+        window.back();
+        assert!(!said(&window.click_on("Color Scheme"), "Cannot open"), "gone once the list is left");
+    }
+
+    #[test]
+    fn open_themes_folder_makes_the_folder_and_asks_for_it_without_a_file() {
+        let themes = Themes::new("open");
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        window.click_on("Color Scheme");
+        window.click_on(OPEN_FOLDER);
+        assert!(themes.0.is_dir());
+        assert!(!window.options.is_open());
+        assert_eq!(window.options.take_folder_request(), Some(FolderRequest { folder: themes.0.clone(), file: None }));
+        assert_eq!(window.schemes, Schemes::default());
+        assert_eq!(std::fs::read_dir(&themes.0).unwrap().count(), 0, "no file made");
+    }
+
+    #[test]
+    fn the_scheme_lists_alone_show_the_notes_and_say_a_chosen_themes_file_is_not_there() {
+        let themes = Themes::new("notes");
+        themes.write("bad.txt", "text = #fff\n");
+        themes.write("odd.txt", &format!("name = Odd\n{OCEAN}sparkle = 1\n"));
+        themes.open();
+        let notes = user_themes::notes();
+        assert_eq!(notes.len(), 2);
+        let missing = "Gone: its file is not in the themes folder, so Lumen's colors show";
+        let mut window = Window::opened(Behavior::default());
+        // No fade: the words are read at full strength.
+        window.ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        window.schemes = Schemes { scheme: mine("Gone"), light: mine("Odd"), ..Schemes::default() };
+        let rows = window.step(vec![]);
+        assert!(painted(&rows, "Gone ›"), "the row keeps the name");
+        assert!(!painted(&rows, missing) && !notes.iter().any(|n| painted(&rows, n)), "not on the rows: {rows:?}");
+        let list = window.click_on("Color Scheme");
+        let after = at(&list, OPEN_FOLDER).bottom();
+        for line in notes.iter().map(String::as_str).chain([missing]) {
+            assert!(at(&list, line).top() >= after - 1.0, "{line:?} after the lines");
+        }
+        assert!(!marked(&list, CREATE) && !marked(&list, OPEN_FOLDER));
+        let (_, shapes) = run_on(&window.ctx, SCREEN, vec![], |ui| window.options.show(ui.ctx(), &mut window.schemes, &mut window.appearance, &mut window.behavior, &window.here, false));
+        let inks = fills_and_inks(&shapes).1;
+        let warning = window.ctx.style_of(egui::Theme::Dark).visuals.warn_fg_color;
+        for line in &notes {
+            assert_eq!(inks.iter().find(|(t, _)| t == line).map(|(_, c)| *c), Some(warning), "{line:?}");
+        }
+        window.back();
+        let other = window.click_on("Language");
+        assert!(!painted(&other, missing) && !notes.iter().any(|n| painted(&other, n)) && !painted(&other, CREATE), "{other:?}");
+        // With the system switch on, only the row whose theme is gone says so.
+        window.back();
+        window.schemes.follow_system = true;
+        window.schemes.dark = mine("Gone");
+        window.step(vec![]);
+        assert!(!painted(&window.click_on("Light Color Scheme"), missing), "Odd is there");
+        window.back();
+        at(&window.click_on("Dark Color Scheme"), missing);
+    }
+
+    #[test]
+    fn a_long_scheme_list_scrolls_and_the_arrows_bring_the_picked_line_into_view() {
+        let themes = Themes::new("long");
+        for index in 0..30 {
+            themes.write(&format!("{index:02}.txt"), &format!("name = Theme {index:02}\n{OCEAN}"));
+        }
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        window.screen = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 400.0));
+        window.step(vec![]);
+        let list = window.click_on("Color Scheme");
+        assert!(!painted(&list, OPEN_FOLDER) && !painted(&list, "Theme 29"), "past the fold");
+        at(&list, footer_text());
+        let last = Scheme::ALL.len() + 30 + 1;
+        for _ in window.options.picked..last {
+            window.step(key(Key::ArrowDown));
+        }
+        for _ in 0..5 {
+            window.step(vec![]);
+        }
+        let list = window.step(vec![]);
+        at(&list, OPEN_FOLDER);
+        assert!(!painted(&list, "Lumen"), "scrolled");
+        at(&list, footer_text());
+    }
+
+    #[test]
+    fn the_reset_icon_of_a_row_with_a_users_theme_puts_lumen_back() {
+        let themes = Themes::new("reset");
+        themes.write("ocean.txt", OCEAN);
+        themes.open();
+        let mut window = Window::opened(Behavior::default());
+        window.click_on("Color Scheme");
+        window.click_on("ocean");
+        window.back();
+        window.click_on(RESET);
+        assert_eq!(window.schemes, Schemes::default());
+        shows_scheme(&window, Scheme::Lumen);
     }
 }

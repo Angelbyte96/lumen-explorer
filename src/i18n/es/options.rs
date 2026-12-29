@@ -113,4 +113,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("links and the letters a search marks", "enlaces y las letras que marca una búsqueda"),
     ("warnings", "advertencias"),
     ("errors", "errores"),
+    // The user's color themes, in the color scheme lists.
+    ("Create a theme…", "Crear un tema…"),
+    ("Open themes folder", "Abrir la carpeta de temas"),
+    ("Cannot open the themes folder: {0}", "No se puede abrir la carpeta de temas: {0}"),
+    ("{0}: its file is not in the themes folder, so Lumen's colors show", "{0}: su archivo no está en la carpeta de temas, así que se ven los colores de Lumen"),
 ];
