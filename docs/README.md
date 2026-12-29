@@ -30,7 +30,7 @@ Lumen es un explorador de archivos de escritorio, rápido, ligero y pensado para
 | [Previsualizaciones](features/previews/README.md) | Panel de vista previa (Space) y miniaturas de imágenes, vídeos, PDF, HEIC y SVG, leídos fuera del hilo de la interfaz |
 | [Arrastrar y soltar](features/drag-and-drop/README.md) | Arrastrar dentro de Lumen, recibir arrastres de otras aplicaciones (Wayland) y entregarlos fuera (Wayland y Windows) |
 | [Lumen Setup](features/setup/README.md) | Instalación para la persona actual sin administrador, los cuatro interruptores, FileManager1 y el script de PowerShell de Windows |
-| [Opciones](features/options/README.md) | La ventana Opciones, el archivo `config` que lo guarda todo y el catálogo de traducciones al español. Para usar tus colores: [temas de usuario](features/options/user-themes.md). Para añadir un esquema al código: [guía y prompt](features/options/new-scheme.md) |
+| [Opciones](features/options/README.md) | La ventana Opciones, el archivo `config` que lo guarda todo y el catálogo de traducciones al español. Para usar tus colores: [temas de usuario](features/options/user-themes.md). Para cambiar las teclas: [atajos de teclado](features/options/shortcuts.md). Para añadir un esquema al código: [guía y prompt](features/options/new-scheme.md) |
 | [Lugares](features/places/README.md) | Panel lateral (Bookmarks, Places, Storage, Recents), This PC, la vista Recycle Bin de Windows y las puntuaciones de visita |
 
 Cada funcionalidad tiene su README (componentes, C4 nivel 3) y, cuando hay material, `data.md`, `states.md` y `flows.md` en la misma carpeta.
@@ -42,6 +42,7 @@ Cada funcionalidad tiene su README (componentes, C4 nivel 3) y, cuando hay mater
 | [0001](adr/0001-glow-opengl-backend-instead-of-wgpu.md) | accepted | Dibujar con `glow` (OpenGL) en lugar de `wgpu`: el binario es mucho más pequeño, a costa de necesitar OpenGL en el sistema |
 | [0002](adr/0002-vendored-egui-winit-menu-key-patch.md) | accepted | Mantener una copia vendorizada de `egui-winit` con un solo parche para que la tecla Menú abra el menú contextual (Mayús+F10) |
 | [0003](adr/0003-windows-setup-emits-powershell-script.md) | accepted | Mientras el `.exe` no esté firmado, Setup en Windows copia un script de PowerShell en lugar de instalar, porque Defender pone en cuarentena un binario sin firmar que se copia a AppData |
+| [0004](adr/0004-keymap-as-action-lines.md) | accepted | Guardar los atajos en un archivo `keymap` propio, una línea por acción, en lugar de JSON o de claves en `config` |
 
 ## Lo que no existe en `docs/` y por qué
 
