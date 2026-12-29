@@ -677,7 +677,7 @@ struct InUse {
 }
 
 thread_local! {
-    // The interface's thread: nothing else reads keys.
+    // The interface's thread: nothing else reads keys. Another thread would see the defaults.
     static IN_USE: RefCell<InUse> = RefCell::default();
 }
 

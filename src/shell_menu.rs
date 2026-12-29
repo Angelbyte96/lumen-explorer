@@ -496,7 +496,7 @@ pub mod native {
     };
     use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, PSTR, PWSTR};
 
-    use super::{clean_label, command_for, shortcut_for, tidy, to_rgba};
+    use super::{clean_label, command_for, tidy, to_rgba};
     use crate::menu::{Bitmap, Item};
 
     /// Ids the shell may give its items; Lumen's command is the offset from FIRST.
@@ -642,7 +642,9 @@ pub mod native {
                 // SAFETY: an id the shell gave its own item.
                 let verb = unsafe { verb(menu, offset) };
                 let command = command_for(verb.as_deref(), offset);
-                Item::run(label, shortcut_for(&command), enabled, command)
+                // No key here: this is the loader's thread, and the keymap in use is
+                // the interface's (`with_lumen_rules` puts it).
+                Item::run(label, None, enabled, command)
             };
             items.push(Item { enabled: item.enabled && enabled, ..item.with_picture(picture) });
         }
