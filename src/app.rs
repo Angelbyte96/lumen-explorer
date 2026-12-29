@@ -17,6 +17,7 @@ use crate::fs::watch::{News, Watcher};
 use crate::fs::{self, Entry, Lister, Listing, Readers};
 use crate::fs::entry::Filters;
 use crate::input::{self, Action, Confirm};
+use crate::keymap;
 use crate::layouts::{self, Layout, LayoutTab};
 use crate::ui::layout_box::LayoutEvent;
 use crate::menu::Command;
@@ -817,6 +818,7 @@ impl LumenApp {
         if let Some(path) = &path {
             ui::user_themes::open(path.with_file_name("themes"));
             app.watch_themes(ctx);
+            keymap::open(path.with_file_name("keymap"));
         }
         app.schemes.apply(ctx);
         // After the scheme: it sets the corners and the cursor blink again.
@@ -830,6 +832,8 @@ impl LumenApp {
         app.behavior = config.behavior;
         // The places were named in English above: the first frame names them again.
         app.behavior.language.apply();
+        // In the language just chosen.
+        app.notice = keymap::notice();
         app.saved = app.settings(true);
         app.config_path = path;
         app
@@ -3391,6 +3395,12 @@ impl eframe::App for LumenApp {
         // Back from the app that may have pasted it.
         if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
             self.drop_gone_cut();
+            // It may have been edited by hand meanwhile.
+            if keymap::reload()
+                && let Some(notice) = keymap::notice()
+            {
+                self.notice = Some(notice);
+            }
         }
         // Files dragged over the window from another app, if any.
         #[cfg(target_os = "linux")]

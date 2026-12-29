@@ -9965,3 +9965,59 @@ fn a_themes_folder_removed_and_made_again_is_watched_after_options_opens() {
     std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
     frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
 }
+
+/// An app started with settings of its own, the `keymap` file beside them
+/// holding `keys`; returns that file's path too.
+fn keymap_app(name: &str, keys: &str) -> (egui::Context, LumenApp, PathBuf) {
+    let (ctx, _, dir) = app_in(name);
+    let path = dir.join("cfg/lumen/config");
+    Config::default().save(&path).unwrap();
+    let keymap = path.with_file_name("keymap");
+    std::fs::write(&keymap, keys).unwrap();
+    let app = LumenApp::with_config(&ctx, dir, false, crate::config::open(Some(path)));
+    (ctx, app, keymap)
+}
+
+fn ctrl_press(key: egui::Key) -> Vec<egui::Event> {
+    let modifiers = egui::Modifiers::COMMAND;
+    vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+}
+
+#[test]
+fn the_keymap_file_beside_the_settings_is_used_from_the_start() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-start", "new_tab = Ctrl+J");
+    assert_eq!(app.notice, None, "a good file says nothing");
+    run_frame(&ctx, &mut app, ctrl_press(egui::Key::T));
+    assert_eq!(app.tabs.len(), 1);
+    run_frame(&ctx, &mut app, ctrl_press(egui::Key::J));
+    assert_eq!(app.tabs.len(), 2);
+}
+
+#[test]
+fn a_keymap_file_with_notes_says_so_at_start() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-notes", "fly = Ctrl+J\nnew_tab = Ctrl+J");
+    let said = "Keyboard shortcuts: line 1: unknown action “fly”";
+    assert_eq!(app.notice.as_deref(), Some(said));
+    land(&mut app);
+    run_frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.notice.as_deref(), Some(said), "the first listing keeps it");
+}
+
+#[test]
+fn the_keymap_file_is_read_again_when_the_window_gets_the_focus_back() {
+    let (ctx, mut app, keymap) = keymap_app("app-keymap-focus", "new_tab = Ctrl+J");
+    let focus = || vec![egui::Event::WindowFocused(true)];
+    let new_tab_keys = || crate::keymap::with(|k| k.chords(crate::keymap::Shortcut::NewTab).iter().map(|c| c.written()).collect::<Vec<_>>());
+    std::fs::write(&keymap, "new_tab = Ctrl+K").unwrap();
+    run_frame(&ctx, &mut app, vec![egui::Event::WindowFocused(false)]);
+    assert_eq!(new_tab_keys(), ["Ctrl+J"], "not before");
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!((new_tab_keys(), app.notice.clone()), (vec!["Ctrl+K".to_owned()], None));
+    std::fs::write(&keymap, b"new_tab = \xff").unwrap();
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!(new_tab_keys(), ["Ctrl+K"], "a broken file keeps the keys in use");
+    assert_eq!(app.notice.as_deref(), Some("Keyboard shortcuts: the file cannot be read: it is not UTF-8 text"));
+    app.notice = None;
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!(app.notice, None, "the same file is not told again");
+}

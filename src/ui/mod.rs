@@ -326,6 +326,7 @@ mod tests {
             ("fs/preview.rs", include_str!("../fs/preview.rs")),
             ("fs/transfer.rs", include_str!("../fs/transfer.rs")),
             ("fs/lister.rs", include_str!("../fs/lister.rs")),
+            ("keymap.rs", include_str!("../keymap.rs")),
             ("menu.rs", include_str!("../menu.rs")),
             ("ui/app_menu.rs", include_str!("app_menu.rs")),
             ("ui/context_menu.rs", include_str!("context_menu.rs")),
