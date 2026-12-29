@@ -19,6 +19,7 @@ pub mod preview;
 mod scenes;
 pub mod recycle_view;
 pub mod setup_view;
+mod shortcuts_page;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_search;
@@ -339,6 +340,7 @@ mod tests {
             ("ui/preview.rs", include_str!("preview.rs")),
             ("ui/recycle_view.rs", include_str!("recycle_view.rs")),
             ("ui/setup_view.rs", include_str!("setup_view.rs")),
+            ("ui/shortcuts_page.rs", include_str!("shortcuts_page.rs")),
             ("ui/sidebar.rs", include_str!("sidebar.rs")),
             ("ui/status_bar.rs", include_str!("status_bar.rs")),
             ("ui/tabs.rs", include_str!("tabs.rs")),
@@ -359,6 +361,195 @@ mod tests {
                     assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "{name}: {c:?} in {line:?} has no glyph");
                 }
             }
+        }
+    }
+
+    /// Every text Lumen prints with a shortcut in it, one line per place.
+    fn printed() -> Vec<String> {
+        use crate::app::{Sort, nothing_to_paste, paste_cancelled, too_many_folders};
+        use crate::menu::{self, Command, Item, Kind};
+        use crate::shell_menu;
+        use super::{app_menu, caption::Button, folder_menu, sidebar, status_bar, tabs, toolbar};
+        fn keyed(items: &[Item], out: &mut Vec<String>) {
+            for item in items {
+                if let Kind::Sub(sub) = &item.kind {
+                    keyed(sub, out);
+                } else if let Some(key) = item.shortcut
+                    // Lumen's own only off Windows.
+                    && item.kind != Kind::Run(Command::Properties)
+                {
+                    out.push(format!("{} [{key}]", item.label));
+                }
+            }
+        }
+        let line = |items: Vec<Item>| {
+            let mut out = Vec::new();
+            keyed(&items, &mut out);
+            out.join(" · ")
+        };
+        let folder = crate::menu::tests::entry("src", true);
+        let shell = || vec![Item::run("Shell", None, true, Command::Shell(0))];
+        let lumens = [Command::Cut, Command::Copy, Command::Paste, Command::Trash, Command::Rename, Command::NewFolder];
+        let columns = menu::column_menu(1, &super::file_list::ALL_SHOWN, &super::file_list::DEFAULT_ORDER);
+        let rows: Vec<String> = app_menu::groups().iter().flatten().filter(|row| !row.2.is_empty()).map(|row| format!("{} [{}]", row.1, row.2)).collect();
+        let state = folder_menu::FolderState { subfolders: Some(false), can_close_tab: true, here: true, ..Default::default() };
+        let folder_rows: Vec<String> = folder_menu::groups(&state, true).iter().flatten().filter(|i| !i.shortcut.is_empty()).map(|i| format!("{} [{}]", i.name, i.shortcut)).collect();
+        let [back, forward, up] = toolbar::history_hints();
+        vec![
+            line(menu::entry_menu(&[&folder], false, &[])),
+            line(columns),
+            line(menu::drives_column_menu(1)),
+            line(menu::recycle_menu()),
+            line(menu::background_menu(true, Sort::default(), &[])),
+            line(shell_menu::entry_menu(shell(), &[&folder], false, true)),
+            line(shell_menu::background_menu(shell(), true, Sort::default())),
+            lumens.iter().map(|c| format!("{c:?} [{}]", shell_menu::shortcut_for(c).unwrap_or_default())).collect::<Vec<_>>().join(" · "),
+            rows.join(" · "),
+            folder_rows.join(" · "),
+            [Button::SearchTabs].into_iter().chain(Button::ALL).map(|b| format!("{} [{}]", b.hint().0, b.hint().1)).collect::<Vec<_>>().join(" · "),
+            [tabs::new_hint(), tabs::close_hint()].join(" · "),
+            [back, forward, up, toolbar::bookmark_hint(false), toolbar::bookmark_hint(true), toolbar::edit_path_hint()].join(" · "),
+            sidebar::no_bookmarks_text(),
+            status_bar::hidden_text(3),
+            nothing_to_paste(),
+            paste_cancelled(),
+            too_many_folders(),
+        ]
+    }
+
+    #[test]
+    fn without_a_keymap_file_every_printed_shortcut_reads_as_before_in_both_languages() {
+        assert_eq!(
+            printed(),
+            [
+                "Open [Enter] · Cut [Ctrl+X] · Copy [Ctrl+C] · Copy Path [Ctrl+Shift+C] · Rename [F2] · Move to Trash [Delete] · Delete Permanently [Shift+Delete] · Calculate Size [Alt+R]",
+                "Close Column [Middle click] · Size All Columns To Fit [Ctrl+Shift+F]",
+                "Size All Columns To Fit [Ctrl+Shift+F]",
+                "Delete Permanently [Delete]",
+                "Paste [Ctrl+V] · Folder [Ctrl+Shift+N]",
+                "Rename [F2] · Copy Path [Ctrl+Shift+C] · Delete Permanently [Shift+Delete] · Calculate Size [Alt+R]",
+                "Paste [Ctrl+V]",
+                "Cut [Ctrl+X] · Copy [Ctrl+C] · Paste [Ctrl+V] · Trash [Delete] · Rename [F2] · NewFolder [Ctrl+Shift+N]",
+                "Go To [Ctrl+L] · Commands [Ctrl+Shift+P] · Options [Ctrl+,]",
+                "Toggle Subfolders [Ctrl+E] · Preview Panel [Space] · New Tab [Ctrl+T] · Close Tab [Ctrl+W] · Hidden Files [Ctrl+H]",
+                "Search Tabs [Ctrl+Shift+A] · Minimize Window [Alt+M] · Toggle Fullscreen [F11] · Close Window [Alt+F4]",
+                "New tab (Ctrl+T) · Close tab (Ctrl+W)",
+                "Back (Alt+Left) · Forward (Alt+Right) · Up to the parent folder (Alt+Up) · Add to bookmarks (Ctrl+D) · Remove from bookmarks (Ctrl+D) · Edit the path (Ctrl+L)",
+                "Ctrl+D or ☆ adds the folder you are in",
+                "(3 hidden, Ctrl+H to show)",
+                "Nothing to paste: Ctrl+C or Ctrl+X first",
+                "Paste cancelled: press Ctrl+V again",
+                "Too many folders to watch: press F5 to refresh",
+            ]
+        );
+        crate::i18n::set(crate::i18n::Lang::Es);
+        let spanish = printed();
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(
+            spanish,
+            [
+                "Abrir [Intro] · Cortar [Ctrl+X] · Copiar [Ctrl+C] · Copiar ruta [Ctrl+Shift+C] · Cambiar nombre [F2] · Mover a la papelera [Delete] · Eliminar permanentemente [Shift+Delete] · Calcular tamaño [Alt+R]",
+                "Cerrar columna [Clic central] · Ajustar todas las columnas al contenido [Ctrl+Shift+F]",
+                "Ajustar todas las columnas al contenido [Ctrl+Shift+F]",
+                "Eliminar permanentemente [Delete]",
+                "Pegar [Ctrl+V] · Carpeta [Ctrl+Shift+N]",
+                "Cambiar nombre [F2] · Copiar ruta [Ctrl+Shift+C] · Eliminar permanentemente [Shift+Delete] · Calcular tamaño [Alt+R]",
+                "Pegar [Ctrl+V]",
+                "Cut [Ctrl+X] · Copy [Ctrl+C] · Paste [Ctrl+V] · Trash [Delete] · Rename [F2] · NewFolder [Ctrl+Shift+N]",
+                "Ir a [Ctrl+L] · Comandos [Ctrl+Shift+P] · Opciones [Ctrl+,]",
+                "Mostrar u ocultar subcarpetas [Ctrl+E] · Panel de vista previa [Space] · Nueva pestaña [Ctrl+T] · Cerrar pestaña [Ctrl+W] · Archivos ocultos [Ctrl+H]",
+                "Buscar pestañas [Ctrl+Shift+A] · Minimizar ventana [Alt+M] · Alternar pantalla completa [F11] · Cerrar ventana [Alt+F4]",
+                "Nueva pestaña (Ctrl+T) · Cerrar pestaña (Ctrl+W)",
+                "Atrás (Alt+Left) · Adelante (Alt+Right) · Subir a la carpeta superior (Alt+Up) · Añadir a marcadores (Ctrl+D) · Quitar de marcadores (Ctrl+D) · Editar la ruta (Ctrl+L)",
+                "Ctrl+D o ☆ añade la carpeta en la que estás",
+                "(3 ocultos, Ctrl+H para mostrar)",
+                "No hay nada que pegar: pulsa antes Ctrl+C o Ctrl+X",
+                "Pegado cancelado: pulsa Ctrl+V otra vez",
+                "Hay demasiadas carpetas que vigilar: pulsa F5 para actualizar",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_printed_shortcut_is_the_key_in_use() {
+        crate::keymap::set(crate::keymap::Keymap::read(
+            "cut = F13\ncopy = F14\ncopy_path = F15\nrename = F16\ntrash = F17\ndelete_forever = F18\ncalculate_size = F19\nfit_columns = F20\npaste = F21\nnew_folder = F22\n\
+             focus_path = F23\noptions = F24\ntoggle_subfolders = F25\nnew_tab = F26\nclose_tab = F27\ntoggle_hidden = F28\nsearch_tabs = F29\nminimize = F30\ntoggle_maximize = F31\n\
+             back = F32\nforward = F33\nup = F34\ntoggle_bookmark = F35\nreload = Ctrl+F1",
+        ).0);
+        assert_eq!(
+            printed(),
+            [
+                "Open [Enter] · Cut [F13] · Copy [F14] · Copy Path [F15] · Rename [F16] · Move to Trash [F17] · Delete Permanently [F18] · Calculate Size [F19]",
+                "Close Column [Middle click] · Size All Columns To Fit [F20]",
+                "Size All Columns To Fit [F20]",
+                "Delete Permanently [F17]",
+                "Paste [F21] · Folder [F22]",
+                "Rename [F16] · Copy Path [F15] · Delete Permanently [F18] · Calculate Size [F19]",
+                "Paste [F21]",
+                "Cut [F13] · Copy [F14] · Paste [F21] · Trash [F17] · Rename [F16] · NewFolder [F22]",
+                "Go To [F23] · Commands [Ctrl+Shift+P] · Options [F24]",
+                "Toggle Subfolders [F25] · Preview Panel [Space] · New Tab [F26] · Close Tab [F27] · Hidden Files [F28]",
+                "Search Tabs [F29] · Minimize Window [F30] · Toggle Fullscreen [F31] · Close Window [Alt+F4]",
+                "New tab (F26) · Close tab (F27)",
+                "Back (F32) · Forward (F33) · Up to the parent folder (F34) · Add to bookmarks (F35) · Remove from bookmarks (F35) · Edit the path (F23)",
+                "F35 or ☆ adds the folder you are in",
+                "(3 hidden, F28 to show)",
+                "Nothing to paste: F14 or F13 first",
+                "Paste cancelled: press F21 again",
+                "Too many folders to watch: press Ctrl+F1 to refresh",
+            ]
+        );
+    }
+
+    /// The defaults with these actions left without a key.
+    fn without(ids: &[&str]) {
+        let file: String = ids.iter().map(|id| format!("{id} = none\n")).collect();
+        crate::keymap::set(crate::keymap::Keymap::read(&file).0);
+    }
+
+    #[test]
+    fn a_text_whose_action_has_no_key_names_none() {
+        without(&crate::keymap::Shortcut::ALL.map(crate::keymap::Shortcut::id));
+        let expected = [
+            "Open [Enter]",
+            "Close Column [Middle click]",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "Cut [] · Copy [] · Paste [] · Trash [] · Rename [] · NewFolder []",
+            "Commands [Ctrl+Shift+P]",
+            "Preview Panel [Space]",
+            "Search Tabs [] · Minimize Window [] · Toggle Fullscreen [] · Close Window [Alt+F4]",
+            "New tab · Close tab",
+            "Back · Forward · Up to the parent folder · Add to bookmarks · Remove from bookmarks · Edit the path",
+            "☆ adds the folder you are in",
+            "(3 hidden)",
+            "Nothing to paste: copy or cut something first",
+            "Paste cancelled: paste again",
+            "Too many folders to watch: refresh to read them again",
+        ];
+        assert_eq!(printed(), expected);
+        crate::i18n::set(crate::i18n::Lang::Es);
+        let spanish = printed();
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert_eq!(
+            spanish[11..],
+            [
+                "Nueva pestaña · Cerrar pestaña",
+                "Atrás · Adelante · Subir a la carpeta superior · Añadir a marcadores · Quitar de marcadores · Editar la ruta",
+                "☆ añade la carpeta en la que estás",
+                "(3 ocultos)",
+                "No hay nada que pegar: copia o corta algo antes",
+                "Pegado cancelado: vuelve a pegar",
+                "Hay demasiadas carpetas que vigilar: actualiza para leerlas de nuevo",
+            ]
+        );
+        for (one, key) in [("cut", "Ctrl+C"), ("copy", "Ctrl+X")] {
+            without(&[one]);
+            assert_eq!(crate::app::nothing_to_paste(), format!("Nothing to paste: {key} first"), "{one} has no key");
         }
     }
 }

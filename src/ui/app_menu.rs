@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 use crate::menu::MenuIcon;
 
 pub const MENU: &str = "☰";
@@ -27,19 +28,24 @@ pub enum AppMenuEvent {
 /// One row of the menu: its icon, name and shortcut, and what it does once
 /// Lumen has it. The other rows are kept, greyed and without their
 /// shortcut, until then.
-type Item = (MenuIcon, &'static str, &'static str, Option<AppMenuEvent>);
+pub(crate) type Item = (MenuIcon, &'static str, &'static str, Option<AppMenuEvent>);
+
+/// The key in use, "" with none.
+fn key(shortcut: Shortcut) -> &'static str {
+    keymap::key(shortcut).unwrap_or_default()
+}
 
 /// The menu's rows top to bottom, in groups split by a line.
-fn groups() -> [Vec<Item>; 3] {
+pub(crate) fn groups() -> [Vec<Item>; 3] {
     [
         vec![
-            (MenuIcon::GoTo, tr!("Go To"), "Ctrl+L", Some(AppMenuEvent::GoTo)),
+            (MenuIcon::GoTo, tr!("Go To"), key(Shortcut::FocusPath), Some(AppMenuEvent::GoTo)),
             (MenuIcon::Commands, tr!("Commands"), "Ctrl+Shift+P", None),
         ],
         vec![
             (MenuIcon::LoadLayout, tr!("Load Layout"), "", Some(AppMenuEvent::LoadLayout)),
             (MenuIcon::SaveLayout, tr!("Save Layout"), "", Some(AppMenuEvent::SaveLayout)),
-            (MenuIcon::Options, tr!("Options"), "Ctrl+,", Some(AppMenuEvent::Options)),
+            (MenuIcon::Options, tr!("Options"), key(Shortcut::Options), Some(AppMenuEvent::Options)),
         ],
         vec![(MenuIcon::Setup, tr!("Lumen Setup"), "", Some(AppMenuEvent::Setup))],
     ]
@@ -109,6 +115,9 @@ pub fn command_hint(response: egui::Response, name: &str, shortcut: &str) -> egu
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.label(tr!("Cmd:"));
             ui.weak(name);
+            if shortcut.is_empty() {
+                return;
+            }
             egui::Frame::new()
                 .fill(ui.visuals().widgets.inactive.bg_fill)
                 .corner_radius(crate::ui::theme::corners(ui.visuals(), 3))
@@ -176,7 +185,7 @@ pub fn show(ui: &mut egui::Ui, setup: bool) -> Option<AppMenuEvent> {
     let menu = square(ui, button_id(), open, |painter, rect, color| {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, MENU, egui::FontId::proportional(16.0), color);
     });
-    let menu = command_hint(menu, tr!("Menu"), "F10");
+    let menu = command_hint(menu, tr!("Menu"), key(Shortcut::AppMenu));
     // Tab took the focus out of the button and its menu: nothing else closes it.
     let menu_layer = egui::LayerId::new(egui::Order::Foreground, menu_id());
     let outside = ctx
@@ -222,7 +231,7 @@ pub fn show(ui: &mut egui::Ui, setup: bool) -> Option<AppMenuEvent> {
         step_through(&ctx, &enabled);
     });
     let panel = square(ui, panel_button_id(), false, crate::ui::icons::paint_side_panel);
-    if command_hint(panel, tr!("Toggle Side Panel"), "Ctrl+B").clicked() {
+    if command_hint(panel, tr!("Toggle Side Panel"), key(Shortcut::ToggleSidePanel)).clicked() {
         event = Some(AppMenuEvent::ToggleSidebar);
     }
     event

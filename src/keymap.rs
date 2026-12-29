@@ -2,6 +2,7 @@
 //! one `action = keys` line each, `none` to unbind, `#` comments.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -90,47 +91,47 @@ const fn ctrl_shift(key: Key) -> Chord {
     Chord { shift: true, ..ctrl(key) }
 }
 
-/// Each action's word in the file, where it works and its keys.
-const TABLE: [(Shortcut, &str, Scope, &[Chord]); 36] = {
+/// Each action's word in the file, its English name, where it works and its keys.
+const TABLE: [(Shortcut, &str, &str, Scope, &[Chord]); 36] = {
     use Scope::{Always, App, List, Window};
     use Shortcut as S;
     [
-        (S::Minimize, "minimize", Window, &[alt(Key::M)]),
-        (S::ToggleMaximize, "toggle_maximize", Window, &[bare(Key::F11)]),
-        (S::FocusPath, "focus_path", Always, &[ctrl(Key::L)]),
-        (S::Options, "options", Always, &[ctrl(Key::Comma)]),
-        (S::SearchTabs, "search_tabs", Always, &[ctrl_shift(Key::A)]),
-        (S::NewFolder, "new_folder", App, &[ctrl_shift(Key::N)]),
-        (S::ToggleHidden, "toggle_hidden", App, &[ctrl(Key::H)]),
-        (S::ToggleSubfolders, "toggle_subfolders", App, &[ctrl(Key::E)]),
-        (S::Reload, "reload", App, &[bare(Key::F5)]),
-        (S::ToggleBookmark, "toggle_bookmark", App, &[ctrl(Key::D)]),
-        (S::ReopenTab, "reopen_tab", App, &[ctrl_shift(Key::T)]),
-        (S::NewTab, "new_tab", App, &[ctrl(Key::T)]),
-        (S::CloseTab, "close_tab", App, &[ctrl(Key::W)]),
-        (S::ToggleSidePanel, "toggle_side_panel", App, &[ctrl(Key::B)]),
-        (S::AppMenu, "app_menu", App, &[bare(Key::F10)]),
-        (S::PreviousTab, "previous_tab", App, &[ctrl_shift(Key::Tab)]),
-        (S::NextTab, "next_tab", App, &[ctrl(Key::Tab)]),
-        (S::Back, "back", App, &[alt(Key::ArrowLeft)]),
-        (S::Forward, "forward", App, &[alt(Key::ArrowRight)]),
-        (S::Up, "up", App, &[alt(Key::ArrowUp)]),
-        (S::CalculateSize, "calculate_size", App, &[alt(Key::R)]),
-        (S::ZoomIn, "zoom_in", App, &[ctrl(Key::Plus), ctrl(Key::Equals)]),
-        (S::FitColumns, "fit_columns", App, &[ctrl_shift(Key::F)]),
-        (S::Filter, "filter", App, &[ctrl(Key::F)]),
-        (S::ZoomOut, "zoom_out", App, &[ctrl(Key::Minus)]),
-        (S::ZoomReset, "zoom_reset", App, &[ctrl(Key::Num0)]),
-        (S::SelectAll, "select_all", List, &[ctrl(Key::A)]),
-        (S::Properties, "properties", List, &[alt(Key::Enter)]),
-        (S::DeleteForever, "delete_forever", List, &[shift(Key::Delete)]),
-        (S::Menu, "menu", List, &[shift(Key::F10)]),
-        (S::Trash, "trash", List, &[bare(Key::Delete)]),
-        (S::Rename, "rename", List, &[bare(Key::F2)]),
-        (S::Copy, "copy", List, &[ctrl(Key::C)]),
-        (S::CopyPath, "copy_path", List, &[ctrl_shift(Key::C)]),
-        (S::Cut, "cut", List, &[ctrl(Key::X)]),
-        (S::Paste, "paste", List, &[ctrl(Key::V)]),
+        (S::Minimize, "minimize", "Minimize Window", Window, &[alt(Key::M)]),
+        (S::ToggleMaximize, "toggle_maximize", "Toggle Fullscreen", Window, &[bare(Key::F11)]),
+        (S::FocusPath, "focus_path", "Go To", Always, &[ctrl(Key::L)]),
+        (S::Options, "options", "Options", Always, &[ctrl(Key::Comma)]),
+        (S::SearchTabs, "search_tabs", "Search Tabs", Always, &[ctrl_shift(Key::A)]),
+        (S::NewFolder, "new_folder", "New Folder", App, &[ctrl_shift(Key::N)]),
+        (S::ToggleHidden, "toggle_hidden", "Hidden Files", App, &[ctrl(Key::H)]),
+        (S::ToggleSubfolders, "toggle_subfolders", "Toggle Subfolders", App, &[ctrl(Key::E)]),
+        (S::Reload, "reload", "Refresh", App, &[bare(Key::F5)]),
+        (S::ToggleBookmark, "toggle_bookmark", "Toggle Bookmark", App, &[ctrl(Key::D)]),
+        (S::ReopenTab, "reopen_tab", "Reopen Closed Tab", App, &[ctrl_shift(Key::T)]),
+        (S::NewTab, "new_tab", "New Tab", App, &[ctrl(Key::T)]),
+        (S::CloseTab, "close_tab", "Close Tab", App, &[ctrl(Key::W)]),
+        (S::ToggleSidePanel, "toggle_side_panel", "Toggle Side Panel", App, &[ctrl(Key::B)]),
+        (S::AppMenu, "app_menu", "App Menu", App, &[bare(Key::F10)]),
+        (S::PreviousTab, "previous_tab", "Previous Tab", App, &[ctrl_shift(Key::Tab)]),
+        (S::NextTab, "next_tab", "Next Tab", App, &[ctrl(Key::Tab)]),
+        (S::Back, "back", "Back", App, &[alt(Key::ArrowLeft)]),
+        (S::Forward, "forward", "Forward", App, &[alt(Key::ArrowRight)]),
+        (S::Up, "up", "Up to the Parent Folder", App, &[alt(Key::ArrowUp)]),
+        (S::CalculateSize, "calculate_size", "Calculate Size", App, &[alt(Key::R)]),
+        (S::ZoomIn, "zoom_in", "Zoom In", App, &[ctrl(Key::Plus), ctrl(Key::Equals)]),
+        (S::FitColumns, "fit_columns", "Size All Columns To Fit", App, &[ctrl_shift(Key::F)]),
+        (S::Filter, "filter", "Filter", App, &[ctrl(Key::F)]),
+        (S::ZoomOut, "zoom_out", "Zoom Out", App, &[ctrl(Key::Minus)]),
+        (S::ZoomReset, "zoom_reset", "Reset Zoom", App, &[ctrl(Key::Num0)]),
+        (S::SelectAll, "select_all", "Select All", List, &[ctrl(Key::A)]),
+        (S::Properties, "properties", "Properties", List, &[alt(Key::Enter)]),
+        (S::DeleteForever, "delete_forever", "Delete Permanently", List, &[shift(Key::Delete)]),
+        (S::Menu, "menu", "Selection Menu", List, &[shift(Key::F10)]),
+        (S::Trash, "trash", "Move to Trash", List, &[bare(Key::Delete)]),
+        (S::Rename, "rename", "Rename", List, &[bare(Key::F2)]),
+        (S::Copy, "copy", "Copy", List, &[ctrl(Key::C)]),
+        (S::CopyPath, "copy_path", "Copy Path", List, &[ctrl_shift(Key::C)]),
+        (S::Cut, "cut", "Cut", List, &[ctrl(Key::X)]),
+        (S::Paste, "paste", "Paste", List, &[ctrl(Key::V)]),
     ]
 };
 
@@ -150,12 +151,17 @@ impl Shortcut {
         TABLE[self as usize].1
     }
 
-    pub fn scope(self) -> Scope {
+    /// Its name in English, whatever the language shown.
+    pub fn english(self) -> &'static str {
         TABLE[self as usize].2
     }
 
-    pub fn defaults(self) -> &'static [Chord] {
+    pub fn scope(self) -> Scope {
         TABLE[self as usize].3
+    }
+
+    pub fn defaults(self) -> &'static [Chord] {
+        TABLE[self as usize].4
     }
 
     /// A held key must not run these again and again.
@@ -437,7 +443,8 @@ impl Keymap {
         &self.chords[shortcut as usize]
     }
 
-    fn holder(&self, chord: &Chord) -> Option<Shortcut> {
+    /// The action that has exactly `chord`.
+    pub fn holder(&self, chord: &Chord) -> Option<Shortcut> {
         Shortcut::ALL.into_iter().find(|s| self.chords(*s).contains(chord))
     }
 
@@ -600,7 +607,6 @@ fn edit_one(text: &str, shortcut: Shortcut, chords: Option<&[Chord]>) -> String 
 
 /// `text` with `shortcut` given `chords`, and the lines of whatever loses one
 /// by it, so the file has no conflict.
-#[cfg_attr(not(test), expect(dead_code, reason = "the Options page will record shortcuts with it"))]
 pub fn assign(text: &str, shortcut: Shortcut, chords: &[Chord]) -> String {
     let held = Keymap::read(text).0;
     let lines = parse(text, &mut Vec::new());
@@ -619,7 +625,6 @@ pub fn assign(text: &str, shortcut: Shortcut, chords: &[Chord]) -> String {
 }
 
 /// What a new file holds: every action commented out with its keys.
-#[cfg_attr(not(test), expect(dead_code, reason = "the Options page will create the file with it"))]
 pub fn starter() -> String {
     let header = [
         tr!("Lumen's keyboard shortcuts, one line each: action = keys"),
@@ -680,15 +685,40 @@ pub fn with<R>(read: impl FnOnce(&Keymap) -> R) -> R {
     IN_USE.with_borrow(|in_use| read(&in_use.keymap))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the Options page will set the keys it saves"))]
+/// Tests choose the keys without a file.
+#[cfg(test)]
 pub fn set(keymap: Keymap) {
     IN_USE.with_borrow_mut(|in_use| in_use.keymap = keymap);
 }
 
+thread_local! {
+    // Each chord shown once: menu rows keep theirs for as long as Lumen runs.
+    static SHOWN: RefCell<HashSet<&'static str>> = RefCell::default();
+}
+
+/// The first chord of `shortcut` as shown; `None` with none.
+pub fn key(shortcut: Shortcut) -> Option<&'static str> {
+    let shown = with(|keymap| keymap.chords(shortcut).first().map(|c| c.shown()))?;
+    Some(SHOWN.with_borrow_mut(|seen| {
+        seen.get(shown.as_str()).copied().unwrap_or_else(|| {
+            let kept: &'static str = shown.leak();
+            seen.insert(kept);
+            kept
+        })
+    }))
+}
+
 /// The first chord of `shortcut` as shown, "" with none.
-#[cfg_attr(not(test), expect(dead_code, reason = "menus and tooltips will print it"))]
 pub fn hint(shortcut: Shortcut) -> String {
-    with(|keymap| keymap.chords(shortcut).first().map_or_else(String::new, |c| c.shown()))
+    key(shortcut).unwrap_or_default().to_owned()
+}
+
+/// `text` with the key in parentheses, when there is one: "New tab (Ctrl+T)".
+pub fn with_key(text: &str, shortcut: Shortcut) -> String {
+    match hint(shortcut) {
+        key if key.is_empty() => text.to_owned(),
+        key => format!("{text} ({key})"),
+    }
 }
 
 /// What was wrong with the file as last read.
@@ -729,6 +759,37 @@ pub fn reload() -> bool {
         in_use.held = Some(held);
         true
     })
+}
+
+const NOWHERE: fn() -> String = || tr!("there is no settings folder to keep the file in").to_owned();
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    crate::setup::write_atomic(path, text.as_bytes()).map_err(|error| tr!("Cannot write {0}: {1}", path.display(), error))
+}
+
+/// The file's path, made with every action commented out when there is none.
+pub fn file() -> Result<PathBuf, String> {
+    let path = IN_USE.with_borrow(|in_use| in_use.path.clone()).ok_or_else(NOWHERE)?;
+    // A link to nowhere is the user's: left as it is.
+    if path.symlink_metadata().is_err() {
+        write(&path, &starter())?;
+        reload();
+    }
+    Ok(path)
+}
+
+/// Writes the file with `change` made to what it holds now; the keys in use
+/// follow at once. On an error neither changes.
+pub fn save(change: impl FnOnce(&str) -> String) -> Result<(), String> {
+    let path = IN_USE.with_borrow(|in_use| in_use.path.clone()).ok_or_else(NOWHERE)?;
+    let text = match read_file(&path) {
+        Held::Missing => starter(),
+        Held::Text(text) => text,
+        Held::Unreadable(why) => return Err(Note { line: None, problem: Problem::Unreadable(why) }.text()),
+    };
+    write(&path, &change(&text))?;
+    reload();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -816,6 +877,11 @@ mod tests {
         set_lang(Lang::Es);
         assert_eq!((Shortcut::NewTab.label(), Shortcut::ZoomIn.label()), ("Nueva pestaña", "Acercar"));
         set_lang(Lang::En);
+    }
+
+    #[test]
+    fn every_english_name_is_the_label_shown_in_english() {
+        assert_eq!(Shortcut::ALL.map(Shortcut::english), Shortcut::ALL.map(Shortcut::label));
     }
 
     #[test]

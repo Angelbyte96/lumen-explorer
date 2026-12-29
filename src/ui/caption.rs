@@ -6,6 +6,7 @@
 use eframe::egui::{self, viewport::ResizeDirection, CursorIcon, ViewportCommand};
 
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 
 /// How far in from the window's border its edges resize it.
 pub const EDGE: f32 = 5.0;
@@ -34,10 +35,11 @@ impl Button {
 
     /// The command's name and shortcut, as the hover hint shows them.
     pub fn hint(self) -> (&'static str, &'static str) {
+        let key = |shortcut| keymap::key(shortcut).unwrap_or_default();
         match self {
-            Button::SearchTabs => (tr!("Search Tabs"), "Ctrl+Shift+A"),
-            Button::Minimize => (tr!("Minimize Window"), "Alt+M"),
-            Button::Maximize => (tr!("Toggle Fullscreen"), "F11"),
+            Button::SearchTabs => (tr!("Search Tabs"), key(Shortcut::SearchTabs)),
+            Button::Minimize => (tr!("Minimize Window"), key(Shortcut::Minimize)),
+            Button::Maximize => (tr!("Toggle Fullscreen"), key(Shortcut::ToggleMaximize)),
             Button::Close => (tr!("Close Window"), "Alt+F4"),
         }
     }

@@ -17,7 +17,7 @@ use crate::fs::watch::{News, Watcher};
 use crate::fs::{self, Entry, Lister, Listing, Readers};
 use crate::fs::entry::Filters;
 use crate::input::{self, Action, Confirm};
-use crate::keymap;
+use crate::keymap::{self, Shortcut};
 use crate::layouts::{self, Layout, LayoutTab};
 use crate::ui::layout_box::LayoutEvent;
 use crate::menu::Command;
@@ -92,6 +92,31 @@ const TYPE_SELECT_RESET: f64 = 1.0;
 
 /// How long a notice stays in the status bar.
 const NOTICE_TIME: Duration = Duration::from_secs(4);
+
+/// A paste pressed with nothing to paste.
+pub(crate) fn nothing_to_paste() -> String {
+    match (keymap::key(Shortcut::Copy), keymap::key(Shortcut::Cut)) {
+        (Some(copy), Some(cut)) => tr!("Nothing to paste: {0} or {1} first", copy, cut),
+        (Some(key), None) | (None, Some(key)) => tr!("Nothing to paste: {0} first", key),
+        (None, None) => tr!("Nothing to paste: copy or cut something first").to_owned(),
+    }
+}
+
+/// A paste dropped because the clipboard changed while it waited.
+pub(crate) fn paste_cancelled() -> String {
+    match keymap::key(Shortcut::Paste) {
+        Some(key) => tr!("Paste cancelled: press {0} again", key),
+        None => tr!("Paste cancelled: paste again").to_owned(),
+    }
+}
+
+/// The subfolders view stopped following the disk.
+pub(crate) fn too_many_folders() -> String {
+    match keymap::key(Shortcut::Reload) {
+        Some(key) => tr!("Too many folders to watch: press {0} to refresh", key),
+        None => tr!("Too many folders to watch: refresh to read them again").to_owned(),
+    }
+}
 
 /// Clears `text` once it has been on screen for `NOTICE_TIME` (`shown`
 /// remembers which text and since when); returns how long until then.
@@ -1942,7 +1967,7 @@ impl LumenApp {
         // A paste pressed for one selection never takes another's files.
         if self.waiting_paste.as_ref().is_some_and(|(pressed, _)| *pressed != id) {
             self.waiting_paste = None;
-            self.notice = Some(tr!("Paste cancelled: press Ctrl+V again").into());
+            self.notice = Some(paste_cancelled());
         }
         self.clip_id = id;
         self.clip_reading = news == Content::Reading;
@@ -2058,7 +2083,7 @@ impl LumenApp {
             return;
         }
         let Some(Clip { paths, mode }) = self.clipboard.clone() else {
-            self.notice = Some(tr!("Nothing to paste: Ctrl+C or Ctrl+X first").into());
+            self.notice = Some(nothing_to_paste());
             return;
         };
         self.start_batch(ctx, paths, dest, mode);
@@ -3080,9 +3105,9 @@ impl LumenApp {
         self.reload_themes(ctx);
     }
 
-    /// Opens the themes folder Options asked for in a new tab, with the file
-    /// it made selected.
-    fn open_themes_folder(&mut self, ctx: &egui::Context, request: ui::options::FolderRequest) {
+    /// Opens the folder Options asked for in a new tab, with its file (a new
+    /// theme, the shortcuts) selected.
+    fn open_requested_folder(&mut self, ctx: &egui::Context, request: ui::options::FolderRequest) {
         // It may have just been made.
         self.watch_themes(ctx);
         let select = request.file.as_deref().and_then(file_name);
@@ -3445,9 +3470,16 @@ impl eframe::App for LumenApp {
             ui::shift_tab_from_list(&ctx);
         }
 
-        // The window's own keys (Alt+M, F11) work on every screen, a dialog or a text field included.
-        for action in input::read_window_actions(&ctx) {
-            self.handle_action(&ctx, action);
+        // A question takes the keyboard from a shortcut being recorded.
+        if self.dialog.is_some() {
+            self.options.stop_recording();
+        }
+        // The window's own keys (Alt+M, F11) work on every screen, a dialog or a text field included,
+        // but while a shortcut is recorded they are keys like any other.
+        if !self.options.recording() {
+            for action in input::read_window_actions(&ctx) {
+                self.handle_action(&ctx, action);
+            }
         }
 
         // An open dialog takes the keyboard; the list must not react underneath.
@@ -3688,7 +3720,7 @@ impl eframe::App for LumenApp {
         let fonts = self.appearance.fonts.clone();
         self.options.show(&ctx, &mut self.schemes, &mut self.appearance, &mut self.behavior, &current, cfg!(windows));
         if let Some(request) = self.options.take_folder_request() {
-            self.open_themes_folder(&ctx, request);
+            self.open_requested_folder(&ctx, request);
         }
         // A family chosen in Options is read off the UI thread too (not under test).
         if !cfg!(test) && self.appearance.fonts != fonts {

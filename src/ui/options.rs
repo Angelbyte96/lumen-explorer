@@ -17,8 +17,9 @@ use crate::appearance::{Appearance, BackdropMotion, FONT_SIZES, INSPECTOR_FONT_S
 use crate::behavior::{Behavior, CharKey, NewTab, Startup};
 use crate::fonts::Catalogue;
 use crate::i18n::{Language, tr};
+use crate::keymap::{self, Keymap};
 use crate::ui::theme::{Scheme, Schemes};
-use crate::ui::user_themes;
+use crate::ui::{shortcuts_page, user_themes};
 
 /// Every setting the window edits.
 #[derive(Clone, PartialEq, Default)]
@@ -66,6 +67,8 @@ enum Opt {
     Extensions,
     /// Windows only: the protected (hidden and system) entries.
     SystemFiles,
+    /// The page where the keys are changed; they are not kept with the settings.
+    Shortcuts,
 }
 
 /// The appearance rows, between the color schemes and the behavior, in File
@@ -91,7 +94,7 @@ enum Control {
 }
 
 /// The behavior rows, after the color schemes and the appearance options.
-const BEHAVIOR: [Opt; 9] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::CompactPaths, Opt::Breadcrumbs, Opt::Extensions, Opt::SystemFiles];
+const BEHAVIOR: [Opt; 10] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::CompactPaths, Opt::Breadcrumbs, Opt::Extensions, Opt::SystemFiles, Opt::Shortcuts];
 
 impl Opt {
     fn label(self) -> &'static str {
@@ -121,6 +124,7 @@ impl Opt {
             Opt::Breadcrumbs => tr!("Display Path Breadcrumbs"),
             Opt::Extensions => tr!("Show File Extension"),
             Opt::SystemFiles => tr!("Show System Files"),
+            Opt::Shortcuts => tr!("Keyboard Shortcuts"),
         }
     }
 
@@ -151,6 +155,7 @@ impl Opt {
             Opt::Breadcrumbs => &["path", "address", "breadcrumb", "crumb", "visited", "subfolder", "ruta", "dirección", "migas", "visitadas", "subcarpeta"],
             Opt::Extensions => &["extension", "file", "name", "type", "extensión", "archivo", "nombre", "tipo"],
             Opt::SystemFiles => &["system", "protected", "os", "windows", "sistema", "protegido", "oculto"],
+            Opt::Shortcuts => &["key", "keyboard", "shortcut", "hotkey", "keymap", "binding", "tecla", "teclado", "atajo", "combinación"],
         }
     }
 
@@ -181,6 +186,7 @@ impl Opt {
             Opt::Breadcrumbs => tr!("Show previously visited subfolders in the address bar."),
             Opt::Extensions => tr!("Toggle the visibility of file extensions."),
             Opt::SystemFiles => tr!("Toggle the visibility of system files."),
+            Opt::Shortcuts => tr!("Choose the keys of Lumen's actions."),
         }
     }
 
@@ -244,7 +250,7 @@ impl Opt {
                 }
                 all.into_iter().map(Choice::Startup).collect()
             }
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => Vec::new(),
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles | Opt::Shortcuts => Vec::new(),
             Opt::CompactPaths | Opt::Breadcrumbs => Vec::new(),
             Opt::Font | Opt::InspectorFont | Opt::Backdrop => Vec::new(),
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
@@ -317,6 +323,10 @@ impl Opt {
 
     /// What a row that opens a list shows on its right: the choice in use.
     fn shown(self, prefs: &Prefs) -> Option<String> {
+        if self == Opt::Shortcuts {
+            let custom = keymap::with(|keymap| *keymap != Keymap::default());
+            return Some(if custom { tr!("Custom") } else { tr!("Default") }.to_owned());
+        }
         match self {
             Opt::Font | Opt::InspectorFont => Some(self.family(prefs).unwrap_or_else(|| tr!("Default")).to_owned()),
             _ => self.chosen(prefs).map(|choice| choice.short()),
@@ -335,7 +345,7 @@ impl Opt {
             Opt::Language => Some(Choice::Language(prefs.behavior.language)),
             Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
             Opt::Motion => Some(Choice::Motion(prefs.appearance.backdrop_motion)),
-            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles => None,
+            Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles | Opt::Shortcuts => None,
             Opt::CompactPaths | Opt::Breadcrumbs => None,
             Opt::Font | Opt::InspectorFont | Opt::Backdrop => None,
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
@@ -393,6 +403,8 @@ impl Opt {
             Opt::Breadcrumbs => behavior.path_breadcrumbs = default.behavior.path_breadcrumbs,
             Opt::Extensions => behavior.show_extensions = default.behavior.show_extensions,
             Opt::SystemFiles => behavior.show_system = default.behavior.show_system,
+            // Its page restores them, in their own file.
+            Opt::Shortcuts => {}
         }
     }
 }
@@ -444,8 +456,8 @@ fn folder_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// The themes folder Options asks the app to open, with the new file in it
-/// to select, if one was made.
+/// A folder Options asks the app to open (the themes', the shortcuts file's),
+/// with the file in it to select, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRequest {
     pub folder: PathBuf,
@@ -511,32 +523,36 @@ enum Ask {
     Back,
 }
 
-const WIDTH: f32 = 520.0;
+pub(super) const WIDTH: f32 = 520.0;
 /// Room kept on a row's right for its control.
 const CONTROL: f32 = 170.0;
-const RESET: &str = "↺";
+pub(super) const RESET: &str = "↺";
 const BACK: &str = "‹";
 /// The "×" of an added family in a font list.
-const REMOVE: &str = "×";
+pub(super) const REMOVE: &str = "×";
 /// The Font Size stepper's buttons, either side of the number.
 const LESS: &str = "−";
-const MORE: &str = "+";
+pub(super) const MORE: &str = "+";
 /// Marks the scheme in use in the list (the fonts have no check mark).
 const CURRENT: &str = "•";
 /// The window's height besides its rows: search box, separators, footer and margins.
-const CHROME: f32 = 140.0;
+pub(super) const CHROME: f32 = 140.0;
 /// The footer's hints, between " · ".
 fn footer_text() -> &'static str {
     tr!("Up Down to navigate · Enter to use · Ctrl+R to reset · Escape to dismiss")
 }
 
-/// The footer: faint hints, the separators between them in plain text
-/// color (a faint middle dot is barely visible).
 fn footer(style: &egui::Style) -> egui::text::LayoutJob {
+    hints(style, footer_text())
+}
+
+/// A footer: faint hints, the separators between them in plain text
+/// color (a faint middle dot is barely visible).
+pub(super) fn hints(style: &egui::Style, text: &str) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Body.resolve(style);
     let format = |color| egui::TextFormat::simple(font.clone(), color);
     let mut job = egui::text::LayoutJob::default();
-    for (index, hint) in footer_text().split(" · ").enumerate() {
+    for (index, hint) in text.split(" · ").enumerate() {
         if index > 0 {
             job.append(" · ", 0.0, format(style.visuals.text_color()));
         }
@@ -568,8 +584,10 @@ pub struct Options {
     catalogue: Catalogue,
     /// Why the last theme action failed, shown in the scheme list.
     theme_error: Option<String>,
-    /// The themes folder to open, until the app takes it.
+    /// The folder to open, until the app takes it.
     folder_request: Option<FolderRequest>,
+    /// The Keyboard Shortcuts page, while `list` is its row.
+    shortcuts: shortcuts_page::Page,
 }
 
 impl Options {
@@ -583,7 +601,16 @@ impl Options {
         self.open
     }
 
-    /// The themes folder a line of a scheme list asked for, once.
+    /// Whether a shortcut is being recorded: every key is the recording's.
+    pub fn recording(&self) -> bool {
+        self.open && self.shortcuts.recording()
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.shortcuts.stop_recording();
+    }
+
+    /// The folder a line of a scheme list or of the shortcuts page asked for, once.
     pub fn take_folder_request(&mut self) -> Option<FolderRequest> {
         self.folder_request.take()
     }
@@ -645,6 +672,9 @@ impl Options {
         let Some(&opt) = listed(prefs, &self.search, self.windows).get(index) else { return };
         if opt.switched(prefs).is_some() {
             opt.flip(prefs);
+        } else if opt == Opt::Shortcuts {
+            self.list = Some(opt);
+            self.shortcuts = Default::default();
         } else if opt.is_font() {
             // The list shows the families as soon as the scan lands: start it.
             self.list = Some(opt);
@@ -805,7 +835,23 @@ impl Options {
         *behavior = prefs.behavior;
     }
 
+    fn shortcuts_frame(&mut self, ctx: &egui::Context, prefs: &Prefs) {
+        match self.shortcuts.show(ctx) {
+            shortcuts_page::Leave::Stay => {}
+            shortcuts_page::Leave::Back => self.back(prefs),
+            shortcuts_page::Leave::Close => self.close(),
+            shortcuts_page::Leave::Show(request) => {
+                self.close();
+                self.folder_request = Some(request);
+            }
+        }
+    }
+
     fn frame(&mut self, ctx: &egui::Context, prefs: &mut Prefs, here: &Path) {
+        // The page reads its own keys.
+        if self.list == Some(Opt::Shortcuts) {
+            return self.shortcuts_frame(ctx, prefs);
+        }
         let keys = Keys::read(ctx);
         // The families land on their own thread: take them as soon as they do.
         let landed = self.catalogue.poll();
@@ -845,6 +891,9 @@ impl Options {
                 // A theme action closed the window: draw no more of it.
                 if !self.open {
                     return;
+                }
+                if self.list == Some(Opt::Shortcuts) {
+                    return self.shortcuts_frame(ctx, prefs);
                 }
             }
             if keys.reset {
@@ -972,7 +1021,7 @@ impl Options {
 }
 
 /// A square symbol that is a button: `hint` names it on hover.
-fn symbol_button(ui: &mut egui::Ui, id: egui::Id, symbol: &str, hint: &str) -> egui::Response {
+pub(super) fn symbol_button(ui: &mut egui::Ui, id: egui::Id, symbol: &str, hint: &str) -> egui::Response {
     let galley = egui::WidgetText::from(symbol).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
     let side = ui.spacing().interact_size.y;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
@@ -1077,7 +1126,7 @@ fn number_control(ui: &mut egui::Ui, opt: Opt, number: Number, ask: &mut Option<
 /// writes its words in the strong text colour, which reads on it in every
 /// scheme (the solid accent with the ordinary or faint text did not).
 /// Returns the row's fill.
-fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
+pub(super) fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
     if !picked {
         return egui::Color32::TRANSPARENT;
     }
@@ -1088,13 +1137,18 @@ fn light_if_picked(ui: &mut egui::Ui, picked: bool) -> egui::Color32 {
 
 /// The top of a list: the back button and the option's name.
 fn list_header(ui: &mut egui::Ui, opt: Opt) -> Option<Ask> {
+    header(ui, opt.label()).then_some(Ask::Back)
+}
+
+/// The back button and a title over a line; whether the button was clicked.
+pub(super) fn header(ui: &mut egui::Ui, title: &str) -> bool {
     let mut back = false;
     ui.horizontal(|ui| {
         back = symbol_button(ui, egui::Id::new("lumen_options_back"), BACK, tr!("Back (Escape)")).clicked();
-        ui.label(egui::RichText::new(opt.label()).strong());
+        ui.label(egui::RichText::new(title).strong());
     });
     ui.separator();
-    back.then_some(Ask::Back)
+    back
 }
 
 /// One line of a list: its name, lit while picked and marked (•) while it is
@@ -1680,16 +1734,16 @@ mod tests {
         assert_eq!(schemes.scheme, Scheme::Regulus);
         assert!(options.is_open(), "the arrows and Enter never closed it");
         // Back on the rows with Color Scheme picked: Up goes to the switch, then Language, Up again wraps to
-        // the last row (Show File Extension), and past the two path switches reaches New Tab Show.
+        // the last row (Keyboard Shortcuts), and past Show File Extension and the two path switches reaches New Tab Show.
         key_back(&ctx, &mut options, &mut schemes);
-        for _ in 0..6 {
+        for _ in 0..7 {
             step(&ctx, &mut options, &mut schemes, key(Key::ArrowUp));
         }
         let list = step(&ctx, &mut options, &mut schemes, key(Key::Enter));
         assert!(painted(&list, "Root") && painted(&list, "Current"), "wrapped to New Tab Show, before the last row");
-        // Back, and down past the two path switches and the last row wraps to Language, then the switch.
+        // Back, and down past the two path switches and the last two rows wraps to Language, then the switch.
         key_back(&ctx, &mut options, &mut schemes);
-        for _ in 0..5 {
+        for _ in 0..6 {
             step(&ctx, &mut options, &mut schemes, key(Key::ArrowDown));
         }
         step(&ctx, &mut options, &mut schemes, key(Key::Enter));
@@ -1896,7 +1950,7 @@ mod tests {
         at(&texts, "10");
         at(&texts, "13");
         assert_eq!(texts.iter().filter(|(t, _)| t == "4").count(), 1, "the slider shows the Spacing");
-        assert_eq!(texts.iter().filter(|(t, _)| t == "Default ›").count(), 2, "both font rows start on egui's own font");
+        assert_eq!(texts.iter().filter(|(t, _)| t == "Default ›").count(), 3, "both font rows start on egui's own font, and the shortcuts are the default ones");
         at(&texts, "Auto ›");
         assert!(!painted(&texts, RESET), "all at their defaults");
     }

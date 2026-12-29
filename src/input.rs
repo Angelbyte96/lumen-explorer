@@ -165,7 +165,7 @@ pub fn take_in_text_field(i: &mut InputState, shortcut: Shortcut) -> bool {
 /// sends `Copy` / `Cut` instead of the presses of Ctrl+C (with or without
 /// Shift) and Ctrl+X, and on Windows of Shift+Delete (its old shortcut for a
 /// cut); `held` is what was down then.
-fn chord_of(event: &Event, held: Modifiers) -> Option<(Chord, bool)> {
+pub(crate) fn chord_of(event: &Event, held: Modifiers) -> Option<(Chord, bool)> {
     let chord = |modifiers, key| Some((Chord::new(modifiers, key), false));
     let with_ctrl = Modifiers { command: true, ..held };
     match event {
