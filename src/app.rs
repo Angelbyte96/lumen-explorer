@@ -551,6 +551,8 @@ pub struct LumenApp {
     refresh: RefreshTimer,
     /// Watches the folder of the user's color themes, once it is there.
     themes_watcher: Option<Watcher>,
+    /// The folders outside it that linked theme files point into, each watched.
+    theme_link_watchers: Vec<(PathBuf, Watcher)>,
     /// When the themes that changed on disk are read again.
     themes_due: Option<Instant>,
     /// Side panel toggled with Space.
@@ -744,6 +746,7 @@ impl LumenApp {
             }),
             refresh: RefreshTimer::default(),
             themes_watcher: None,
+            theme_link_watchers: Vec::new(),
             themes_due: None,
             preview_open: false,
             typed: None,
@@ -3012,16 +3015,31 @@ impl LumenApp {
         }
     }
 
-    /// Watches the themes folder, if it is there and not watched yet.
+    /// Watches the themes folder, if it is there, and the folders its links
+    /// point into. What is watched already stays so.
     fn watch_themes(&mut self, ctx: &egui::Context) {
-        if self.themes_watcher.is_some() {
-            return;
+        let started = |folder: &Path| {
+            let ctx = ctx.clone();
+            let mut watcher = Watcher::new(move || ctx.request_repaint());
+            watcher.watch(folder, &[]);
+            watcher
+        };
+        match ui::user_themes::folder().filter(|folder| folder.is_dir()) {
+            // Again for one watched: it may have been gone when its watch began.
+            Some(folder) => self.themes_watcher.get_or_insert_with(|| started(&folder)).watch(&folder, &[]),
+            None => self.themes_watcher = None,
         }
-        let Some(folder) = ui::user_themes::folder().filter(|folder| folder.is_dir()) else { return };
-        let ctx = ctx.clone();
-        let mut watcher = Watcher::new(move || ctx.request_repaint());
-        watcher.watch(&folder, &[]);
-        self.themes_watcher = Some(watcher);
+        let linked = ui::user_themes::linked_folders();
+        self.theme_link_watchers.retain(|(folder, _)| linked.contains(folder));
+        for folder in linked {
+            match self.theme_link_watchers.iter_mut().find(|(watched, _)| *watched == folder) {
+                Some((_, watcher)) => watcher.watch(&folder, &[]),
+                None => {
+                    let watcher = started(&folder);
+                    self.theme_link_watchers.push((folder, watcher));
+                }
+            }
+        }
     }
 
     /// Reads the themes again and gives the window the colors they have now.
@@ -3035,19 +3053,17 @@ impl LumenApp {
     /// Shows a theme file's new colors a moment after it is saved.
     fn reload_themes_if_changed(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        if let Some(news) = self.themes_watcher.as_ref().and_then(Watcher::take_news) {
+        let mut changed = false;
+        // `false` when the folder itself may be gone or made anew: its watch went with it.
+        let mut holds = |watcher: &Watcher| {
+            let news = watcher.take_news();
+            changed |= news.is_some();
+            news != Some(News::All)
+        };
+        self.themes_watcher = self.themes_watcher.take().filter(&mut holds);
+        self.theme_link_watchers.retain(|(_, watcher)| holds(watcher));
+        if changed {
             self.themes_due.get_or_insert(now + REFRESH_DELAY);
-            // The folder itself may be gone or made anew: its watch went with it.
-            if news == News::All {
-                let folder = ui::user_themes::folder().filter(|folder| folder.is_dir());
-                match (folder, &mut self.themes_watcher) {
-                    (Some(folder), Some(watcher)) => {
-                        watcher.renew();
-                        watcher.watch(&folder, &[]);
-                    }
-                    _ => self.themes_watcher = None,
-                }
-            }
         }
         let Some(due) = self.themes_due else { return };
         if now < due {
@@ -3055,6 +3071,8 @@ impl LumenApp {
             return;
         }
         self.themes_due = None;
+        // First, so what is saved while the files are read is news again.
+        self.watch_themes(ctx);
         self.reload_themes(ctx);
     }
 
