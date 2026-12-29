@@ -96,6 +96,7 @@ gh run download <número de la corrida> -n windows-ui-check -D <carpeta vacía>
 - `clipboard.txt` y `layouts.txt` dicen qué dio cada caso del portapapeles y de los layouts (guardar, cargar, actualizar, borrar y el tamaño de la ventana); si uno falla, la corrida también.
 - `backdrop.txt` dice si la escena de cada esquema se mueve, si se detiene cuando debe y cuánta CPU gasta cada ritmo; las capturas `s-<esquema>` la muestran.
 - `themes.txt` dice si un tema de usuario se crea desde Opciones y sigue a su archivo al guardarlo, romperlo, borrarlo y volver a ponerlo; las capturas `t1` a `t9` lo muestran.
+- `shortcuts.txt` dice si los atajos se graban desde Opciones, funcionan, se releen al editarlos a mano y se restablecen; las capturas `k1` a `k12` lo muestran, con la tecla en uso en el menú del sistema.
 - `memory.txt` compara la memoria con la última versión publicada; `config-after.txt` es el archivo de ajustes tras cambiar opciones.
 - Las coordenadas del ratón son fijas: si cambia la disposición de la ventana, actualízalas en `drive.ps1`. Para probar algo nuevo, añade ahí su bloque.
 - No cubre la tarjeta gráfica (dibuja Mesa por software), el escalado de pantalla, Lumen Setup ni Defender.

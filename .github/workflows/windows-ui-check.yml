@@ -6,8 +6,8 @@
 # a green run only says that Lumen started, never closed by itself and quit on Alt+F4,
 # that files copied and cut went both ways between Lumen and File Explorer, that
 # layouts gave back their tabs, searches and window size, that every scheme's
-# scene moved and held still when it should, and that a user's color theme followed
-# its file.
+# scene moved and held still when it should, that a user's color theme followed
+# its file, and that shortcuts changed in Options or by hand worked.
 name: Windows UI check
 
 on:
@@ -82,6 +82,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: scripts\windows-ui-check\themes.ps1
+      - name: Record, use, edit and restore keyboard shortcuts
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-ui-check\shortcuts.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
