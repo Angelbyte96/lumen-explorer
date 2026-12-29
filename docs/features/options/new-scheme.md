@@ -14,7 +14,7 @@ status: current
 
 # Añadir un esquema de color
 
-Un esquema es una paleta en `src/ui/theme.rs` y, si quieres, una escena animada en `src/ui/scenes.rs`. Los esquemas van compilados en Lumen: no se cargan de un archivo.
+Un esquema es una paleta en `src/ui/theme.rs` y, si quieres, una escena animada en `src/ui/scenes.rs`. Estos esquemas van compilados en Lumen. Si solo quieres tus colores, sin escena y sin compilar, crea un [tema de usuario](user-themes.md).
 
 La forma más corta es darle a un agente el prompt de abajo. Las secciones siguientes son la referencia que el agente lee, y sirven igual para hacerlo a mano.
 

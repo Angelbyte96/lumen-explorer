@@ -27,6 +27,7 @@ pub mod theme;
 pub mod thumbnails;
 pub mod toolbar;
 pub mod tree;
+pub mod user_themes;
 pub mod view_picker;
 pub mod view_size;
 
@@ -341,6 +342,7 @@ mod tests {
             ("ui/status_bar.rs", include_str!("status_bar.rs")),
             ("ui/tabs.rs", include_str!("tabs.rs")),
             ("ui/toolbar.rs", include_str!("toolbar.rs")),
+            ("ui/user_themes.rs", include_str!("user_themes.rs")),
             ("i18n/es/app.rs", include_str!("../i18n/es/app.rs")),
             ("i18n/es/mod.rs", include_str!("../i18n/es/mod.rs")),
             ("i18n/es/options.rs", include_str!("../i18n/es/options.rs")),

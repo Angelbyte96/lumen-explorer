@@ -106,10 +106,10 @@ impl Config {
                 "column_order" => config.column_order = parse_order(value).unwrap_or(config.column_order),
                 "visited" => config.visited.extend(parse_visit(value)),
                 "folder_view" => rules.extend(parse_folder_view(value)),
-                "color_scheme" => config.schemes.scheme = Scheme::from_name(value).unwrap_or(config.schemes.scheme),
+                "color_scheme" => config.schemes.scheme = Scheme::named(value).unwrap_or(config.schemes.scheme),
                 "system_scheme" => config.schemes.follow_system = parse_bool(value).unwrap_or(config.schemes.follow_system),
-                "light_scheme" => config.schemes.light = Scheme::from_name(value).unwrap_or(config.schemes.light),
-                "dark_scheme" => config.schemes.dark = Scheme::from_name(value).unwrap_or(config.schemes.dark),
+                "light_scheme" => config.schemes.light = Scheme::named(value).unwrap_or(config.schemes.light),
+                "dark_scheme" => config.schemes.dark = Scheme::named(value).unwrap_or(config.schemes.dark),
                 "overscroll" => config.behavior.overscroll = parse_bool(value).unwrap_or(config.behavior.overscroll),
                 "reverse_scroll" => config.behavior.reverse_scroll = parse_bool(value).unwrap_or(config.behavior.reverse_scroll),
                 "character_key_action" => config.behavior.char_key = CharKey::from_key(value).unwrap_or(config.behavior.char_key),
@@ -883,8 +883,14 @@ mod tests {
         let one = Schemes { scheme: Scheme::Altair, ..Schemes::default() };
         let written = Config { schemes: one, ..Config::default() }.to_text();
         assert!(written.contains("color_scheme = Altair\n") && written.matches("scheme").count() == 1, "only what differs: {written}");
-        let broken = Config::parse("color_scheme = Voidstar\nsystem_scheme = maybe\nlight_scheme =\ndark_scheme = 3\n");
-        assert_eq!(broken.schemes, Schemes::default(), "unknown names and a broken switch keep the defaults");
+        let broken = Config::parse("color_scheme =\nsystem_scheme = maybe\nlight_scheme =\ndark_scheme =\n");
+        assert_eq!(broken.schemes, Schemes::default(), "empty names and a broken switch keep the defaults");
+        // A name no built-in has may be a user theme whose file is not there: kept.
+        let unknown = Config::parse("color_scheme = Voidstar\ndark_scheme = 3\n");
+        assert_eq!((unknown.schemes.scheme.name(), unknown.schemes.dark.name()), ("Voidstar", "3"));
+        assert_eq!(unknown.schemes.scheme.visuals(eframe::egui::Theme::Dark), Scheme::Lumen.visuals(eframe::egui::Theme::Dark));
+        let written = unknown.to_text();
+        assert!(written.contains("color_scheme = Voidstar\n") && written.contains("dark_scheme = 3\n"), "{written}");
     }
 
     #[test]

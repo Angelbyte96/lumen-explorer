@@ -3,6 +3,7 @@
 use eframe::egui::{self, Color32, Visuals};
 
 use super::backdrop::Scene;
+use super::user_themes::{self, ThemeId};
 
 /// The highlight: selected rows, the hovered menu line, a confirming button.
 pub fn accent(visuals: &Visuals) -> Color32 {
@@ -207,10 +208,12 @@ pub enum Scheme {
     Gentleman,
     Space,
     Aurora,
+    /// One the user wrote (see `super::user_themes`).
+    User(ThemeId),
 }
 
 impl Scheme {
-    /// Every scheme, in the order the Options window lists them.
+    /// Every built-in scheme, in the order the Options window lists them.
     pub const ALL: [Scheme; 10] = [
         Scheme::Sirius,
         Scheme::Pollux,
@@ -236,6 +239,7 @@ impl Scheme {
             Scheme::Gentleman => "Gentleman",
             Scheme::Space => "Space",
             Scheme::Aurora => "Aurora",
+            Scheme::User(id) => user_themes::name(id),
         }
     }
 
@@ -252,17 +256,25 @@ impl Scheme {
             Scheme::Regulus => Some(Scene::Regulus),
             Scheme::Sirius => Some(Scene::Sirius),
             Scheme::Altair => Some(Scene::Altair),
-            Scheme::Lumen => None,
+            Scheme::Lumen | Scheme::User(_) => None,
         }
     }
 
-    /// The scheme named `name`, any case.
+    /// The built-in scheme named `name`, any case.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(name))
     }
 
+    /// The built-in scheme named `name`, else the user's theme of that name,
+    /// whether or not its file is there; `None` for an empty name.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = crate::layouts::clean_name(name)?;
+        Self::from_name(&name).or_else(|| user_themes::named(&name).map(Scheme::User))
+    }
+
     /// What it looks like when the system uses `theme`: Lumen follows it,
-    /// every other scheme is always light or always dark. Every scheme
+    /// every other scheme is always light or always dark. A user theme whose
+    /// file is gone looks like Lumen. Every scheme
     /// has the glass look; Lumen frames its controls in egui's link blue,
     /// brighter than its selection.
     pub fn visuals(self, theme: egui::Theme) -> Visuals {
@@ -277,7 +289,8 @@ impl Scheme {
         }
     }
 
-    /// Its colors; Lumen has none of its own, it is egui's.
+    /// Its colors; Lumen has none of its own, it is egui's, and neither has a
+    /// user theme without a file.
     ///
     /// Sirius, Pollux, Eridanus, Regulus and Altair are Lumen's own take on
     /// each star. Dracula is draculatheme.com's palette,
@@ -287,6 +300,7 @@ impl Scheme {
     fn palette(self) -> Option<Palette> {
         Some(match self {
             Scheme::Lumen => return None,
+            Scheme::User(id) => return user_themes::palette(id),
             // A blue-white star: a cool, bright light scheme.
             Scheme::Sirius => Palette {
                 dark: false,
@@ -450,7 +464,7 @@ impl Scheme {
 /// How much shows through a glass frame.
 const GLASS_FRAME_ALPHA: u8 = 0x99;
 /// The opaque `color` as a glass frame.
-const fn see_through(color: Color32) -> Color32 {
+pub(super) const fn see_through(color: Color32) -> Color32 {
     Color32::from_rgba_unmultiplied_const(color.r(), color.g(), color.b(), GLASS_FRAME_ALPHA)
 }
 /// A glass frame in `rgb`.
@@ -479,40 +493,41 @@ fn glass(v: &mut Visuals, frame: Color32) {
     v.menu_corner_radius = egui::CornerRadius::same(GLASS_WINDOW_CORNERS);
 }
 
-const fn hex(rgb: u32) -> Color32 {
+pub(super) const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 /// A scheme's colors, by role.
-struct Palette {
-    dark: bool,
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Palette {
+    pub(super) dark: bool,
     /// Panels and the window.
-    background: Color32,
+    pub(super) background: Color32,
     /// Popups and menus.
-    surface: Color32,
+    pub(super) surface: Color32,
     /// Inside text fields.
-    inner: Color32,
+    pub(super) inner: Color32,
     /// Buttons and other controls at rest, close to the background.
-    widget: Color32,
+    pub(super) widget: Color32,
     /// Around buttons at rest and windows: the accent, see-through.
-    frame: Color32,
+    pub(super) frame: Color32,
     /// Separators, and around hovered and open controls.
-    border: Color32,
-    text: Color32,
+    pub(super) border: Color32,
+    pub(super) text: Color32,
     /// Hovered and pressed text, headings.
-    strong: Color32,
+    pub(super) strong: Color32,
     /// Selected rows; see [`accent`].
-    accent: Color32,
+    pub(super) accent: Color32,
     /// Text on the accent.
-    on_accent: Color32,
-    link: Color32,
-    warning: Color32,
-    error: Color32,
+    pub(super) on_accent: Color32,
+    pub(super) link: Color32,
+    pub(super) warning: Color32,
+    pub(super) error: Color32,
 }
 
 impl Palette {
     /// egui's own visuals for a light or dark scheme, in these colors.
-    fn visuals(&self) -> Visuals {
+    pub(super) fn visuals(&self) -> Visuals {
         let mut v = if self.dark { Visuals::dark() } else { Visuals::light() };
         let stroke = |width, color| egui::Stroke::new(width, color);
         let hovered = self.widget.lerp_to_gamma(self.strong, 0.08);

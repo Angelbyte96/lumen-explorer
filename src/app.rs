@@ -549,6 +549,10 @@ pub struct LumenApp {
     /// Watches the folder on screen; changes schedule a refresh.
     watcher: Watcher,
     refresh: RefreshTimer,
+    /// Watches the folder of the user's color themes, once it is there.
+    themes_watcher: Option<Watcher>,
+    /// When the themes that changed on disk are read again.
+    themes_due: Option<Instant>,
     /// Side panel toggled with Space.
     preview_open: bool,
     /// What type-to-select (Select Typed Item) has typed and when (egui time,
@@ -739,6 +743,8 @@ impl LumenApp {
                 move || ctx.request_repaint()
             }),
             refresh: RefreshTimer::default(),
+            themes_watcher: None,
+            themes_due: None,
             preview_open: false,
             typed: None,
             filter_mode: None,
@@ -804,6 +810,11 @@ impl LumenApp {
         app.window = config.window;
         app.maximized = config.maximized;
         app.schemes = config.schemes;
+        // Before the schemes apply: a chosen theme of the user's needs its file read.
+        if let Some(path) = &path {
+            ui::user_themes::open(path.with_file_name("themes"));
+            app.watch_themes(ctx);
+        }
         app.schemes.apply(ctx);
         // After the scheme: it sets the corners and the cursor blink again.
         app.appearance = config.appearance;
@@ -2315,6 +2326,11 @@ impl LumenApp {
                 use_up_activation(ctx);
                 // Ctrl+, may come with the menu open: the window is drawn over nothing.
                 ui::app_menu::close(ctx);
+                // The themes it lists are the folder's as it is now.
+                if ui::user_themes::folder().is_some() {
+                    self.watch_themes(ctx);
+                    self.reload_themes(ctx);
+                }
                 self.options.open();
             }
         }
@@ -2996,6 +3012,61 @@ impl LumenApp {
         }
     }
 
+    /// Watches the themes folder, if it is there and not watched yet.
+    fn watch_themes(&mut self, ctx: &egui::Context) {
+        if self.themes_watcher.is_some() {
+            return;
+        }
+        let Some(folder) = ui::user_themes::folder().filter(|folder| folder.is_dir()) else { return };
+        let ctx = ctx.clone();
+        let mut watcher = Watcher::new(move || ctx.request_repaint());
+        watcher.watch(&folder, &[]);
+        self.themes_watcher = Some(watcher);
+    }
+
+    /// Reads the themes again and gives the window the colors they have now.
+    fn reload_themes(&mut self, ctx: &egui::Context) {
+        ui::user_themes::reload();
+        // The scheme sets the corners and the cursor blink again: it goes first.
+        self.schemes.apply(ctx);
+        self.appearance.apply(ctx);
+    }
+
+    /// Shows a theme file's new colors a moment after it is saved.
+    fn reload_themes_if_changed(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if let Some(news) = self.themes_watcher.as_ref().and_then(Watcher::take_news) {
+            self.themes_due.get_or_insert(now + REFRESH_DELAY);
+            // The folder itself may be gone or made anew: its watch went with it.
+            if news == News::All {
+                let folder = ui::user_themes::folder().filter(|folder| folder.is_dir());
+                match (folder, &mut self.themes_watcher) {
+                    (Some(folder), Some(watcher)) => {
+                        watcher.renew();
+                        watcher.watch(&folder, &[]);
+                    }
+                    _ => self.themes_watcher = None,
+                }
+            }
+        }
+        let Some(due) = self.themes_due else { return };
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.themes_due = None;
+        self.reload_themes(ctx);
+    }
+
+    /// Opens the themes folder Options asked for in a new tab, with the file
+    /// it made selected.
+    fn open_themes_folder(&mut self, ctx: &egui::Context, request: ui::options::FolderRequest) {
+        // It may have just been made.
+        self.watch_themes(ctx);
+        let select = request.file.as_deref().and_then(file_name);
+        self.new_tab_selecting(ctx, request.folder, select);
+    }
+
     /// Where an arrow key lands in a view laid out in lines: in Icons, Up and
     /// Down cross the rows and Left and Right walk the cards; in List, Up and
     /// Down walk the column and Left and Right cross the columns. `None` in Details.
@@ -3330,6 +3401,7 @@ impl eframe::App for LumenApp {
         }
 
         self.refresh_if_changed(&ctx);
+        self.reload_themes_if_changed(&ctx);
         self.poll_recycle(&ctx);
         self.poll_count();
         #[cfg(target_os = "linux")]
@@ -3587,6 +3659,9 @@ impl eframe::App for LumenApp {
         // A scheme, an appearance option or a language chosen shows from now on; end_frame saves it with the other settings.
         let fonts = self.appearance.fonts.clone();
         self.options.show(&ctx, &mut self.schemes, &mut self.appearance, &mut self.behavior, &current, cfg!(windows));
+        if let Some(request) = self.options.take_folder_request() {
+            self.open_themes_folder(&ctx, request);
+        }
         // A family chosen in Options is read off the UI thread too (not under test).
         if !cfg!(test) && self.appearance.fonts != fonts {
             crate::fonts::install_in_background(&ctx, self.appearance.fonts.clone());

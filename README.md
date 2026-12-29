@@ -343,7 +343,17 @@ Ctrl+, (or ☰ ▸ Options) opens the Options window: a search box on top ("Sele
 - **System Light / Dark Scheme** is a switch ("Automatically adapt between light and dark color schemes based on system settings."). With it on, the Color Scheme row becomes two: **Light Color Scheme** (used while the system uses bright colors) and **Dark Color Scheme** (while it uses dark colors), each with its own list. Keep Lumen in both to get the default back.
 - **Animated Backdrop** (off; listed only while a color scheme other than Lumen is in use, right after the color scheme rows): draws the scheme's moving scene behind see-through panels. Aurora's is Gentle Shell's: twinkling stars, three slow curtains of light and a glow on the horizon. Gentleman has falling pink petals; Dracula a violet night with a moon, fog and bats; Space a nebula with stars coming closer; Pollux embers over a fire; Eridanus a river of turquoise light; Regulus a starry sky with shooting stars; Sirius a bright star with turning rays; Altair leaves in the wind before a low sun. Off, the panels are opaque and nothing is drawn behind them. Highlighted rows and the active tab stay solid, so their text reads over the scene. Setup is never see-through.
 - **Backdrop Motion** (the default **Smooth**; listed only while Animated Backdrop is on): how smoothly the scene moves, with Gentle Shell's four choices. **Fluid** draws up to 60 frames a second and uses more CPU, **Smooth** up to 20, **Calm** up to 12, and **Still** leaves one picture and costs nothing. The scene moves only while the window is focused and shown and **Animations** is on, and it rests after two minutes without a key or the pointer, until the next one. On battery Fluid and Smooth slow down to Calm; while the system saves power (Windows' battery saver, the low-power profile on Linux) it holds still. On a machine without graphics acceleration the drawing falls on the CPU: leave the backdrop off, or on Still, there.
-- To add a color scheme of your own, with or without a scene, there is a [guide with a prompt for your coding agent](docs/features/options/new-scheme.md) (in Spanish).
+- **Your own themes**: the scheme lists end with **Create a theme…**, which writes a small text file with the colors of the scheme in use, chooses it and opens its folder in a new tab, and **Open themes folder**. Save the file and the window changes at once. A theme needs three colors and Lumen mixes the rest:
+
+  ```text
+  name = Forest
+  background = #101a14
+  text = #e6f0e8
+  accent = #68c38e
+  ```
+
+  The files are the `.txt` ones in `themes` beside the settings file (`~/.config/lumen/themes`; on Windows `%APPDATA%\lumen\themes`), and their themes are listed after the built-in schemes. A color that would be hard to read is made lighter or darker, and the end of the list says which one, along with anything wrong in a file; a file that breaks while you edit it keeps its last good colors. If the file of the theme in use goes away, Lumen's own colors show until it is back. Every key is in the [guide](docs/features/options/user-themes.md) (in Spanish).
+- To add a built-in color scheme, with or without a scene, there is a [guide with a prompt for your coding agent](docs/features/options/new-scheme.md) (in Spanish).
 
 After the color options come the appearance options, in this order:
 
