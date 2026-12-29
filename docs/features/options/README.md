@@ -8,6 +8,7 @@ sources:
   - src/fonts.rs
   - src/ui/options.rs
   - src/ui/theme.rs
+  - src/ui/user_themes.rs
   - src/ui/backdrop.rs
   - src/power.rs
   - src/ui/app_menu.rs
@@ -29,7 +30,7 @@ Todo lo que la persona puede ajustar y que Lumen recuerda entre ejecuciones: la 
 Quién la usa: cualquier persona que use Lumen (Linux y Windows). Usos principales:
 
 - Abrir la ventana (Ctrl+,, ☰ ▸ Options, o F10 y bajar a Options), buscar una fila escribiendo, cambiarla con Enter, clic o ←/→ y devolverla a su valor por defecto (icono ↺ o Ctrl+R).
-- Elegir idioma (Sistema, English, Español), esquema de color (diez esquemas; uno por tema claro/oscuro del sistema si se activa «System Light / Dark Scheme»), fondo animado y translúcido con los esquemas que tienen escena («Animated Backdrop», apagado por defecto) y su ritmo («Backdrop Motion»), tipografía de la interfaz y del inspector, escala, espaciado, esquinas, animaciones y ayudas.
+- Elegir idioma (Sistema, English, Español), esquema de color (diez esquemas incluidos y los [temas de usuario](user-themes.md); uno por tema claro/oscuro del sistema si se activa «System Light / Dark Scheme»), fondo animado y translúcido con los esquemas que tienen escena («Animated Backdrop», apagado por defecto) y su ritmo («Backdrop Motion»), tipografía de la interfaz y del inspector, escala, espaciado, esquinas, animaciones y ayudas.
 - Decidir qué se abre al arrancar (última sesión, carpeta personal o una carpeta), qué abre una pestaña nueva y qué hace una tecla de carácter sin modificadores.
 - Mostrar u ocultar las extensiones de archivo y, en Windows, los archivos de sistema (también desde el menú ⋮ de la barra de herramientas).
 
@@ -81,6 +82,7 @@ flowchart TB
 | `Opt` | Una fila: etiqueta, descripción, alias de búsqueda (en inglés y español), tipo de control (interruptor, número, lista), valor por defecto. | `src/ui/options.rs:Opt`, `Opt::label`, `aliases`, `about`, `restore` |
 | `Prefs` | Copia de trabajo con los tres grupos que edita la ventana. | `src/ui/options.rs:Prefs` |
 | `Schemes`, `Scheme`, `Palette` | Los diez esquemas de color (Lumen sigue al sistema; los demás son paletas fijas), el modo «un esquema por tema del sistema» y la aplicación de los `Visuals` de egui. | `src/ui/theme.rs:Scheme`, `Schemes`, `Palette`, `Schemes::apply` |
+| `user_themes` | Los temas que escribe la persona (`themes/*.txt` junto a `config`): lectura, colores mezclados, corrección de contraste, avisos y archivo de partida. `LumenApp` vigila la carpeta. Detalle: [Temas de usuario](user-themes.md). | `src/ui/user_themes.rs:reload`, `derive`, `create`, `notes`; `src/app.rs:LumenApp::reload_themes_if_changed` |
 | `Backdrop`, `Scene`, `Watch` | El fondo animado de los esquemas que tienen escena (`Scheme::scene`): la escena y el velo como una sola malla de egui, su reloj (avanza con la ventana enfocada, visible, en uso y con Animations activada, al ritmo de `BackdropMotion`) y los marcos translúcidos de los paneles. `Watch` lee la batería fuera del hilo de la interfaz. Para añadir un esquema o una escena: [guía](new-scheme.md). | `src/ui/backdrop.rs:Backdrop::show`, `Scene`, `panel_frame`; `src/ui/scenes.rs`; `src/power.rs:Watch` |
 | `Appearance` | Escala (Font Size), espaciado, esquinas, animaciones, fondo animado, ayudas, familias elegidas, familias añadidas, tamaño y lado del inspector; `apply` los pone en el estilo de egui, después del esquema. | `src/appearance.rs:Appearance`, `Appearance::apply`, `InspectorLayout` |
 | `Behavior` | Desplazamiento, tecla de carácter, arranque, pestaña nueva, idioma, extensiones y archivos de sistema. | `src/behavior.rs:Behavior`, `CharKey`, `Startup`, `NewTab` |
@@ -104,7 +106,7 @@ flowchart TB
 
 ## Orden de aplicación (invariante)
 
-El esquema fija las esquinas y el parpadeo del cursor; las opciones de apariencia los vuelven a fijar, así que **`Schemes::apply` va siempre antes que `Appearance::apply`**. Lo cumplen el arranque (`LumenApp::with_config`) y la ventana (`Options::show`), y lo recuerdan los comentarios de ambos. Código: `src/app.rs:LumenApp::with_config`, `src/ui/options.rs:Options::show`, `src/appearance.rs:Appearance::apply`.
+El esquema fija las esquinas y el parpadeo del cursor; las opciones de apariencia los vuelven a fijar, así que **`Schemes::apply` va siempre antes que `Appearance::apply`**. Lo cumplen el arranque (`LumenApp::with_config`), la ventana (`Options::show`) y la recarga de temas (`LumenApp::reload_themes`), y lo recuerdan los comentarios de ambos. Código: `src/app.rs:LumenApp::with_config`, `src/ui/options.rs:Options::show`, `src/appearance.rs:Appearance::apply`.
 
 ## Preguntas abiertas
 
@@ -124,4 +126,4 @@ Ver [Estados](states.md) y [Flujos](flows.md) para los detalles; resumen:
 
 ## Véase también
 
-[Datos](data.md) · [Estados](states.md) · [Flujos](flows.md) · [Lugares](../places/README.md) · [Navegación](../navigation/README.md) · [Vistas previas](../previews/README.md) · [Configuración](../../operations/config.md) · [Modelo de amenazas](../../security/threat-model.md)
+[Datos](data.md) · [Temas de usuario](user-themes.md) · [Estados](states.md) · [Flujos](flows.md) · [Lugares](../places/README.md) · [Navegación](../navigation/README.md) · [Vistas previas](../previews/README.md) · [Configuración](../../operations/config.md) · [Modelo de amenazas](../../security/threat-model.md)
