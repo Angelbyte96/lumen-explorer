@@ -35,10 +35,10 @@ Leave; Page 'rename'; Keys '{ENTER}'; Keys '{F4}'; Leave
 # 250,128 = alpha.txt; 330,150 = beta.md.
 RClick 330 150; Shot k7-menu-rename-f4; Keys '{ESC}'
 Click 250 128; Keys '{F4}'; Keys 'omega'; Shot k8-renaming; Keys '{ENTER}'; Start-Sleep 1
-Check 'The new key renames' (!(Test-Path "$s\alpha.txt")); Get-ChildItem "$s\*omega*" | Move-Item -Destination "$s\alpha.txt"
+Check 'The new key renames' ((Test-Path "$s\omega.txt") -and !(Test-Path "$s\alpha.txt")); Move-Item "$s\omega.txt" "$s\alpha.txt"
 
 # Edited by hand with Lumen out of the way: read when it comes back.
-Set-Content -NoNewline $file "# mine`r`nnew_tab = Ctrl+J`r`nrename = F4 Banana`r`ntoggle_hidden = Ctrl+Y`r`nfoo = F3`r`n"
+Set-Content -NoNewline -Path $file -Value "# mine`r`nnew_tab = Ctrl+J`r`nrename = F4 Banana`r`ntoggle_hidden = Ctrl+Y`r`nfoo = F3`r`n"
 [U.K]::ShowWindow($h, 6) | Out-Null; Start-Sleep 1; [U.K]::ShowWindow($h, 9) | Out-Null; [U.W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
 Shot k9-notice; Keys '^y'; Start-Sleep 1
 Check 'A key given by hand works' (@(Get-Content $cfg) -contains 'show_hidden = true')
