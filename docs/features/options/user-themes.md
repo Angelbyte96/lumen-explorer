@@ -82,6 +82,7 @@ Los avisos salen al final de la lista de esquemas.
 | Falta un color obligatorio, o no es un color | No usa el archivo; si el tema ya estaba cargado, conserva sus últimos colores |
 | Un color opcional no es un color | Usa el mezclado |
 | Clave desconocida | La ignora |
+| Una línea sin `=` | La ignora y dice su número |
 | El nombre es de un esquema incluido o de otro archivo | No usa ese archivo |
 | Borras el archivo del tema en uso | Muestra los colores de Lumen y recuerda la elección; si el archivo vuelve, el tema también |
 | Cambias `name` del tema en uso | Es otro tema: elígelo otra vez |
@@ -92,5 +93,7 @@ Los avisos salen al final de la lista de esquemas.
 - `parse` lee el archivo; `derive` mezcla los colores que faltan y los corrige. Las mezclas, el corte entre claro y oscuro y la corrección en pasos de 1 % vienen de Gentle Shell.
 - `Scheme::named` acepta cualquier nombre, así que el ajuste no se pierde si el archivo no está.
 - `LumenApp::reload_themes_if_changed` vigila la carpeta y la relee 200 ms después de un cambio. Abrir Opciones también la relee.
+- Un archivo de la carpeta puede ser un enlace simbólico: también se vigila la carpeta donde está el original (`linked_folders`).
+- Si borras la carpeta y la vuelves a crear en esos 200 ms, se sigue vigilando. Si tardas más, se vigila al abrir Opciones.
 
 ¿Quieres un esquema con escena animada, o que venga con Lumen? Eso va en el código: [Añadir un esquema de color](new-scheme.md).

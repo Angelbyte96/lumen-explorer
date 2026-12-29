@@ -9892,6 +9892,62 @@ fn opening_options_reads_themes_made_since_the_start_and_watches_their_folder() 
     frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_themes_folder_replaced_between_two_frames_is_still_watched() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-replaced", ocean_chosen, &[("Ocean.txt", OCEAN)]);
+    std::fs::remove_dir_all(&themes).unwrap();
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
+    frames_until(&ctx, &mut app, "replaced", |ctx, app| panel_fill(ctx) == PLUM_FILL && app.themes_due.is_none());
+    app.themes_watcher.as_ref().expect("watched").settle();
+    std::fs::write(themes.join("Ocean.txt"), OCEAN).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == OCEAN_FILL);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_themes_folder_made_again_before_the_reload_is_watched_without_opening_options() {
+    let (ctx, mut app, _, themes) = themed_app("app-theme-back", ocean_chosen, &[("Ocean.txt", OCEAN)]);
+    std::fs::remove_dir_all(&themes).unwrap();
+    frames_until(&ctx, &mut app, "removed", |_, app| app.themes_watcher.is_none());
+    std::fs::create_dir(&themes).unwrap();
+    std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
+    // The reload the removal asked for, however slow this machine is.
+    app.themes_due = Some(Instant::now());
+    frames_until(&ctx, &mut app, "back", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+    app.themes_watcher.as_ref().expect("watched again").settle();
+    std::fs::write(themes.join("Ocean.txt"), OCEAN).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == OCEAN_FILL);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_theme_is_followed_as_the_file_it_points_to_is_saved_deleted_and_restored() {
+    let (ctx, mut app, dir, themes) = themed_app("app-theme-link", ocean_chosen, &[("Other.txt", PLUM)]);
+    let lumen = ui::theme::Scheme::Lumen.visuals(egui::Theme::Dark).panel_fill;
+    let dotfiles = dir.join("dotfiles");
+    std::fs::create_dir(&dotfiles).unwrap();
+    let target = dotfiles.join("sea.txt");
+    std::fs::write(&target, OCEAN).unwrap();
+    // A link made while Lumen runs is followed too.
+    std::os::unix::fs::symlink(&target, themes.join("Ocean.txt")).unwrap();
+    frames_until(&ctx, &mut app, "linked", |ctx, app| panel_fill(ctx) == OCEAN_FILL && app.themes_due.is_none());
+    let settled = |app: &LumenApp| app.theme_link_watchers.iter().for_each(|(_, watcher)| watcher.settle());
+    settled(&app);
+    std::fs::write(&target, PLUM).unwrap();
+    frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
+    // The link stays, pointing nowhere, until its file is back.
+    std::fs::remove_file(&target).unwrap();
+    frames_until(&ctx, &mut app, "deleted", |ctx, _| panel_fill(ctx) != PLUM_FILL || !ui::user_themes::notes().is_empty());
+    settled(&app);
+    std::fs::write(&target, OCEAN).unwrap();
+    frames_until(&ctx, &mut app, "restored", |ctx, _| panel_fill(ctx) == OCEAN_FILL);
+    // Without the link, its folder is let go.
+    std::fs::remove_file(themes.join("Ocean.txt")).unwrap();
+    frames_until(&ctx, &mut app, "unlinked", |ctx, app| panel_fill(ctx) == lumen && app.theme_link_watchers.is_empty());
+}
+
 // Windows keeps a watched folder's name until its handle closes.
 #[cfg(unix)]
 #[test]

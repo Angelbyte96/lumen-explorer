@@ -93,6 +93,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("{0}: the file cannot be used, these are missing or not colors: {1}", "{0}: el archivo no se puede usar, faltan o no son colores: {1}"),
     ("{0}: {1} is not a color, a mixed one is used", "{0}: {1} no es un color, se usa uno mezclado"),
     ("{0}: unknown key {1}", "{0}: clave desconocida {1}"),
+    ("{0}: lines without = are ignored: {1}", "{0}: se ignoran las líneas sin =: {1}"),
     ("{0}: the name {1} is already taken, so this theme is skipped", "{0}: el nombre {1} ya está en uso, así que este tema se omite"),
     ("{0}: {1} was changed from {2} to {3} so it can be read", "{0}: {1} se cambió de {2} a {3} para que se pueda leer"),
     ("{0}: no text reads well on this background", "{0}: ningún texto se lee bien sobre este fondo"),
@@ -117,5 +118,5 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Create a theme…", "Crear un tema…"),
     ("Open themes folder", "Abrir la carpeta de temas"),
     ("Cannot open the themes folder: {0}", "No se puede abrir la carpeta de temas: {0}"),
-    ("{0}: its file is not in the themes folder, so Lumen's colors show", "{0}: su archivo no está en la carpeta de temas, así que se ven los colores de Lumen"),
+    ("{0}: no file in the themes folder can be used for it, so Lumen's colors show", "{0}: ningún archivo de la carpeta de temas sirve para este tema, así que se ven los colores de Lumen"),
 ];

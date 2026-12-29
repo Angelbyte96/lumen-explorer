@@ -1151,7 +1151,7 @@ fn list_of(ui: &mut egui::Ui, opt: Opt, prefs: &Prefs, here: &Path, list: OpenLi
             }
         }
         if let Some(Choice::Scheme(chosen)) = current {
-            let gone = user_themes::is_missing(chosen).then(|| tr!("{0}: its file is not in the themes folder, so Lumen's colors show", chosen.name()));
+            let gone = user_themes::is_missing(chosen).then(|| tr!("{0}: no file in the themes folder can be used for it, so Lumen's colors show", chosen.name()));
             for line in user_themes::notes().into_iter().chain(gone) {
                 ui.colored_label(ui.visuals().warn_fg_color, line);
             }
@@ -2934,7 +2934,7 @@ mod tests {
         themes.open();
         let notes = user_themes::notes();
         assert_eq!(notes.len(), 2);
-        let missing = "Gone: its file is not in the themes folder, so Lumen's colors show";
+        let missing = "Gone: no file in the themes folder can be used for it, so Lumen's colors show";
         let mut window = Window::opened(Behavior::default());
         // No fade: the words are read at full strength.
         window.ctx.all_styles_mut(|s| s.animation_time = 0.0);
@@ -2965,6 +2965,11 @@ mod tests {
         assert!(!painted(&window.click_on("Light Color Scheme"), missing), "Odd is there");
         window.back();
         at(&window.click_on("Dark Color Scheme"), missing);
+        // One whose file is there but broken is told in words that hold too.
+        window.back();
+        window.schemes.dark = mine("bad");
+        window.step(vec![]);
+        at(&window.click_on("Dark Color Scheme"), "bad: no file in the themes folder can be used for it, so Lumen's colors show");
     }
 
     #[test]

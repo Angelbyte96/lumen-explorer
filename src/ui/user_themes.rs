@@ -14,6 +14,9 @@ use crate::layouts::{clean_name, same_name};
 /// A larger file is not read.
 const LIMIT: u64 = 64 * 1024;
 
+/// A note names no more lines than these: any text may be dropped in the folder.
+const LINES_TOLD: usize = 5;
+
 /// A user theme's place in the registry, for as long as Lumen runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeId(u16);
@@ -109,6 +112,7 @@ enum Note {
     Required { file: String, keys: Vec<&'static str> },
     NotAColor { file: String, key: &'static str },
     UnknownKey { file: String, key: String },
+    NoEquals { file: String, lines: Vec<usize> },
     Taken { file: String, name: String },
     Changed { name: String, key: &'static str, from: Color32, to: Color32 },
     Background { name: String },
@@ -135,6 +139,11 @@ impl Note {
             Note::Required { file, keys } => tr!("{0}: the file cannot be used, these are missing or not colors: {1}", file, keys.join(", ")),
             Note::NotAColor { file, key } => tr!("{0}: {1} is not a color, a mixed one is used", file, key),
             Note::UnknownKey { file, key } => tr!("{0}: unknown key {1}", file, key),
+            Note::NoEquals { file, lines } => {
+                let more = if lines.len() > LINES_TOLD { "…" } else { "" };
+                let told: Vec<String> = lines.iter().take(LINES_TOLD).map(usize::to_string).collect();
+                tr!("{0}: lines without = are ignored: {1}", file, told.join(", ") + more)
+            }
             Note::Taken { file, name } => tr!("{0}: the name {1} is already taken, so this theme is skipped", file, name),
             Note::Changed { name, key, from, to } => tr!("{0}: {1} was changed from {2} to {3} so it can be read", name, key, hex(*from), hex(*to)),
             Note::Background { name } => tr!("{0}: no text reads well on this background", name),
@@ -227,11 +236,8 @@ pub fn create(base: &Visuals) -> Result<(Scheme, PathBuf), String> {
     let mut n = 1;
     let path = loop {
         let path = folder.join(if n == 1 { "my-theme.txt".to_owned() } else { format!("my-theme-{n}.txt") });
-        match File::options().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(text.as_bytes()).map_err(failed)?;
-                break path;
-            }
+        match write_new(&path, |file| file.write_all(text.as_bytes())) {
+            Ok(()) => break path,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => n += 1,
             Err(error) => return Err(failed(error)),
         }
@@ -239,6 +245,19 @@ pub fn create(base: &Visuals) -> Result<(Scheme, PathBuf), String> {
     reload();
     let scheme = Scheme::named(&name).ok_or_else(|| failed(io::Error::other(name)))?;
     Ok((scheme, path))
+}
+
+/// Makes the file at `path`, never over one there, and fills it with `write`.
+/// One that cannot be filled is not left behind.
+fn write_new(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut file = File::options().write(true).create_new(true).open(path)?;
+    let written = write(&mut file);
+    // Windows removes the file only once it is closed.
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
 }
 
 /// The text of a new theme file: colors that need no repair, and every
@@ -306,6 +325,24 @@ fn theme_files(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// The folders the linked theme files point into, the themes folder apart: a
+/// file saved there changes nothing in it.
+pub fn linked_folders() -> Vec<PathBuf> {
+    let Some(folder) = folder() else { return Vec::new() };
+    let here = fs::canonicalize(&folder).ok();
+    let mut linked = Vec::new();
+    for path in theme_files(&folder).unwrap_or_default() {
+        let Ok(target) = fs::read_link(&path) else { continue };
+        // A link whose file is gone for now still says where it will be back.
+        let target = fs::canonicalize(&path).unwrap_or_else(|_| folder.join(target));
+        let Some(outside) = target.parent().and_then(|parent| fs::canonicalize(parent).ok()) else { continue };
+        if Some(&outside) != here.as_ref() && !linked.contains(&outside) {
+            linked.push(outside);
+        }
+    }
+    linked
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -364,8 +401,12 @@ fn parse(file: &str, stem: String, text: &str) -> Parsed {
     let mut required = [None; 3];
     let mut set = Optional::default();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    for line in text.lines().map(str::trim).filter(|line| !line.starts_with('#')) {
-        let Some((key, value)) = line.split_once('=') else { continue };
+    let mut no_equals = Vec::new();
+    for (number, line) in (1..).zip(text.lines().map(str::trim)).filter(|(_, line)| !line.is_empty() && !line.starts_with('#')) {
+        let Some((key, value)) = line.split_once('=') else {
+            no_equals.push(number);
+            continue;
+        };
         let (written, value) = (key.trim(), value.trim());
         let key = written.to_lowercase();
         let key = if key == "bg" { "background" } else { key.as_str() };
@@ -400,6 +441,9 @@ fn parse(file: &str, stem: String, text: &str) -> Parsed {
         if color.is_none() {
             notes.push(Note::NotAColor { file: file.to_owned(), key });
         }
+    }
+    if !no_equals.is_empty() {
+        notes.push(Note::NoEquals { file: file.to_owned(), lines: no_equals });
     }
     let name = name.unwrap_or(stem);
     let [Some(background), Some(ink), Some(accent)] = required else {
@@ -843,6 +887,38 @@ mod tests {
     }
 
     #[test]
+    fn lines_without_an_equals_sign_are_told_once_per_file() {
+        let folder = Folder::new("no-equals");
+        folder.write("one.txt", format!("\n   \n# no equals\n{DARK}surface #ff0000\n"));
+        folder.write("prose.txt", "a\nb\nc\nd\ne\nf\n");
+        folder.write("six.txt", format!("a\nb\n{DARK}c\n\nd\ne\n"));
+        folder.open();
+        assert_eq!(notes(), [
+            "one.txt: lines without = are ignored: 7",
+            "prose.txt: the file cannot be used, these are missing or not colors: background, text, accent",
+            "prose.txt: lines without = are ignored: 1, 2, 3, 4, 5…",
+            "six.txt: lines without = are ignored: 1, 2, 6, 8, 9",
+        ]);
+        assert_eq!(names(), ["one", "six"], "the rest is used");
+    }
+
+    #[test]
+    fn a_theme_file_that_cannot_be_written_whole_is_not_left_behind() {
+        let folder = Folder::new("half-written");
+        folder.write("kept.txt", DARK);
+        let path = folder.path().join("my-theme.txt");
+        let failed = write_new(&path, |file| file.write_all(b"name = My").and(Err(io::Error::other("disk full"))));
+        assert_eq!(failed.unwrap_err().to_string(), "disk full");
+        assert!(!path.exists());
+        // One that was there is never touched.
+        let taken = write_new(&folder.path().join("kept.txt"), |_| panic!("not opened"));
+        assert_eq!(taken.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(folder.path().join("kept.txt")).unwrap(), DARK);
+        write_new(&path, |file| file.write_all(DARK.as_bytes())).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), DARK);
+    }
+
+    #[test]
     fn a_built_ins_name_and_one_already_taken_are_skipped() {
         let folder = Folder::new("taken");
         folder.write("a.txt", format!("name = dracula\n{DARK}"));
@@ -1123,7 +1199,7 @@ mod tests {
     #[test]
     fn a_theme_is_created_from_every_built_in_without_notes_or_overwriting() {
         let folder = Folder::new("create");
-        folder.write("my-theme.txt", "mine, not to be touched");
+        folder.write("my-theme.txt", "# mine, not to be touched");
         folder.write("taken.txt", format!("name = my theme 2\n{DARK}"));
         folder.open();
         let mut made = Vec::new();
@@ -1143,7 +1219,7 @@ mod tests {
                 assert_eq!(holds_the_limits(&new), Ok(()), "{base:?} {theme:?}");
             }
         }
-        assert_eq!(fs::read_to_string(folder.path().join("my-theme.txt")).unwrap(), "mine, not to be touched");
+        assert_eq!(fs::read_to_string(folder.path().join("my-theme.txt")).unwrap(), "# mine, not to be touched");
         // Every optional line, its # taken off, sets the color already in use.
         for (scheme, path) in made {
             let text = fs::read_to_string(&path).unwrap();
