@@ -9965,3 +9965,198 @@ fn a_themes_folder_removed_and_made_again_is_watched_after_options_opens() {
     std::fs::write(themes.join("Ocean.txt"), PLUM).unwrap();
     frames_until(&ctx, &mut app, "saved", |ctx, _| panel_fill(ctx) == PLUM_FILL);
 }
+
+/// An app started with settings of its own, the `keymap` file beside them
+/// holding `keys`; returns that file's path too.
+fn keymap_app(name: &str, keys: &str) -> (egui::Context, LumenApp, PathBuf) {
+    let (ctx, _, dir) = app_in(name);
+    let path = dir.join("cfg/lumen/config");
+    Config::default().save(&path).unwrap();
+    let keymap = path.with_file_name("keymap");
+    std::fs::write(&keymap, keys).unwrap();
+    let app = LumenApp::with_config(&ctx, dir, false, crate::config::open(Some(path)));
+    (ctx, app, keymap)
+}
+
+fn ctrl_press(key: egui::Key) -> Vec<egui::Event> {
+    let modifiers = egui::Modifiers::COMMAND;
+    vec![egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+}
+
+#[test]
+fn the_keymap_file_beside_the_settings_is_used_from_the_start() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-start", "new_tab = Ctrl+J");
+    assert_eq!(app.notice, None, "a good file says nothing");
+    run_frame(&ctx, &mut app, ctrl_press(egui::Key::T));
+    assert_eq!(app.tabs.len(), 1);
+    run_frame(&ctx, &mut app, ctrl_press(egui::Key::J));
+    assert_eq!(app.tabs.len(), 2);
+}
+
+#[test]
+fn a_keymap_file_with_notes_says_so_at_start() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-notes", "fly = Ctrl+J\nnew_tab = Ctrl+J");
+    let said = "Keyboard shortcuts: line 1: unknown action “fly”";
+    assert_eq!(app.notice.as_deref(), Some(said));
+    land(&mut app);
+    run_frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.notice.as_deref(), Some(said), "the first listing keeps it");
+}
+
+#[test]
+fn the_keymap_file_is_read_again_when_the_window_gets_the_focus_back() {
+    let (ctx, mut app, keymap) = keymap_app("app-keymap-focus", "new_tab = Ctrl+J");
+    let focus = || vec![egui::Event::WindowFocused(true)];
+    let new_tab_keys = || crate::keymap::with(|k| k.chords(crate::keymap::Shortcut::NewTab).iter().map(|c| c.written()).collect::<Vec<_>>());
+    std::fs::write(&keymap, "new_tab = Ctrl+K").unwrap();
+    run_frame(&ctx, &mut app, vec![egui::Event::WindowFocused(false)]);
+    assert_eq!(new_tab_keys(), ["Ctrl+J"], "not before");
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!((new_tab_keys(), app.notice.clone()), (vec!["Ctrl+K".to_owned()], None));
+    std::fs::write(&keymap, b"new_tab = \xff").unwrap();
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!(new_tab_keys(), ["Ctrl+K"], "a broken file keeps the keys in use");
+    assert_eq!(app.notice.as_deref(), Some("Keyboard shortcuts: the file cannot be read: it is not UTF-8 text"));
+    app.notice = None;
+    run_frame(&ctx, &mut app, focus());
+    assert_eq!(app.notice, None, "the same file is not told again");
+}
+
+/// Rests the pointer on `id` until its hover text shows, and returns every
+/// text then on screen.
+fn hovering(ctx: &egui::Context, app: &mut LumenApp, id: egui::Id) -> Vec<String> {
+    app_texts(ctx, app, vec![]);
+    let at = ctx.read_response(id).unwrap_or_else(|| panic!("{id:?} is not drawn")).rect.center();
+    app_texts(ctx, app, vec![egui::Event::PointerMoved(at)]);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = app_texts(ctx, app, vec![]);
+    }
+    app_texts(ctx, app, vec![egui::Event::PointerGone]);
+    app_texts(ctx, app, vec![]);
+    texts.into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn the_hover_texts_on_screen_name_the_keys_in_use() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-hovers", "app_menu = F13\ntoggle_side_panel = F14\nnew_tab = F15\nsearch_tabs = none");
+    land(&mut app);
+    ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    for (id, expected) in [
+        (ui::app_menu::button_id(), "F13"),
+        (ui::app_menu::panel_button_id(), "F14"),
+        (ui::tabs::new_id(), "New tab (F15)"),
+    ] {
+        let texts = hovering(&ctx, &mut app, id);
+        assert!(texts.iter().any(|t| t == expected), "{expected:?}: {texts:?}");
+    }
+    let texts = hovering(&ctx, &mut app, ui::caption::Button::SearchTabs.id());
+    assert!(texts.iter().any(|t| t == "Search Tabs") && !texts.iter().any(|t| t == "Ctrl+Shift+A" || t.is_empty()), "no key, no empty box: {texts:?}");
+}
+
+/// One frame on a tall screen: the texts painted and what was asked of the window.
+fn app_frame(ctx: &egui::Context, app: &mut LumenApp, events: Vec<egui::Event>) -> (Vec<String>, Vec<egui::ViewportCommand>) {
+    fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, texts)),
+            _ => {}
+        }
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0));
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    output.shapes.iter().for_each(|s| collect(&s.shape, &mut texts));
+    let commands = output.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+    (texts, commands)
+}
+
+/// The Options window's shortcuts page, recording the keys of `action`.
+fn recording(ctx: &egui::Context, app: &mut LumenApp, action: &str) {
+    app.handle_menu(ctx, AppMenuEvent::Options);
+    app_frame(ctx, app, vec![]);
+    app_frame(ctx, app, vec![egui::Event::Text("shortcut".into())]);
+    app_frame(ctx, app, key_press(egui::Key::Enter, egui::Modifiers::NONE));
+    app_click(ctx, app, action);
+    let (texts, _) = app_frame(ctx, app, vec![]);
+    assert!(texts.iter().any(|t| t == "Press the new keys, Escape cancels"), "{texts:?}");
+}
+
+#[test]
+fn recording_the_windows_keys_neither_minimizes_nor_maximizes() {
+    for (key, modifiers, written, runs) in [(egui::Key::M, egui::Modifiers::ALT, "Alt+M", "Minimize Window"), (egui::Key::F11, egui::Modifiers::NONE, "F11", "Toggle Fullscreen")] {
+        let (ctx, mut app, _) = keymap_app("app-keymap-record-window", "");
+        recording(&ctx, &mut app, "New Folder");
+        let (_, commands) = app_frame(&ctx, &mut app, key_press(key, modifiers));
+        assert!(!commands.iter().any(|c| matches!(c, egui::ViewportCommand::Minimized(_) | egui::ViewportCommand::Maximized(_))), "{written}: {commands:?}");
+        let (texts, _) = app_frame(&ctx, &mut app, vec![]);
+        let said = format!("{written} runs {runs}: Enter gives it to New Folder, Escape cancels");
+        assert!(texts.contains(&said), "{said}: {texts:?}");
+    }
+}
+
+#[test]
+fn ctrl_c_is_recorded_from_the_copy_event_the_app_gets() {
+    let (ctx, mut app, keymap) = keymap_app("app-keymap-record-copy", "");
+    recording(&ctx, &mut app, "New Folder");
+    app_frame(&ctx, &mut app, vec![egui::Event::ModifiersChanged(egui::Modifiers::COMMAND), egui::Event::Copy]);
+    app_frame(&ctx, &mut app, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    app_frame(&ctx, &mut app, key_press(egui::Key::Enter, egui::Modifiers::NONE));
+    assert_eq!(std::fs::read_to_string(&keymap).unwrap(), "new_folder = Ctrl+C\ncopy = none\n");
+}
+
+#[test]
+fn a_key_saved_in_options_works_in_the_list_at_once_and_its_menu_shows_it() {
+    let (ctx, mut app, _) = keymap_app("app-keymap-record-use", "");
+    land(&mut app);
+    recording(&ctx, &mut app, "Rename");
+    app_frame(&ctx, &mut app, key_press(egui::Key::F4, egui::Modifiers::NONE));
+    for _ in 0..2 {
+        app_frame(&ctx, &mut app, key_press(egui::Key::Escape, egui::Modifiers::NONE));
+    }
+    assert!(!app.options.is_open());
+    app_frame(&ctx, &mut app, vec![]);
+    pick(&mut app, &["a.txt"]);
+    app_frame(&ctx, &mut app, key_press(egui::Key::F10, egui::Modifiers::SHIFT));
+    wait_for_menu(&mut app);
+    app_frame(&ctx, &mut app, vec![]);
+    assert_eq!(menu_item(&app, &Command::Rename).and_then(|item| item.shortcut), Some("F4"));
+    app_frame(&ctx, &mut app, key_press(egui::Key::Escape, egui::Modifiers::NONE));
+    app_frame(&ctx, &mut app, vec![]);
+    app_frame(&ctx, &mut app, key_press(egui::Key::F4, egui::Modifiers::NONE));
+    assert!(app.rename.is_some());
+}
+
+#[test]
+fn a_question_raised_while_recording_takes_the_keyboard_back() {
+    let (ctx, mut app, keymap) = keymap_app("app-keymap-record-question", "");
+    land(&mut app);
+    recording(&ctx, &mut app, "New Folder");
+    pick(&mut app, &["a.txt"]);
+    app.handle_action(&ctx, Action::DeleteForever);
+    assert!(app.dialog.is_some());
+    app_frame(&ctx, &mut app, vec![]);
+    assert!(!app.options.recording());
+    app_frame(&ctx, &mut app, key_press(egui::Key::Escape, egui::Modifiers::NONE));
+    assert!(app.dialog.is_none(), "Escape answers the question");
+    assert_eq!(std::fs::read_to_string(&keymap).unwrap(), "");
+}
+
+#[test]
+fn open_the_shortcuts_file_shows_it_selected_in_a_new_tab() {
+    let (ctx, mut app, keymap) = keymap_app("app-keymap-open-file", "# mine");
+    app.handle_menu(&ctx, AppMenuEvent::Options);
+    app_frame(&ctx, &mut app, vec![]);
+    app_frame(&ctx, &mut app, vec![egui::Event::Text("shortcut".into())]);
+    app_frame(&ctx, &mut app, key_press(egui::Key::Enter, egui::Modifiers::NONE));
+    app_click(&ctx, &mut app, "Open the shortcuts file");
+    assert!(!app.options.is_open());
+    let folder = keymap.parent().unwrap().to_path_buf();
+    frames_until(&ctx, &mut app, "the folder", |_, app| shows_folder(app, &folder, Some("keymap")));
+    assert_eq!(app.tabs.len(), 2);
+}

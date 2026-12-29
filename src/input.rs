@@ -1,6 +1,9 @@
-//! All keyboard shortcuts live here so they are easy to find and change.
+//! All keyboard shortcuts are read here. The keys of those that can be rebound
+//! come from the keymap; the rest are fixed.
 
-use eframe::egui::{Context, Event, Id, Key, Modifiers, MouseWheelUnit, PointerButton};
+use eframe::egui::{Context, Event, Id, InputState, Key, Modifiers, MouseWheelUnit, PointerButton};
+
+use crate::keymap::{self, Chord, Scope, Shortcut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -126,18 +129,16 @@ const PAGE: isize = 20;
 /// Reads this frame's shortcuts. The list's keys (arrows, Enter, Delete, typed
 /// letters, the clipboard...) reach it only while it holds the keys: with
 /// another part of the window focused they stay there, so moving through the
-/// side panel never moves the selection. Window shortcuts work anywhere but in
-/// a text field, which keeps all but Ctrl+L and Ctrl+,.
+/// side panel never moves the selection. A text field keeps every key but the
+/// chords of the actions that also work while typing.
 pub fn read_actions(ctx: &Context) -> Vec<Action> {
     let typing = ctx.text_edit_focused();
     let list = list_has_keys(ctx);
-    let mut actions = read_keys(ctx, typing, list);
+    let (mut actions, clipboard) = read_keys(ctx, typing, list);
     // Outside `input_mut`: egui's context lock is not reentrant.
     let events = ctx.input(|i| i.events.clone());
     actions.extend(mouse_history(&events));
-    if list {
-        actions.extend(clipboard_actions(ctx, &events));
-    }
+    actions.extend(clipboard);
     if !typing {
         actions.extend(wheel_zoom(ctx, &events));
     }
@@ -147,26 +148,100 @@ pub fn read_actions(ctx: &Context) -> Vec<Action> {
 /// The window's own keys (Alt+M, F11): read on every screen, whoever holds the
 /// keyboard, and only the first press of a held key counts.
 pub fn read_window_actions(ctx: &Context) -> Vec<Action> {
+    let typing = ctx.text_edit_focused();
     ctx.input_mut(|i| {
-        let mut actions = Vec::new();
-        // Exact modifiers: matching ignores an extra Shift or Alt, and Ctrl+Alt is AltGr.
-        i.events.retain(|event| match event {
-            Event::Key { key: Key::M, pressed: true, repeat, modifiers, .. } if *modifiers == Modifiers::ALT => {
-                if !repeat {
-                    actions.push(Action::Minimize);
-                }
-                false
-            }
-            Event::Key { key: Key::F11, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
-                if !repeat {
-                    actions.push(Action::ToggleMaximize);
-                }
-                false
-            }
-            _ => true,
-        });
-        actions
+        let fired = take_shortcuts(i, |shortcut, chord| shortcut.scope() == Scope::Window && !(typing && chord.used_by_text_fields()));
+        fired.into_iter().map(action_of).collect()
     })
+}
+
+/// Whether `shortcut` was pressed, for a box that reads its keys itself while
+/// its text field has the keyboard.
+pub fn take_in_text_field(i: &mut InputState, shortcut: Shortcut) -> bool {
+    !take_shortcuts(i, |found, chord| found == shortcut && !chord.used_by_text_fields()).is_empty()
+}
+
+/// The chord a key press stands for, and whether it is a repeat. egui-winit
+/// sends `Copy` / `Cut` instead of the presses of Ctrl+C (with or without
+/// Shift) and Ctrl+X, and on Windows of Shift+Delete (its old shortcut for a
+/// cut); `held` is what was down then.
+pub(crate) fn chord_of(event: &Event, held: Modifiers) -> Option<(Chord, bool)> {
+    let chord = |modifiers, key| Some((Chord::new(modifiers, key), false));
+    let with_ctrl = Modifiers { command: true, ..held };
+    match event {
+        Event::Key { key, pressed: true, repeat, modifiers, .. } => Some((Chord::new(*modifiers, *key), *repeat)),
+        Event::Copy => chord(with_ctrl, Key::C),
+        Event::Cut if held.shift && !(held.command || held.ctrl) => chord(Modifiers::SHIFT, Key::Delete),
+        Event::Cut => chord(with_ctrl, Key::X),
+        _ => None,
+    }
+}
+
+/// The shortcuts this frame's events press, among those `runs` accepts: each
+/// once, in the order pressed. Their key presses are used up; the clipboard
+/// events are left for text fields.
+fn take_shortcuts(i: &mut InputState, runs: impl Fn(Shortcut, Chord) -> bool) -> Vec<Shortcut> {
+    let held = i.modifiers;
+    let mut fired = Vec::new();
+    keymap::with(|keymap| {
+        // The text a used press typed goes with it.
+        let mut typed_by_it = false;
+        i.events.retain(|event| {
+            if std::mem::take(&mut typed_by_it) && matches!(event, Event::Text(_)) {
+                return false;
+            }
+            let Some((chord, repeat)) = chord_of(event, held) else { return true };
+            let Some(shortcut) = keymap.lookup(&chord).filter(|s| runs(*s, chord)) else { return true };
+            if !(repeat && shortcut.first_press_only()) && !fired.contains(&shortcut) {
+                fired.push(shortcut);
+            }
+            let press = matches!(event, Event::Key { .. });
+            typed_by_it = press && (chord.ctrl || chord.alt);
+            !press
+        });
+    });
+    fired
+}
+
+fn action_of(shortcut: Shortcut) -> Action {
+    match shortcut {
+        Shortcut::Minimize => Action::Minimize,
+        Shortcut::ToggleMaximize => Action::ToggleMaximize,
+        Shortcut::FocusPath => Action::FocusPathBar,
+        Shortcut::Options => Action::Options,
+        Shortcut::SearchTabs => Action::SearchTabs,
+        Shortcut::NewFolder => Action::NewFolder,
+        Shortcut::ToggleHidden => Action::ToggleHidden,
+        Shortcut::ToggleSubfolders => Action::ToggleFlat,
+        Shortcut::Reload => Action::Reload,
+        Shortcut::ToggleBookmark => Action::ToggleBookmark,
+        Shortcut::ReopenTab => Action::ReopenTab,
+        Shortcut::NewTab => Action::NewTab,
+        Shortcut::CloseTab => Action::CloseTab,
+        Shortcut::ToggleSidePanel => Action::ToggleSidebar,
+        Shortcut::AppMenu => Action::AppMenu,
+        Shortcut::PreviousTab => Action::PrevTab,
+        Shortcut::NextTab => Action::NextTab,
+        Shortcut::Back => Action::Back,
+        Shortcut::Forward => Action::Forward,
+        Shortcut::Up => Action::Up,
+        Shortcut::CalculateSize => Action::Count,
+        Shortcut::ZoomIn => Action::ZoomIn,
+        Shortcut::FitColumns => Action::FitColumns,
+        Shortcut::Filter => Action::FilterMode,
+        Shortcut::ZoomOut => Action::ZoomOut,
+        Shortcut::ZoomReset => Action::ZoomReset,
+        Shortcut::SelectAll => Action::SelectAll,
+        Shortcut::Properties => Action::Properties,
+        Shortcut::DeleteForever => Action::DeleteForever,
+        Shortcut::Menu => Action::Menu,
+        Shortcut::Trash => Action::Trash,
+        Shortcut::Rename => Action::Rename,
+        Shortcut::Copy => Action::Copy,
+        Shortcut::CopyPath => Action::CopyPath,
+        Shortcut::Cut => Action::Cut,
+        Shortcut::Paste => Action::Paste,
+    }
 }
 
 /// The list holds the keys while it has the keyboard focus or nothing has.
@@ -227,103 +302,27 @@ fn wheel_zoom(ctx: &Context, events: &[Event]) -> Vec<Action> {
     actions
 }
 
-fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
+/// The keys' actions, and apart the clipboard's, which come after the mouse's.
+fn read_keys(ctx: &Context, typing: bool, list: bool) -> (Vec<Action>, Vec<Action>) {
     ctx.input_mut(|i| {
-        let mut actions = Vec::new();
-        if i.consume_key(Modifiers::COMMAND, Key::L) {
-            actions.push(Action::FocusPathBar);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::Comma) {
-            actions.push(Action::Options);
-        }
-        // Read before Ctrl+A: matching ignores an extra Shift.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A) {
-            actions.push(Action::SearchTabs);
-        }
-        if typing {
-            return actions;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::N) {
-            actions.push(Action::NewFolder);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::H) {
-            actions.push(Action::ToggleHidden);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::E) {
-            actions.push(Action::ToggleFlat);
-        }
-        // Matching ignores an extra Shift or Alt, so ask for none.
-        if i.modifiers.is_none() && i.consume_key(Modifiers::NONE, Key::F5) {
-            actions.push(Action::Reload);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::D) {
-            actions.push(Action::ToggleBookmark);
-        }
-        // Read before Ctrl+T: matching ignores an extra Shift.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
-            actions.push(Action::ReopenTab);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::T) {
-            actions.push(Action::NewTab);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::W) {
-            actions.push(Action::CloseTab);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::B) {
-            actions.push(Action::ToggleSidebar);
-        }
-        // Matching ignores an extra Shift, and Shift+F10 is the selection's menu.
-        // A held F10 repeats: only the first press toggles the menu.
-        i.events.retain(|event| match event {
-            Event::Key { key: Key::F10, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
-                if !repeat {
-                    actions.push(Action::AppMenu);
-                }
-                false
-            }
-            _ => true,
+        let mut fired = take_shortcuts(i, |shortcut, chord| match shortcut.scope() {
+            Scope::Window => false,
+            Scope::Always => !(typing && chord.used_by_text_fields()),
+            Scope::App => !typing,
+            Scope::List => list && !typing,
         });
-        // With Shift first: matching ignores an extra Shift.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
-            actions.push(Action::PrevTab);
+        fired.sort();
+        // Around the fixed keys: Select All before the moves, the list's other
+        // actions after them.
+        let mut clipboard: Vec<Action> = fired.iter().filter(|s| **s >= Shortcut::Copy).map(|s| action_of(*s)).collect();
+        let mut actions: Vec<Action> = fired.iter().filter(|s| **s <= Shortcut::SelectAll).map(|s| action_of(*s)).collect();
+        if typing || !list {
+            return (actions, clipboard);
         }
-        if i.consume_key(Modifiers::COMMAND, Key::Tab) {
-            actions.push(Action::NextTab);
-        }
-        if i.consume_key(Modifiers::ALT, Key::ArrowLeft) {
-            actions.push(Action::Back);
-        }
-        if i.consume_key(Modifiers::ALT, Key::ArrowRight) {
-            actions.push(Action::Forward);
-        }
-        if i.consume_key(Modifiers::ALT, Key::ArrowUp) {
-            actions.push(Action::Up);
-        }
-        if i.consume_key(Modifiers::ALT, Key::R) {
-            actions.push(Action::Count);
-        }
-        // Ctrl++ needs Shift on some layouts (Ctrl+Shift+=); matching ignores it.
-        if i.consume_key(Modifiers::COMMAND, Key::Plus) || i.consume_key(Modifiers::COMMAND, Key::Equals) {
-            actions.push(Action::ZoomIn);
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-            actions.push(Action::FitColumns);
-        }
-        // After Ctrl+Shift+F, which this would match too.
-        if i.consume_key(Modifiers::COMMAND, Key::F) {
-            actions.push(Action::FilterMode);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::Minus) {
-            actions.push(Action::ZoomOut);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::Num0) {
-            actions.push(Action::ZoomReset);
-        }
-        if !list {
-            return actions;
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::A) {
-            actions.push(Action::SelectAll);
+        // The system's own paste keys are fixed.
+        let paste = |e: &Event| matches!(e, Event::Key { key, pressed: true, repeat: false, modifiers, .. } if is_paste(*key, *modifiers));
+        if i.events.iter().any(paste) && !clipboard.contains(&Action::Paste) {
+            clipboard.push(Action::Paste);
         }
         let plain = [
             (Key::ArrowDown, Action::Move(1)),
@@ -335,18 +334,7 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
             (Key::Home, Action::First),
             (Key::End, Action::Last),
             (Key::Enter, Action::Activate),
-            (Key::Delete, Action::Trash),
-            (Key::F2, Action::Rename),
         ];
-        if i.consume_key(Modifiers::ALT, Key::Enter) {
-            actions.push(Action::Properties);
-        }
-        if i.modifiers == Modifiers::SHIFT && i.consume_key(Modifiers::SHIFT, Key::Delete) {
-            actions.push(Action::DeleteForever);
-        }
-        if i.consume_key(Modifiers::SHIFT, Key::F10) {
-            actions.push(Action::Menu);
-        }
         if i.modifiers == Modifiers::SHIFT {
             let extend = [
                 (Key::ArrowDown, 1),
@@ -367,12 +355,16 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
         }
         // egui ignores extra Shift/Alt when matching, so Shift+Arrow would act
         // like a plain arrow. Require no modifiers; other combos are reserved.
-        if i.modifiers.is_none() {
+        let unmodified = i.modifiers.is_none();
+        if unmodified {
             for (key, action) in plain {
                 // Counts key-repeat events too (holding an arrow).
                 let presses = i.count_and_consume_key(Modifiers::NONE, key);
                 actions.extend(std::iter::repeat_n(action, presses));
             }
+        }
+        actions.extend(fired.iter().filter(|s| **s > Shortcut::SelectAll && **s < Shortcut::Copy).map(|s| action_of(*s)));
+        if unmodified {
             // These act on the filter first; the app must know a held key from
             // a new press so holding one does not run past an emptied filter.
             for (key, press, held) in [
@@ -396,39 +388,22 @@ fn read_keys(ctx: &Context, typing: bool, list: bool) -> Vec<Action> {
                 }
             }
         }
-        actions
+        (actions, clipboard)
     })
 }
 
-/// egui-winit turns Ctrl+C / Ctrl+X into `Copy` / `Cut` events. Ctrl+V is read
-/// from its key press: a `Paste` event carries only the system clipboard's
-/// text, which text fields take and the app does not (it pastes its own
-/// `clipboard`). It comes only while a field has the keyboard and there is
-/// text, and again on every repeat of a held key.
-fn clipboard_actions(ctx: &Context, events: &[Event]) -> Vec<Action> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Copy if ctx.input(|i| i.modifiers.shift) => Some(Action::CopyPath),
-            Event::Copy => Some(Action::Copy),
-            // On Windows egui-winit turns Shift+Delete into a cut (its old
-            // shortcut) and sends no Delete press: here it deletes, as in Explorer.
-            Event::Cut if ctx.input(|i| i.modifiers.shift && !i.modifiers.command) => Some(Action::DeleteForever),
-            Event::Cut => Some(Action::Cut),
-            Event::Key { key, pressed: true, repeat: false, modifiers, .. } if is_paste(*key, *modifiers) => Some(Action::Paste),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The keys egui-winit takes for a paste (its `is_paste_command`).
+/// The fixed keys egui-winit takes for a paste besides Ctrl+V, which the keymap
+/// holds. A paste is read from the press: a `Paste` event carries only the
+/// system clipboard's text, which text fields take and the app does not (it
+/// pastes its own `clipboard`).
 fn is_paste(key: Key, modifiers: Modifiers) -> bool {
-    key == Key::Paste || (modifiers.command && key == Key::V) || (cfg!(windows) && modifiers.shift && key == Key::Insert)
+    key == Key::Paste || (cfg!(windows) && modifiers.shift && key == Key::Insert)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::{self, Keymap};
     use eframe::egui::{self, RawInput};
 
     /// Runs one frame with these events and returns what `read_actions` saw.
@@ -1042,5 +1017,166 @@ mod tests {
     fn alt_m_types_nothing_into_the_filter_and_the_list_does_not_read_it() {
         let actions = actions_for(vec![Event::ModifiersChanged(Modifiers::ALT), key(Key::M, Modifiers::ALT), Event::Text("m".into())]);
         assert_eq!(actions, []);
+    }
+
+    /// The keys of `file` in use for the rest of this test.
+    fn using(file: &str) {
+        keymap::set(Keymap::read(file).0);
+    }
+
+    /// The modifiers and the press, as egui-winit reports a chord.
+    fn press(modifiers: Modifiers, k: Key) -> Vec<Event> {
+        vec![Event::ModifiersChanged(modifiers), key(k, modifiers)]
+    }
+
+    const CTRL: Modifiers = Modifiers::COMMAND;
+    const CTRL_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
+
+    #[test]
+    fn a_rebound_action_runs_on_its_new_keys_and_not_on_the_old_ones() {
+        using("new_tab = Ctrl+J F3\nrename = F4\nproperties = none");
+        assert_eq!(actions_for(press(CTRL, Key::J)), [Action::NewTab]);
+        assert_eq!(actions_for(press(Modifiers::NONE, Key::F3)), [Action::NewTab]);
+        assert_eq!(actions_for(press(CTRL, Key::T)), []);
+        assert_eq!(actions_for(press(Modifiers::NONE, Key::F4)), [Action::Rename]);
+        assert_eq!(actions_for(press(Modifiers::NONE, Key::F2)), []);
+        assert_eq!(actions_for(press(Modifiers::ALT, Key::Enter)), []);
+    }
+
+    #[test]
+    fn a_rebound_chord_also_takes_an_extra_shift_but_an_unbound_default_stays_dead() {
+        using("new_tab = Ctrl+J\nreopen_tab = none\nclose_tab = Ctrl+T");
+        assert_eq!(actions_for(press(CTRL_SHIFT, Key::J)), [Action::NewTab]);
+        assert_eq!(actions_for(press(CTRL_SHIFT, Key::T)), []);
+    }
+
+    #[test]
+    fn rebound_copy_cut_and_paste_run_on_their_new_keys() {
+        using("copy = Ctrl+J\ncut = Ctrl+K\npaste = Ctrl+P\ncopy_path = Ctrl+U");
+        assert_eq!(actions_for(press(CTRL, Key::J)), [Action::Copy]);
+        assert_eq!(actions_for(press(CTRL, Key::K)), [Action::Cut]);
+        assert_eq!(actions_for(press(CTRL, Key::P)), [Action::Paste]);
+        assert_eq!(actions_for(press(CTRL, Key::U)), [Action::CopyPath]);
+        for events in [vec![Event::Copy], vec![Event::ModifiersChanged(CTRL_SHIFT), Event::Copy], vec![Event::Cut], press(CTRL, Key::V)] {
+            assert_eq!(actions_for(events.clone()), [], "{events:?}");
+        }
+        assert_eq!(actions_for(vec![key(Key::Paste, Modifiers::NONE)]), [Action::Paste], "the system's paste key is fixed");
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_x_given_to_another_action_run_it_wherever_it_works() {
+        using("new_tab = Ctrl+C\ntrash = Ctrl+X");
+        assert_eq!(actions_for(vec![Event::Copy]), [Action::NewTab]);
+        assert_eq!(actions_for(vec![Event::Cut]), [Action::Trash]);
+        let ctx = focused_elsewhere();
+        assert_eq!(with_button(&ctx, vec![Event::Copy, Event::Cut], false), [Action::NewTab], "the trash stays the list's");
+    }
+
+    #[test]
+    fn a_bound_chord_types_nothing_into_the_filter() {
+        using("calculate_size = Ctrl+Alt+J");
+        let held = Modifiers { alt: true, ..Modifiers::COMMAND };
+        // Both released within the frame: only the press tells what was held.
+        let events = vec![key(Key::J, held), Event::Text("j".into()), Event::Text("k".into())];
+        assert_eq!(actions_for(events), [Action::Count, Action::TypeChar('k')]);
+    }
+
+    #[test]
+    fn a_held_key_runs_a_rebound_paste_and_app_menu_once_and_the_others_again() {
+        using("paste = Ctrl+P\napp_menu = Ctrl+M\nnew_tab = Ctrl+J");
+        let held = |k| Event::Key { key: k, physical_key: None, pressed: true, repeat: true, modifiers: CTRL };
+        for (k, first, again) in [(Key::P, Action::Paste, vec![]), (Key::M, Action::AppMenu, vec![]), (Key::J, Action::NewTab, vec![Action::NewTab])] {
+            let ctx = Context::default();
+            assert_eq!(frames(&ctx, vec![key(k, CTRL)]), [first], "{k:?}");
+            assert_eq!(frames(&ctx, vec![held(k)]), again, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn rebound_window_keys_act_on_their_new_keys_exactly() {
+        using("minimize = F3\ntoggle_maximize = Ctrl+J");
+        let events = vec![key(Key::J, CTRL), key(Key::F3, Modifiers::NONE), key(Key::F3, Modifiers::NONE)];
+        assert_eq!(window_actions_for(events), [Action::ToggleMaximize, Action::Minimize], "as pressed, once each");
+        for events in [press(Modifiers::ALT, Key::M), press(Modifiers::NONE, Key::F11), press(CTRL_SHIFT, Key::J)] {
+            assert_eq!(window_actions_for(events.clone()), [], "{events:?}");
+        }
+        assert_eq!(actions_for(press(CTRL, Key::J)), [], "read_actions leaves the window's keys alone");
+    }
+
+    #[test]
+    fn each_action_runs_once_a_frame_in_reading_order_around_the_fixed_keys() {
+        let chords = [key(Key::T, CTRL), key(Key::H, CTRL), key(Key::T, CTRL), key(Key::L, CTRL)];
+        assert_eq!(actions_for(chords.to_vec()), [Action::FocusPathBar, Action::ToggleHidden, Action::NewTab]);
+        let events = vec![Event::Copy, key(Key::F2, Modifiers::NONE), key(Key::ArrowDown, Modifiers::NONE), key(Key::ArrowDown, Modifiers::NONE), key(Key::A, CTRL), key(Key::Backspace, Modifiers::NONE)];
+        assert_eq!(actions_for(events), [Action::SelectAll, Action::Move(1), Action::Move(1), Action::Rename, Action::GoParent, Action::Copy]);
+    }
+
+    /// A context with a text field that has the keyboard, and what `read` saw
+    /// over a frame with these events.
+    fn typing(events: Vec<Event>, read: fn(&Context) -> Vec<Action>) -> Vec<Action> {
+        let ctx = Context::default();
+        let field = egui::Id::new("a text field");
+        let mut text = String::new();
+        let mut frame = |events: Vec<Event>| {
+            let mut actions = Vec::new();
+            ctx.run_ui(RawInput { events, ..RawInput::default() }, |ui| {
+                actions = read(ui.ctx());
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                ui.memory_mut(|m| m.request_focus(field));
+            })
+            .drop_without_applying_deltas();
+            actions
+        };
+        frame(vec![]);
+        frame(vec![]);
+        frame(events)
+    }
+
+    #[test]
+    fn while_typing_no_shortcut_takes_a_chord_the_text_field_uses() {
+        for chord in ["Ctrl+A", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Shift+V", "Delete", "Insert", "Ctrl+Left", "Alt+Down", "Ctrl+Backspace"] {
+            using(&format!("options = {chord}\nminimize = none"));
+            let pressed = keymap::Chord::parse(chord).unwrap();
+            let held = Modifiers { alt: pressed.alt, ctrl: false, shift: pressed.shift, mac_cmd: false, command: pressed.ctrl };
+            let events = match chord {
+                "Ctrl+C" => vec![Event::ModifiersChanged(held), Event::Copy],
+                "Ctrl+X" => vec![Event::ModifiersChanged(held), Event::Cut],
+                _ => press(held, pressed.key),
+            };
+            assert_eq!(typing(events.clone(), read_actions), [], "{chord}");
+            assert_eq!(actions_for(events.clone()), [Action::Options], "{chord} outside a field");
+            using(&format!("minimize = {chord}"));
+            if !chord.ends_with("Ctrl+C") && !chord.ends_with("Ctrl+X") {
+                assert_eq!(typing(events, read_window_actions), [], "{chord}");
+            }
+        }
+    }
+
+    #[test]
+    fn while_typing_only_the_always_and_window_actions_run_on_their_keys() {
+        using("options = Alt+J\nnew_tab = Alt+K\nminimize = F3");
+        assert_eq!(typing(press(Modifiers::ALT, Key::J), read_actions), [Action::Options]);
+        assert_eq!(typing(press(Modifiers::ALT, Key::K), read_actions), []);
+        assert_eq!(typing(press(Modifiers::NONE, Key::F3), read_window_actions), [Action::Minimize]);
+    }
+
+    #[test]
+    fn a_press_that_ran_an_action_is_used_up_and_clipboard_events_are_left() {
+        let ctx = Context::default();
+        let left = |ctx: &Context, events: Vec<Event>, read: fn(&Context) -> Vec<Action>| {
+            let mut left = Vec::new();
+            ctx.run_ui(RawInput { events, ..RawInput::default() }, |ui| {
+                read(ui.ctx());
+                left = ui.input(|i| i.events.clone());
+            })
+            .drop_without_applying_deltas();
+            left.retain(|e| !matches!(e, Event::ModifiersChanged(_)));
+            left
+        };
+        let events = vec![key(Key::T, CTRL), key(Key::J, CTRL), Event::Copy, Event::Cut, Event::Paste("t".into())];
+        assert_eq!(left(&ctx, events, read_actions), [key(Key::J, CTRL), Event::Copy, Event::Cut, Event::Paste("t".into())]);
+        let ctx = focused_elsewhere();
+        let delete = vec![key(Key::Delete, Modifiers::NONE)];
+        assert_eq!(left(&ctx, delete.clone(), read_actions), delete, "not the list's to take now");
     }
 }

@@ -9,6 +9,7 @@ use eframe::egui;
 
 use crate::folder_views::Scope;
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 pub use crate::ui::folder_menu::{FolderMenuEvent, FolderState};
 
 
@@ -133,6 +134,21 @@ pub fn trail_after(trail: Option<&Path>, to: &Path) -> PathBuf {
     }
 }
 
+/// The hover texts of Back, Forward and Up.
+pub(crate) fn history_hints() -> [String; 3] {
+    [(tr!("Back"), Shortcut::Back), (tr!("Forward"), Shortcut::Forward), (tr!("Up to the parent folder"), Shortcut::Up)].map(|(text, shortcut)| keymap::with_key(text, shortcut))
+}
+
+/// The star's hover text.
+pub(crate) fn bookmark_hint(bookmarked: bool) -> String {
+    keymap::with_key(if bookmarked { tr!("Remove from bookmarks") } else { tr!("Add to bookmarks") }, Shortcut::ToggleBookmark)
+}
+
+/// The hover text of the address bar's empty rest.
+pub(crate) fn edit_path_hint() -> String {
+    keymap::with_key(tr!("Edit the path"), Shortcut::FocusPath)
+}
+
 /// Whether the Up button has a folder to go to from `path`.
 fn can_go_up(path: &Path) -> bool {
     path.parent().is_some() && !crate::places::is_marker(path)
@@ -141,10 +157,11 @@ fn can_go_up(path: &Path) -> bool {
 pub fn show(ui: &mut egui::Ui, nav: &Nav<'_>) -> Option<ToolbarEvent> {
     let mut event = None;
     ui.horizontal(|ui| {
+        let [back, forward, up] = history_hints();
         let buttons = [
-            (BACK, nav.can_back, tr!("Back (Alt+Left)"), ToolbarEvent::Back),
-            (FORWARD, nav.can_forward, tr!("Forward (Alt+Right)"), ToolbarEvent::Forward),
-            (UP, can_go_up(nav.current), tr!("Up to the parent folder (Alt+Up)"), ToolbarEvent::Up),
+            (BACK, nav.can_back, back, ToolbarEvent::Back),
+            (FORWARD, nav.can_forward, forward, ToolbarEvent::Forward),
+            (UP, can_go_up(nav.current), up, ToolbarEvent::Up),
         ];
         for (glyph, enabled, hint, on_click) in buttons {
             let button = egui::Button::new(egui::RichText::new(glyph).size(16.0)).frame(false);
@@ -158,11 +175,8 @@ pub fn show(ui: &mut egui::Ui, nav: &Nav<'_>) -> Option<ToolbarEvent> {
             event = Some(chosen);
         }
         ui.separator();
-        let (star, hint) = if nav.bookmarked {
-            (BOOKMARKED, tr!("Remove from bookmarks (Ctrl+D)"))
-        } else {
-            (NOT_BOOKMARKED, tr!("Add to bookmarks (Ctrl+D)"))
-        };
+        let star = if nav.bookmarked { BOOKMARKED } else { NOT_BOOKMARKED };
+        let hint = bookmark_hint(nav.bookmarked);
         let star = egui::Button::new(egui::RichText::new(star).size(16.0)).frame(false);
         let star = ui.add(star);
         crate::ui::focus_ring(ui, &star);
@@ -308,7 +322,7 @@ fn crumb_bar(ui: &mut egui::Ui, nav: &Nav<'_>) -> Option<ToolbarEvent> {
                 let rest = egui::vec2(ui.available_width().max(40.0), height);
                 let response = ui.allocate_response(rest, egui::Sense::click());
                 crate::ui::focus_ring(ui, &response);
-                if response.on_hover_text(tr!("Edit the path (Ctrl+L)")).clicked() {
+                if response.on_hover_text(edit_path_hint()).clicked() {
                     event = Some(ToolbarEvent::EditPath);
                 }
             });

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use crate::app::{Sort, SortColumn};
 use crate::fs::Entry;
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 use crate::ui::file_list::{COLUMNS, Order, SORT_ASCENDING, SORT_DESCENDING, Shown, shift};
 use crate::ui::path_popup::word_ranges;
 
@@ -491,27 +492,27 @@ pub fn entry_menu(selection: &[&Entry], bookmarked: bool, apps: &[App]) -> Vec<I
     }
     items.extend([
         Item::separator(),
-        Item::run(tr!("Cut"), Some("Ctrl+X"), true, Command::Cut),
-        Item::run(tr!("Copy"), Some("Ctrl+C"), true, Command::Copy),
-        Item::run(tr!("Copy Path"), Some("Ctrl+Shift+C"), true, Command::CopyPath),
+        Item::run(tr!("Cut"), keymap::key(Shortcut::Cut), true, Command::Cut),
+        Item::run(tr!("Copy"), keymap::key(Shortcut::Copy), true, Command::Copy),
+        Item::run(tr!("Copy Path"), keymap::key(Shortcut::CopyPath), true, Command::CopyPath),
         Item::separator(),
-        Item::run(tr!("Rename"), Some("F2"), single, Command::Rename),
-        Item::run(tr!("Move to Trash"), Some("Delete"), true, Command::Trash),
-        Item::run(tr!("Delete Permanently"), Some("Shift+Delete"), true, Command::DeleteForever),
+        Item::run(tr!("Rename"), keymap::key(Shortcut::Rename), single, Command::Rename),
+        Item::run(tr!("Move to Trash"), keymap::key(Shortcut::Trash), true, Command::Trash),
+        Item::run(tr!("Delete Permanently"), keymap::key(Shortcut::DeleteForever), true, Command::DeleteForever),
     ]);
     if folder {
         let bookmark = if bookmarked { tr!("Remove from Bookmarks") } else { tr!("Add to Bookmarks") };
         items.extend([
             Item::separator(),
             Item::run(bookmark, None, true, Command::ToggleBookmark),
-            Item::run(tr!("Calculate Size"), Some("Alt+R"), true, Command::Count),
+            Item::run(tr!("Calculate Size"), keymap::key(Shortcut::CalculateSize), true, Command::Count),
         ]);
         if TERMINAL {
             items.push(Item::run(tr!("Open Terminal Here"), None, true, Command::OpenTerminal));
         }
     }
     if PROPERTIES {
-        items.extend([Item::separator(), Item::run(tr!("Properties"), Some("Alt+Enter"), true, Command::Properties)]);
+        items.extend([Item::separator(), Item::run(tr!("Properties"), keymap::key(Shortcut::Properties), true, Command::Properties)]);
     }
     items
 }
@@ -583,7 +584,7 @@ pub fn column_menu(column: usize, shown: &Shown, order: &Order) -> Vec<Item> {
         Item::run(tr!("Shift Column Right"), None, can_shift(false), Command::ShiftColumnRight(column)),
         Item::run(tr!("Size Column To Fit"), None, true, Command::FitColumn(column)),
         Item::run(tr!("Close Column"), Some(tr!("Middle click")), column != 0, Command::ToggleColumn(column)),
-        Item::run(tr!("Size All Columns To Fit"), Some("Ctrl+Shift+F"), true, Command::FitAllColumns),
+        Item::run(tr!("Size All Columns To Fit"), keymap::key(Shortcut::FitColumns), true, Command::FitAllColumns),
         Item::separator(),
         Item::run(tr!("Restore Default Columns"), None, true, Command::RestoreColumns),
         Item::separator(),
@@ -599,7 +600,7 @@ pub fn column_menu(column: usize, shown: &Shown, order: &Order) -> Vec<Item> {
 pub fn drives_column_menu(column: usize) -> Vec<Item> {
     vec![
         Item::run(tr!("Size Column To Fit"), None, true, Command::FitColumn(column)),
-        Item::run(tr!("Size All Columns To Fit"), Some("Ctrl+Shift+F"), true, Command::FitAllColumns),
+        Item::run(tr!("Size All Columns To Fit"), keymap::key(Shortcut::FitColumns), true, Command::FitAllColumns),
     ]
 }
 
@@ -607,7 +608,7 @@ pub fn drives_column_menu(column: usize) -> Vec<Item> {
 pub fn recycle_menu() -> Vec<Item> {
     vec![
         Item::run(tr!("Restore"), None, true, Command::Restore),
-        Item::run(tr!("Delete Permanently"), Some("Delete"), true, Command::DeleteForever),
+        Item::run(tr!("Delete Permanently"), keymap::key(Shortcut::Trash), true, Command::DeleteForever),
     ]
 }
 
@@ -615,7 +616,7 @@ pub fn recycle_menu() -> Vec<Item> {
 /// something; `templates`: the files New ▸ offers copies of.
 pub fn background_menu(can_paste: bool, sort: Sort, templates: &[std::path::PathBuf]) -> Vec<Item> {
     let mut new = vec![
-        Item::run(tr!("Folder"), Some("Ctrl+Shift+N"), true, Command::NewFolder),
+        Item::run(tr!("Folder"), keymap::key(Shortcut::NewFolder), true, Command::NewFolder),
         Item::run(tr!("Empty File"), None, true, Command::NewFile(None)),
     ];
     if !templates.is_empty() {
@@ -626,7 +627,7 @@ pub fn background_menu(can_paste: bool, sort: Sort, templates: &[std::path::Path
         let label = t.file_stem().map_or_else(|| t.display().to_string(), |s| s.to_string_lossy().into_owned());
         Item::run(label, None, true, Command::NewFile(Some(t.clone())))
     }));
-    let mut items = vec![Item::run(tr!("Paste"), Some("Ctrl+V"), can_paste, Command::Paste), Item::sub(tr!("New"), MenuIcon::New, new)];
+    let mut items = vec![Item::run(tr!("Paste"), keymap::key(Shortcut::Paste), can_paste, Command::Paste), Item::sub(tr!("New"), MenuIcon::New, new)];
     if TERMINAL {
         items.push(Item::run(tr!("Open Terminal Here"), None, true, Command::OpenTerminal));
     }

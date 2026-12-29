@@ -11,6 +11,7 @@ use std::path::Path;
 use crate::app::Sort;
 use crate::fs::Entry;
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 use crate::menu::{self, Command, Item, Kind};
 
 /// A shell label without its accelerator marks ("&Open" -> "Open", "&&" ->
@@ -53,12 +54,12 @@ pub fn command_for(verb: Option<&str>, offset: u32) -> Command {
 /// Lumen's shortcut for a command it runs itself.
 pub fn shortcut_for(command: &Command) -> Option<&'static str> {
     match command {
-        Command::Cut => Some("Ctrl+X"),
-        Command::Copy => Some("Ctrl+C"),
-        Command::Paste => Some("Ctrl+V"),
-        Command::Trash => Some("Delete"),
-        Command::Rename => Some("F2"),
-        Command::NewFolder => Some("Ctrl+Shift+N"),
+        Command::Cut => keymap::key(Shortcut::Cut),
+        Command::Copy => keymap::key(Shortcut::Copy),
+        Command::Paste => keymap::key(Shortcut::Paste),
+        Command::Trash => keymap::key(Shortcut::Trash),
+        Command::Rename => keymap::key(Shortcut::Rename),
+        Command::NewFolder => keymap::key(Shortcut::NewFolder),
         _ => None,
     }
 }
@@ -127,18 +128,18 @@ pub fn entry_menu(shell: Vec<Item>, selection: &[&Entry], bookmarked: bool, can_
     // Without CMF_CANRENAME's answer (or with a shell that leaves it out) Lumen's own.
     if !contains(&items, &Command::Rename) {
         items.push(Item::separator());
-        items.push(Item::run(tr!("Rename"), Some("F2"), single, Command::Rename));
+        items.push(Item::run(tr!("Rename"), keymap::key(Shortcut::Rename), single, Command::Rename));
     }
     items.push(Item::separator());
     if folder {
         items.push(Item::run(tr!("Open in New Tab"), None, true, Command::OpenInNewTab));
     }
-    items.push(Item::run(tr!("Copy Path"), Some("Ctrl+Shift+C"), true, Command::CopyPath));
-    items.push(Item::run(tr!("Delete Permanently"), Some("Shift+Delete"), true, Command::DeleteForever));
+    items.push(Item::run(tr!("Copy Path"), keymap::key(Shortcut::CopyPath), true, Command::CopyPath));
+    items.push(Item::run(tr!("Delete Permanently"), keymap::key(Shortcut::DeleteForever), true, Command::DeleteForever));
     if folder {
         let bookmark = if bookmarked { tr!("Remove from Bookmarks") } else { tr!("Add to Bookmarks") };
         items.push(Item::run(bookmark, None, true, Command::ToggleBookmark));
-        items.push(Item::run(tr!("Calculate Size"), Some("Alt+R"), true, Command::Count));
+        items.push(Item::run(tr!("Calculate Size"), keymap::key(Shortcut::CalculateSize), true, Command::Count));
     }
     items
 }
@@ -193,7 +194,7 @@ pub fn background_menu(shell: Vec<Item>, can_paste: bool, sort: Sort) -> Vec<Ite
     }));
     // The shell leaves Paste to File Explorer, which adds its own.
     if !contains(&items, &Command::Paste) {
-        items.insert(0, Item::run(tr!("Paste"), Some("Ctrl+V"), can_paste, Command::Paste));
+        items.insert(0, Item::run(tr!("Paste"), keymap::key(Shortcut::Paste), can_paste, Command::Paste));
     }
     let has_refresh = contains(&items, &Command::Refresh);
     items.extend([Item::separator(), menu::sort_menu(sort)]);
@@ -495,7 +496,7 @@ pub mod native {
     };
     use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, PSTR, PWSTR};
 
-    use super::{clean_label, command_for, shortcut_for, tidy, to_rgba};
+    use super::{clean_label, command_for, tidy, to_rgba};
     use crate::menu::{Bitmap, Item};
 
     /// Ids the shell may give its items; Lumen's command is the offset from FIRST.
@@ -641,7 +642,9 @@ pub mod native {
                 // SAFETY: an id the shell gave its own item.
                 let verb = unsafe { verb(menu, offset) };
                 let command = command_for(verb.as_deref(), offset);
-                Item::run(label, shortcut_for(&command), enabled, command)
+                // No key here: this is the loader's thread, and the keymap in use is
+                // the interface's (`with_lumen_rules` puts it).
+                Item::run(label, None, enabled, command)
             };
             items.push(Item { enabled: item.enabled && enabled, ..item.with_picture(picture) });
         }

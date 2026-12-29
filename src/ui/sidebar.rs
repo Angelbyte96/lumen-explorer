@@ -7,6 +7,7 @@ use eframe::egui;
 
 use crate::format::format_size;
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 use crate::places::{self, Mount, Place, Usage};
 use crate::ui::file_icons::FileIcons;
 use crate::ui::icons;
@@ -92,6 +93,14 @@ fn cursor_id() -> egui::Id {
     egui::Id::new("lumen_sidebar_cursor")
 }
 
+/// What the empty Bookmarks section says.
+pub(crate) fn no_bookmarks_text() -> String {
+    match keymap::key(Shortcut::ToggleBookmark) {
+        Some(key) => tr!("{0} or ☆ adds the folder you are in", key),
+        None => tr!("☆ adds the folder you are in").to_owned(),
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, sidebar: &Sidebar<'_>) -> Option<SidebarEvent> {
     let mut event = None;
     // One Tab stop for the whole panel; the arrows walk its items. Escape is
@@ -108,7 +117,7 @@ pub fn show(ui: &mut egui::Ui, sidebar: &Sidebar<'_>) -> Option<SidebarEvent> {
         let at = rows.len();
         let title = section(ui, "Bookmarks", tr!("Bookmarks"), true, |ui| {
             if sidebar.bookmarks.is_empty() {
-                ui.weak(tr!("Ctrl+D or ☆ adds the folder you are in"));
+                ui.weak(no_bookmarks_text());
             }
             for path in sidebar.bookmarks {
                 let response = drop_target(ui, Some(path), |ui| item(ui, ItemIcon::Folder, "folder", &label_of(path), &path.display().to_string(), path, sidebar.current, sidebar.icons));

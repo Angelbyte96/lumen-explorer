@@ -119,4 +119,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Open themes folder", "Abrir la carpeta de temas"),
     ("Cannot open the themes folder: {0}", "No se puede abrir la carpeta de temas: {0}"),
     ("{0}: no file in the themes folder can be used for it, so Lumen's colors show", "{0}: ningún archivo de la carpeta de temas sirve para este tema, así que se ven los colores de Lumen"),
+    // The Keyboard Shortcuts row and its page.
+    ("Keyboard Shortcuts", "Atajos de teclado"),
+    ("Choose the keys of Lumen's actions.", "Elige las teclas de las acciones de Lumen."),
+    ("Custom", "Personalizada"),
+    ("Search shortcuts…", "Buscar atajos…"),
+    ("Add another key", "Añadir otra tecla"),
+    ("Remove its keys", "Quitar sus teclas"),
+    ("Press the new keys, Escape cancels", "Pulsa las teclas nuevas; Escape cancela"),
+    ("{0} runs {1}: Enter gives it to {2}, Escape cancels", "{0} ejecuta {1}: Intro se la da a {2}, Escape cancela"),
+    ("Restore every shortcut", "Restablecer todos los atajos"),
+    ("Use again to restore every shortcut", "Úsalo otra vez para restablecer todos los atajos"),
+    ("Open the shortcuts file", "Abrir el archivo de atajos"),
+    ("Up Down to navigate · Enter to change · Ctrl+R to reset · Escape to go back", "Arriba Abajo para moverse · Intro para cambiar · Ctrl+R para restablecer · Escape para volver"),
+    ("there is no settings folder to keep the file in", "no hay carpeta de ajustes donde guardar el archivo"),
 ];

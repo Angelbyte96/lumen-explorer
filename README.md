@@ -272,6 +272,8 @@ file shown.
 
 ## Keyboard shortcuts
 
+These are the default keys. Change them in Options (Ctrl+,) ▸ **Keyboard Shortcuts**: click an action and press the new keys, **+** adds another key, **×** removes them, **↺** puts the default back. A key another action has is only moved if you confirm it. They are kept in a text file, `~/.config/lumen/keymap` (`%APPDATA%\lumen\keymap` on Windows), one `action = keys` line each, which you can also edit by hand; Lumen reads it again when its window gets the focus. The keys that move around (arrows, Enter, Tab, Backspace, Space, Esc...) are fixed. [Details, in Spanish](docs/features/options/shortcuts.md).
+
 | Key | Action |
 |---|---|
 | ↑ / ↓ | Move selection (in Icons, to the card above / below; in List, along the column and on into the next) |

@@ -5,6 +5,7 @@
 use eframe::egui;
 
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderMenuEvent {
@@ -49,21 +50,22 @@ pub struct FolderState {
 
 /// One row: its name, shortcut, box (on or off) when it is a setting, and
 /// what it does; `None` greys it.
-struct Item {
-    name: &'static str,
-    shortcut: &'static str,
+pub(crate) struct Item {
+    pub(crate) name: &'static str,
+    pub(crate) shortcut: &'static str,
     check: Option<bool>,
     event: Option<FolderMenuEvent>,
 }
 
 /// The rows top to bottom, in groups split by a line. `windows` adds the
 /// Windows-only Show System Files row.
-fn groups(state: &FolderState, windows: bool) -> [Vec<Item>; 4] {
+pub(crate) fn groups(state: &FolderState, windows: bool) -> [Vec<Item>; 4] {
     let item = |name, shortcut, check, event| Item { name, shortcut, check, event };
+    let key = |shortcut| keymap::key(shortcut).unwrap_or_default();
     let subfolders = state.subfolders.map(|_| FolderMenuEvent::ToggleSubfolders);
     let close_tab = state.can_close_tab.then_some(FolderMenuEvent::CloseTab);
     let mut files = vec![
-        item(tr!("Hidden Files"), "Ctrl+H", Some(state.hidden), Some(FolderMenuEvent::ToggleHidden)),
+        item(tr!("Hidden Files"), key(Shortcut::ToggleHidden), Some(state.hidden), Some(FolderMenuEvent::ToggleHidden)),
         item(tr!("File Extensions"), "", Some(state.extensions), Some(FolderMenuEvent::ToggleExtensions)),
     ];
     if windows {
@@ -71,10 +73,10 @@ fn groups(state: &FolderState, windows: bool) -> [Vec<Item>; 4] {
     }
     [
         vec![
-            item(tr!("Toggle Subfolders"), "Ctrl+E", Some(state.subfolders.unwrap_or(false)), subfolders),
+            item(tr!("Toggle Subfolders"), key(Shortcut::ToggleSubfolders), Some(state.subfolders.unwrap_or(false)), subfolders),
             item(tr!("Preview Panel"), "Space", Some(state.preview), Some(FolderMenuEvent::TogglePreview)),
         ],
-        vec![item(tr!("New Tab"), "Ctrl+T", None, Some(FolderMenuEvent::NewTab)), item(tr!("Close Tab"), "Ctrl+W", None, close_tab)],
+        vec![item(tr!("New Tab"), key(Shortcut::NewTab), None, Some(FolderMenuEvent::NewTab)), item(tr!("Close Tab"), key(Shortcut::CloseTab), None, close_tab)],
         files,
         vec![
             item(tr!("Open Console"), "", None, state.here.then_some(FolderMenuEvent::OpenConsole)),

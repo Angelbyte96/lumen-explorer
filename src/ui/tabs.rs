@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ fn new_button(ui: &mut egui::Ui) -> egui::Response {
     let side = line + f32::from(TAB_MARGIN.top + TAB_MARGIN.bottom);
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
     let response = ui.interact(rect, new_id(), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("New tab (Ctrl+T)")));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, new_hint()));
     let visuals = ui.visuals();
     if response.hovered() {
         ui.painter().rect_filled(rect, 4, icon_hover(visuals));
@@ -82,6 +83,16 @@ fn new_button(ui: &mut egui::Ui) -> egui::Response {
     crate::ui::icons::paint_tab_new(ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(line)), color);
     crate::ui::focus_ring(ui, &response);
     response
+}
+
+/// The +'s hover text and name.
+pub(crate) fn new_hint() -> String {
+    keymap::with_key(tr!("New tab"), Shortcut::NewTab)
+}
+
+/// A tab's × hover text.
+pub(crate) fn close_hint() -> String {
+    keymap::with_key(tr!("Close tab"), Shortcut::CloseTab)
 }
 
 /// The room around a tab's name and ×.
@@ -131,7 +142,7 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                                 ui.add_space(rest);
                             }
                             if closable {
-                                close_clicked = close_button(ui, i, selected).on_hover_text(tr!("Close tab (Ctrl+W)")).clicked();
+                                close_clicked = close_button(ui, i, selected).on_hover_text(close_hint()).clicked();
                             }
                         });
                     });
@@ -142,7 +153,7 @@ pub fn show(ui: &mut egui::Ui, labels: &[String], active: usize) -> Option<TabEv
                         event = Some(TabEvent::Select(i));
                     }
                 }
-                if new_button(ui).on_hover_text(tr!("New tab (Ctrl+T)")).clicked() {
+                if new_button(ui).on_hover_text(new_hint()).clicked() {
                     event = Some(TabEvent::New);
                 }
             });

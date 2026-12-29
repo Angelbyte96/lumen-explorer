@@ -321,7 +321,7 @@ impl LumenApp {
     /// as it is until F5, so a reload does not walk them all again and again.
     pub(super) fn check_refused(&mut self) {
         if self.watcher.take_refused() {
-            self.notice = Some(tr!("Too many folders to watch: press F5 to refresh").into());
+            self.notice = Some(too_many_folders());
             self.tab.flat_refused = true;
             self.refresh = RefreshTimer::default();
             self.watcher.take_changed();

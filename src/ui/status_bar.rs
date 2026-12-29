@@ -6,6 +6,7 @@ use crate::format::format_size;
 use crate::fs::count::Totals;
 use crate::fs::transfer::{Mode, Progress};
 use crate::i18n::tr;
+use crate::keymap::{self, Shortcut};
 use crate::ui::view_size::ViewSize;
 
 pub struct Status<'a> {
@@ -68,6 +69,14 @@ fn island(ctx: &egui::Context) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, ISLAND_MARGIN))
 }
 
+/// How many entries are hidden, and how to see them.
+pub(crate) fn hidden_text(count: usize) -> String {
+    match keymap::key(Shortcut::ToggleHidden) {
+        Some(key) => tr!("({0} hidden, {1} to show)", count, key),
+        None => tr!("({0} hidden)", count),
+    }
+}
+
 /// Floating over the bottom of `area` (the list's panel):
 /// the filter at the left; the counters, the view button and its percent at
 /// the right; progress, notices and errors above that, only while there is
@@ -82,7 +91,7 @@ pub fn show(ctx: &egui::Context, area: egui::Rect, status: &Status<'_>) -> Optio
                     ui.weak(count_text(status.item_count, true));
                 }
                 if status.hidden_count > 0 && !status.show_hidden {
-                    ui.weak(tr!("({0} hidden, Ctrl+H to show)", status.hidden_count));
+                    ui.weak(hidden_text(status.hidden_count));
                 }
             });
         });

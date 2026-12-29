@@ -9,6 +9,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::i18n::tr;
+use crate::keymap::Shortcut;
 
 /// One open tab as the box lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +55,7 @@ struct Keys {
     up: bool,
     down: bool,
     enter: bool,
-    /// Escape, or Ctrl+Shift+A again.
+    /// Escape, or the Search Tabs keys again.
     close: bool,
 }
 
@@ -65,7 +66,7 @@ impl Keys {
             up: i.consume_key(Modifiers::NONE, Key::ArrowUp),
             down: i.consume_key(Modifiers::NONE, Key::ArrowDown),
             enter: i.consume_key(Modifiers::NONE, Key::Enter),
-            close: i.consume_key(Modifiers::NONE, Key::Escape) | i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::A),
+            close: i.consume_key(Modifiers::NONE, Key::Escape) | crate::input::take_in_text_field(i, Shortcut::SearchTabs),
         })
     }
 }
@@ -442,5 +443,25 @@ mod tests {
         let (_, texts) = step(&ctx, &mut search, &entries, vec![]);
         assert!(painted(&texts, "Pictures"), "the old search is gone");
         assert_eq!(step(&ctx, &mut search, &entries, key(Key::Enter)).0, Some(0), "picked on the tab it opened on");
+    }
+
+    #[test]
+    fn the_box_closes_on_the_keys_search_tabs_has_and_not_on_the_old_ones() {
+        let entries = tabs();
+        crate::keymap::set(crate::keymap::Keymap::read("search_tabs = Alt+J").0);
+        let (ctx, mut search) = opened(&entries);
+        step(&ctx, &mut search, &entries, key_with(Key::A, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(search.is_open());
+        step(&ctx, &mut search, &entries, key_with(Key::J, Modifiers::ALT));
+        assert!(!search.is_open());
+    }
+
+    #[test]
+    fn a_key_the_search_field_edits_with_does_not_close_the_box() {
+        let entries = tabs();
+        crate::keymap::set(crate::keymap::Keymap::read("search_tabs = Delete").0);
+        let (ctx, mut search) = opened(&entries);
+        step(&ctx, &mut search, &entries, key(Key::Delete));
+        assert!(search.is_open());
     }
 }

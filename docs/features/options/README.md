@@ -9,6 +9,8 @@ sources:
   - src/ui/options.rs
   - src/ui/theme.rs
   - src/ui/user_themes.rs
+  - src/ui/shortcuts_page.rs
+  - src/keymap.rs
   - src/ui/backdrop.rs
   - src/power.rs
   - src/ui/app_menu.rs
@@ -25,13 +27,14 @@ status: current
 
 # Opciones
 
-Todo lo que la persona puede ajustar y que Lumen recuerda entre ejecuciones: la ventana Opciones (Ctrl+, o ☰ ▸ Options) con sus 23 filas posibles (idioma, esquemas de color, fondo animado y su movimiento, tipografías, escala, espaciado, esquinas, animaciones, ayudas emergentes, disposición del inspector, comportamiento del desplazamiento, de las teclas de carácter, del arranque y de las pestañas nuevas, extensiones y archivos de sistema), el menú de la aplicación (☰, F10) que la abre, el archivo de texto `config` donde se guarda todo y el catálogo de traducciones al español. El archivo guarda también ajustes que no se editan en esta ventana (orden, vista, columnas, marcadores, pestañas, ventana); su formato y su escritura viven aquí porque `Config` es la estructura única, y el significado de las claves que pertenecen a otras features se enlaza, no se repite.
+Todo lo que la persona puede ajustar y que Lumen recuerda entre ejecuciones: la ventana Opciones (Ctrl+, o ☰ ▸ Options) con sus 24 filas posibles (idioma, esquemas de color, fondo animado y su movimiento, tipografías, escala, espaciado, esquinas, animaciones, ayudas emergentes, disposición del inspector, comportamiento del desplazamiento, de las teclas de carácter, del arranque y de las pestañas nuevas, extensiones y archivos de sistema), el menú de la aplicación (☰, F10) que la abre, el archivo de texto `config` donde se guarda todo y el catálogo de traducciones al español. El archivo guarda también ajustes que no se editan en esta ventana (orden, vista, columnas, marcadores, pestañas, ventana); su formato y su escritura viven aquí porque `Config` es la estructura única, y el significado de las claves que pertenecen a otras features se enlaza, no se repite.
 
 Quién la usa: cualquier persona que use Lumen (Linux y Windows). Usos principales:
 
 - Abrir la ventana (Ctrl+,, ☰ ▸ Options, o F10 y bajar a Options), buscar una fila escribiendo, cambiarla con Enter, clic o ←/→ y devolverla a su valor por defecto (icono ↺ o Ctrl+R).
 - Elegir idioma (Sistema, English, Español), esquema de color (diez esquemas incluidos y los [temas de usuario](user-themes.md); uno por tema claro/oscuro del sistema si se activa «System Light / Dark Scheme»), fondo animado y translúcido con los esquemas que tienen escena («Animated Backdrop», apagado por defecto) y su ritmo («Backdrop Motion»), tipografía de la interfaz y del inspector, escala, espaciado, esquinas, animaciones y ayudas.
 - Decidir qué se abre al arrancar (última sesión, carpeta personal o una carpeta), qué abre una pestaña nueva y qué hace una tecla de carácter sin modificadores.
+- Cambiar las teclas de las acciones («Keyboard Shortcuts»), guardadas en su propio archivo `keymap`: [Atajos de teclado](shortcuts.md).
 - Mostrar u ocultar las extensiones de archivo y, en Windows, los archivos de sistema (también desde el menú ⋮ de la barra de herramientas).
 
 Lo que esta feature **no** documenta: las banderas, variables de entorno y la ubicación del archivo, en [Configuración](../../operations/config.md); qué hacen las claves de otras features (`bookmark`, `visited` en [Lugares](../places/README.md); `sort`, `view`, `columns`, `folder_view`, `tab` en [Navegación](../navigation/README.md)); el panel de vista previa que consume `inspector_font`, `inspector_font_size` e `inspector_layout` en [Vistas previas](../previews/README.md). Los iconos de la lista los resuelve el tema de iconos del escritorio (`src/icon_theme.rs`, usado desde `src/ui/file_icons.rs`); no es una opción de Lumen y no hay ninguna clave que lo cambie.
