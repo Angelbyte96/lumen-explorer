@@ -107,6 +107,28 @@ stateDiagram-v2
 
 Las etiquetas del botón son «Installing…», «Installed: reopen Lumen» (sin retención) o «Script copied» (con retención), y el ancho del botón lo fija la más ancha de las tres (`update_button`).
 
+## Actualización (`update::Status`, Linux)
+
+Vive en `Updater`, dentro de `LumenApp`, no en la pantalla: sobrevive a salir de Setup y volver.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Checking: Check for updates, o al arrancar si esta activado
+    Checking --> UpToDate: no hay una version mayor
+    Checking --> Available: hay una version mayor
+    Checking --> Idle: fallo (nota, salvo al arrancar)
+    UpToDate --> Checking: volver a pulsar
+    Available --> Downloading: Update to vX
+    Downloading --> Installing: SHA-256 correcto
+    Downloading --> Available: fallo
+    Installing --> Ready: binario preparado
+    Installing --> Available: fallo
+    Ready --> [*]: sin copias ni movimientos, cambiar y reiniciar
+    Ready --> Ready: fallo una operacion con archivos, esperar a Restart to update
+    Ready --> Available: desinstalar, o no se pudo cambiar (o el binario ya no es el de la ventana)
+```
+
 ## Servicio `org.freedesktop.FileManager1` (Linux)
 
 Es un proceso aparte: `lumen --file-manager1` lo arranca D-Bus cuando alguien pide el nombre y el archivo `.service` que escribió «Set as default» manda a Lumen.

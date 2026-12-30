@@ -59,6 +59,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Display Path Breadcrumbs", "Mostrar migas de pan en la ruta"),
     ("Show File Extension", "Mostrar la extensión de los archivos"),
     ("Show System Files", "Mostrar archivos de sistema"),
+    ("Check for updates on startup", "Buscar actualizaciones al iniciar"),
+    ("Asks GitHub once when Lumen starts whether there is a newer version.", "Pregunta a GitHub una vez, al abrir Lumen, si hay una versión más nueva."),
     ("Automatically adapt between light and dark color schemes based on system settings.", "Cambia solo entre los esquemas claro y oscuro según la configuración del sistema."),
     ("Applies a color palette to all UI elements.", "Aplica una paleta de colores a toda la interfaz."),
     ("Color theme applied when the system uses bright colors.", "Tema de color que se aplica cuando el sistema usa colores claros."),

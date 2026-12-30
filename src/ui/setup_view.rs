@@ -83,6 +83,31 @@ pub enum SetupEvent {
     OpenFolder,
     /// After uninstalling the running copy: close Lumen.
     Close,
+    /// The update button: ask GitHub for a newer release.
+    #[cfg(target_os = "linux")]
+    CheckForUpdates,
+    /// The update button: download the newer release and restart into it.
+    #[cfg(target_os = "linux")]
+    Update,
+    /// A newer release Setup does not install: show its page.
+    #[cfg(target_os = "linux")]
+    OpenDownloadPage,
+    /// The update waits after a failed operation: restart into it now.
+    #[cfg(target_os = "linux")]
+    Restart,
+}
+
+/// What the check for updates shows, kept by the app across openings of Setup.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCheck {
+    pub status: crate::setup::update::Status,
+    /// A file operation runs: the restart waits for it.
+    pub working: bool,
+    /// Setup can put the new version in place itself (on x86_64).
+    pub installs: bool,
+    /// The automatic restart was called off.
+    pub held: bool,
 }
 
 /// What the app does after an event.
@@ -132,6 +157,11 @@ pub struct SetupScreen {
     /// A script waiting to go to the clipboard: the next frame copies it.
     copy: Option<String>,
     update: Update,
+    #[cfg(target_os = "linux")]
+    pub check: UpdateCheck,
+    /// When "up to date" was first drawn: its check draws itself from there.
+    #[cfg(target_os = "linux")]
+    checked_at: Option<f64>,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -157,6 +187,10 @@ impl SetupScreen {
             held: false,
             copy: None,
             update: Update::Idle,
+            #[cfg(target_os = "linux")]
+            check: UpdateCheck::default(),
+            #[cfg(target_os = "linux")]
+            checked_at: None,
             logo: None,
         }
     }
@@ -244,8 +278,26 @@ impl SetupScreen {
         }
     }
 
+    /// The folder of the installed copy, when it is the one running.
+    #[cfg(target_os = "linux")]
+    pub fn installed_dir(&self) -> Option<PathBuf> {
+        match &self.origin {
+            Origin::Installed { record, running_it: true } => Some(record.dir.clone()),
+            _ => None,
+        }
+    }
+
+    /// Shows why the check or the update failed.
+    #[cfg(target_os = "linux")]
+    pub fn fail(&mut self, why: String) {
+        self.note = Some(Note::Failed(why));
+    }
+
     pub fn handle(&mut self, system: &dyn System, event: SetupEvent) -> Option<Outcome> {
         match event {
+            #[cfg(target_os = "linux")]
+            // The app runs these: here the last failure just leaves the screen.
+            SetupEvent::CheckForUpdates | SetupEvent::Update | SetupEvent::OpenDownloadPage | SetupEvent::Restart => self.note = None,
             SetupEvent::Back => return Some(Outcome::Back),
             SetupEvent::Close => return Some(Outcome::Close),
             SetupEvent::OpenFolder => return Some(Outcome::OpenFolder(PathBuf::from(&self.dir))),
@@ -494,6 +546,42 @@ impl SetupScreen {
         });
     }
 
+    /// "Check for updates", and what it leads to: the update itself where
+    /// Setup `installs` it, else the release's page.
+    #[cfg(target_os = "linux")]
+    fn check_button(&mut self, ui: &mut egui::Ui, installs: bool) -> Option<SetupEvent> {
+        use crate::setup::update::Status;
+        let now = ui.input(|i| i.time);
+        let status = &self.check.status;
+        if *status != Status::UpToDate {
+            self.checked_at = None;
+        }
+        let (label, glyph, event) = match status {
+            Status::Idle => (tr!("Check for updates").to_owned(), Glyph::Download, Some(SetupEvent::CheckForUpdates)),
+            Status::Checking => (tr!("Checking…").to_owned(), Glyph::Spinner, None),
+            Status::UpToDate => {
+                let since = *self.checked_at.get_or_insert(now);
+                (tr!("Lumen is up to date").to_owned(), Glyph::Check { since: Some(since), then: None }, Some(SetupEvent::CheckForUpdates))
+            }
+            Status::Available { version } if installs => (tr!("Update to v{0}", version), Glyph::Download, Some(SetupEvent::Update)),
+            Status::Available { .. } => (tr!("Open the download page").to_owned(), Glyph::Download, Some(SetupEvent::OpenDownloadPage)),
+            Status::Downloading { percent } => (tr!("Downloading… {0}%", percent), Glyph::Spinner, None),
+            Status::Ready if self.check.held => (tr!("Restart to update").to_owned(), Glyph::Download, Some(SetupEvent::Restart)),
+            Status::Ready if self.check.working => (tr!("Waiting for file operations to finish…").to_owned(), Glyph::Spinner, None),
+            Status::Installing | Status::Ready => (tr!("Installing…").to_owned(), Glyph::Spinner, None),
+        };
+        ui.add_space(4.0);
+        if let Status::Available { version } = status
+            && !installs
+        {
+            ui.label(tr!("Lumen {0} is available.", version));
+            ui.add_space(4.0);
+        }
+        // Wide enough for the usual labels, so it keeps its size while it changes.
+        let usual = [tr!("Check for updates"), tr!("Checking…"), tr!("Lumen is up to date"), tr!("Installing…")];
+        pill(ui, &label, &usual, glyph, event.is_some()).then_some(event).flatten()
+    }
+
     /// Modify or Install, then Uninstall (or apt's note) and Back in one
     /// centred row, each with its icon in an action-coloured badge.
     fn actions(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
@@ -543,6 +631,21 @@ impl SetupScreen {
                 if big_button(ui, tr!("Modify"), self.want != self.now) {
                     event = Some(SetupEvent::Modify);
                 }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Whether a newer version is installed here; apt owns its files,
+            // so there it is only pointed at.
+            let installs = match &self.origin {
+                Origin::Installed { running_it: true, .. } => Some(self.check.installs),
+                Origin::Package { .. } => Some(false),
+                _ => None,
+            };
+            if let Some(installs) = installs
+                && let Some(e) = self.check_button(ui, installs)
+            {
+                event = Some(e);
             }
         }
         ui.add_space(6.0);
@@ -775,36 +878,56 @@ fn note_colors(visuals: &egui::Visuals, failed: bool) -> (egui::Color32, egui::C
     (card, ink, mark)
 }
 
-/// The update button: a filled pill with an icon and its label. Idle it shows
-/// a download arrow (held: the copy icon); pressed, a spinner and
-/// "Installing…"; done, a check that draws itself and "Installed: reopen
-/// Lumen" (held: "Script copied"). True when clicked while idle.
+/// The update button: idle it shows a download arrow (held: the copy icon);
+/// pressed, a spinner and "Installing…"; done, a check that draws itself and
+/// "Installed: reopen Lumen" (held: "Script copied"). True when clicked while
+/// idle.
 fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bool {
+    let installing = tr!("Installing…");
+    let done = if held { tr!("Script copied") } else { tr!("Installed: reopen Lumen") };
+    let (label, glyph) = match state {
+        Update::Idle => (idle, if held { Glyph::Copy } else { Glyph::Download }),
+        Update::Busy { .. } => (installing, Glyph::Spinner),
+        Update::Done { since } => (done, Glyph::Check { since, then: held.then_some(COPIED_FOR) }),
+    };
+    let clicked = pill(ui, label, &[idle, installing, done], glyph, state == Update::Idle);
+    if matches!(state, Update::Done { since: None }) {
+        // The next frame stamps when the check starts.
+        ui.ctx().request_repaint();
+    }
+    clicked
+}
+
+/// What a [`pill`] shows before its label.
+#[derive(Debug, Clone, Copy)]
+enum Glyph {
+    Download,
+    Copy,
+    Spinner,
+    /// A check drawing itself from `since`; `then`, a repaint that long after.
+    Check { since: Option<f64>, then: Option<f64> },
+}
+
+/// A filled pill with an icon and `label`, as wide as the widest of it and
+/// `others`. True when clicked while `clickable`.
+fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable: bool) -> bool {
     const TEXT: f32 = 18.0;
     const ICON: f32 = 20.0;
     const GAP: f32 = 10.0;
     const PAD: f32 = 22.0;
-    let installing = tr!("Installing…");
-    let done = if held { tr!("Script copied") } else { tr!("Installed: reopen Lumen") };
-    let label = match state {
-        Update::Idle => idle,
-        Update::Busy { .. } => installing,
-        Update::Done { .. } => done,
-    };
     let (lit, on_accent) = lit_colors(ui.visuals());
     let galley = |ui: &egui::Ui, text: &str| {
         ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(TEXT), on_accent)
     };
-    // As wide as its widest label, so it keeps its size while it changes.
-    let widest = [idle, installing, done]
+    let widest = others
         .iter()
+        .chain([&label])
         .map(|text| galley(ui, text).size().x)
         .fold(0.0, f32::max);
     let size = egui::vec2((widest + ICON + GAP + PAD * 2.0).min(ui.available_width()), 40.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
-    let idle_now = state == Update::Idle;
-    let lift = ui.ctx().animate_bool_responsive(response.id, idle_now && response.hovered());
+    let lift = ui.ctx().animate_bool_responsive(response.id, clickable && response.hovered());
     let fill = if lift > 0.0 {
         let hovered = lit_hover(ui.visuals(), lit, true);
         let base = theme::over(lit, ui.visuals().panel_fill);
@@ -824,9 +947,9 @@ fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bo
     let icon = egui::Rect::from_center_size(egui::pos2(left + ICON / 2.0, rect.center().y), egui::vec2(ICON, ICON));
     let stroke = egui::Stroke::new(2.2, on_accent);
     let now = ui.input(|i| i.time);
-    match state {
-        Update::Idle if held => crate::ui::icons::menu_icon(painter, icon, MenuIcon::Copy, on_accent),
-        Update::Idle => {
+    match glyph {
+        Glyph::Copy => crate::ui::icons::menu_icon(painter, icon, MenuIcon::Copy, on_accent),
+        Glyph::Download => {
             // A download arrow over a base line.
             let (c, h) = (icon.center(), ICON / 2.0);
             painter.line_segment([c + egui::vec2(0.0, -h * 0.85), c + egui::vec2(0.0, h * 0.35)], stroke);
@@ -836,7 +959,7 @@ fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bo
             );
             painter.line_segment([c + egui::vec2(-h * 0.7, h * 0.85), c + egui::vec2(h * 0.7, h * 0.85)], stroke);
         }
-        Update::Busy { .. } => {
+        Glyph::Spinner => {
             // A three-quarter arc going round.
             let start = (now * std::f64::consts::TAU * 1.1) as f32;
             let r = ICON * 0.4;
@@ -849,7 +972,7 @@ fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bo
             painter.add(egui::Shape::line(points, stroke));
             ui.ctx().request_repaint();
         }
-        Update::Done { since } => {
+        Glyph::Check { since, then } => {
             let t = since.map_or(0.0, |since| ((now - since) / CHECK_DRAW).clamp(0.0, 1.0)) as f32;
             let t = egui::emath::easing::cubic_out(t);
             let c = icon.center();
@@ -858,18 +981,14 @@ fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bo
             painter.add(egui::Shape::line(partial_path(&points, t), egui::Stroke::new(2.6, on_accent)));
             if t < 1.0 {
                 ui.ctx().request_repaint();
-            } else if held {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(COPIED_FOR));
+            } else if let Some(then) = then {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(then));
             }
         }
     }
     painter.galley(egui::pos2(left + ICON + GAP, rect.center().y - text.size().y / 2.0), text, on_accent);
-    if matches!(state, Update::Done { since: None }) {
-        // The next frame stamps when the check starts.
-        ui.ctx().request_repaint();
-    }
     crate::ui::focus_ring(ui, &response);
-    idle_now && response.clicked()
+    clickable && response.clicked()
 }
 
 /// The first `t` (0 to 1) of the line through `points`, by length.
@@ -1710,6 +1829,20 @@ mod tests {
     }
 
     #[test]
+    fn clicking_install_over_starts_the_spinner_and_a_busy_button_takes_no_click() {
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let (ctx, shapes) = drawn(&mut screen);
+        let at = text_rect(&shapes, &over_label()).center();
+        assert_eq!(crate::ui::testing::click(&ctx, at, |ui| screen.show(ui)), None);
+        assert!(matches!(screen.update(), Update::Busy { sent: false, .. }), "{:?}", screen.update());
+        let busy = screen.update();
+        assert_eq!(crate::ui::testing::click(&ctx, at, |ui| screen.show(ui)), None);
+        assert_eq!(screen.update(), busy);
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
     fn a_first_install_leaves_the_update_button_alone() {
         let fake = not_installed_fake();
         let mut screen = SetupScreen::open(&fake);
@@ -1984,5 +2117,98 @@ mod tests {
         // The pair of buttons, not either label: each has its badge on its left.
         let pair = (uninstall.left() + back.right()) / 2.0;
         assert!((pair - switches).abs() < 1.5, "the buttons at {pair}, switches at {switches}");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod update {
+        use super::*;
+        use crate::setup::update::Status;
+
+        fn check(status: Status) -> UpdateCheck {
+            UpdateCheck { status, working: false, installs: true, held: false }
+        }
+
+        fn available() -> Status {
+            Status::Available { version: "9.0.0".into() }
+        }
+
+        fn shows(screen: &mut SetupScreen, text: &str) -> bool {
+            texts(screen).split('|').any(|t| t == text)
+        }
+
+        /// Clicks the text `label`; what the screen asked for.
+        fn click_on(screen: &mut SetupScreen, label: &str) -> Option<SetupEvent> {
+            let (ctx, shapes) = drawn(screen);
+            let at = text_rect(&shapes, label).center();
+            crate::ui::testing::click(&ctx, at, |ui| screen.show(ui))
+        }
+
+        #[test]
+        fn check_for_updates_is_offered_to_the_installed_copy_and_to_apts_only() {
+            for (fake, offered) in [(installed(true, Switches::INSTALL), true), (package_fake(), true), (installed(false, Switches::INSTALL), false), (not_installed_fake(), false)] {
+                let mut screen = SetupScreen::open(&fake);
+                screen.check = check(Status::Idle);
+                let origin = screen.origin().clone();
+                assert_eq!(shows(&mut screen, "Check for updates"), offered, "{origin:?}");
+            }
+        }
+
+        #[test]
+        fn the_update_button_says_where_the_update_stands_and_asks_for_the_next_step() {
+            let fake = installed(true, Switches::INSTALL);
+            let mut screen = SetupScreen::open(&fake);
+            screen.check = check(Status::Idle);
+            assert_eq!(click_on(&mut screen, "Check for updates"), Some(SetupEvent::CheckForUpdates));
+            screen.check = check(Status::UpToDate);
+            assert_eq!(click_on(&mut screen, "Lumen is up to date"), Some(SetupEvent::CheckForUpdates), "it can ask again");
+            screen.check = check(available());
+            assert_eq!(click_on(&mut screen, "Update to v9.0.0"), Some(SetupEvent::Update));
+            for (status, working, label) in [
+                (Status::Checking, false, "Checking…"),
+                (Status::Downloading { percent: 42 }, false, "Downloading… 42%"),
+                (Status::Installing, false, "Installing…"),
+                (Status::Ready, false, "Installing…"),
+                (Status::Ready, true, "Waiting for file operations to finish…"),
+            ] {
+                screen.check = UpdateCheck { status, working, installs: true, held: false };
+                assert_eq!(click_on(&mut screen, label), None, "{label}");
+            }
+        }
+
+        #[test]
+        fn a_called_off_restart_offers_to_restart_whatever_runs() {
+            let fake = installed(true, Switches::INSTALL);
+            let mut screen = SetupScreen::open(&fake);
+            for working in [false, true] {
+                screen.check = UpdateCheck { status: Status::Ready, working, installs: true, held: true };
+                assert_eq!(click_on(&mut screen, "Restart to update"), Some(SetupEvent::Restart), "working: {working}");
+            }
+            screen.check = UpdateCheck { status: available(), working: false, installs: true, held: true };
+            assert!(shows(&mut screen, "Update to v9.0.0"), "only a staged update is restarted into");
+        }
+
+        #[test]
+        fn a_newer_version_setup_does_not_install_offers_its_download_page() {
+            for (fake, installs) in [(package_fake(), true), (installed(true, Switches::INSTALL), false)] {
+                let mut screen = SetupScreen::open(&fake);
+                screen.check = UpdateCheck { status: available(), working: false, installs, held: false };
+                let shown = texts(&mut screen);
+                assert!(shown.contains("Lumen 9.0.0 is available.") && !shown.contains("Update to"), "{shown}");
+                assert_eq!(click_on(&mut screen, "Open the download page"), Some(SetupEvent::OpenDownloadPage));
+            }
+        }
+
+        #[test]
+        fn a_failure_is_a_note_and_a_new_try_clears_it() {
+            let fake = installed(true, Switches::INSTALL);
+            let mut screen = SetupScreen::open(&fake);
+            assert_eq!(screen.installed_dir(), Some(PathBuf::from("/home/me/.local/share/lumen")));
+            assert_eq!(SetupScreen::open(&installed(false, Switches::INSTALL)).installed_dir(), None);
+            screen.fail("Cannot check for updates: offline".into());
+            assert_eq!(screen.note(), Some(&Note::Failed("Cannot check for updates: offline".into())));
+            screen.handle(&fake, SetupEvent::CheckForUpdates);
+            assert_eq!(screen.note(), None);
+            assert!(fake.calls.borrow().is_empty(), "the machine is not touched");
+        }
     }
 }

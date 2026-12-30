@@ -127,6 +127,10 @@ Después de instalar o desinstalar se ejecutan, si existen, `update-desktop-data
 
 Tras cambiar asociaciones se llama a `SHChangeNotify(SHCNE_ASSOCCHANGED)`, y tras cambiar `Path`, a un `WM_SETTINGCHANGE` difundido con `SendMessageTimeoutW` (`BROADCAST_TIMEOUT_MS`). Ambas se omiten en las pruebas (`run_tools = false`).
 
+### Actualización (Linux, `src/setup/update.rs`)
+
+`<carpeta de instalación>/.lumen-update-<pid>-<n>/` (modo `0o700`, una carpeta por descarga) guarda mientras dura la actualización el `.tar.gz` descargado y el binario preparado (`lumen`, modo `0o755`). Se borra al terminar, ante cualquier fallo, al desinstalar y al cerrar; lo que dejó un proceso muerto lo borra la siguiente actualización.
+
 ## Retención
 
 El archivo `install` y los archivos escritos por Setup se conservan hasta que se desinstala (Uninstall los borra, menos los ajustes). Si la carpeta de instalación guarda otros archivos, `Uninstall` no la borra (`remove_dir` solo vacía). Los scripts de PowerShell no se guardan: van al portapapeles.

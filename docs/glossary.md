@@ -19,6 +19,7 @@ Los términos con los que Lumen nombra lo que hace, en orden alfabético. La col
 
 | Término | Significado | No confundir con | En el código | Documento |
 |---|---|---|---|---|
+| Actualización preparada (Staged) | El binario nuevo, ya verificado, junto al instalado y a la espera de cambiarse por él al reiniciar | Install this copy over, que instala la copia en marcha | `src/setup/update.rs:Staged`, `Updater` | [Lumen Setup](features/setup/README.md) |
 | Ajustes (Config) | Archivo de texto `key = value` con todo lo que Lumen recuerda entre ejecuciones: `~/.config/lumen/config` en Linux, `%APPDATA%\lumen\config` en Windows | Ubicación de ajustes, que es su ruta | `src/config.rs:Config` | [Opciones](features/options/README.md) |
 | Appearance | Lo que decide cómo se ve la interfaz: escala, espaciado, esquinas, animaciones, ayudas emergentes, familias de fuentes y disposición del inspector | Behavior, que decide cómo se comporta | `src/appearance.rs:Appearance` | [Opciones](features/options/README.md) |
 | Behavior | Lo que decide cómo se comporta la interfaz: desplazamiento, tecla de carácter, qué se abre al arrancar, pestaña nueva, idioma, extensiones y archivos de sistema | Appearance | `src/behavior.rs:Behavior` | [Opciones](features/options/README.md) |

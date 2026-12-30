@@ -92,6 +92,37 @@ Rutas de fallo, en el orden en que se evalúan (`Linux::install`):
 
 Después de un fallo, `SetupScreen` vuelve a leer la máquina; si seguía `NotInstalled`, conserva lo escrito y los interruptores elegidos.
 
+## Actualizar desde GitHub (Linux)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor P as Persona
+    participant A as LumenApp
+    participant U as Updater
+    participant G as GitHub
+    participant N as Lumen nuevo
+    P->>A: Check for updates
+    A->>U: check
+    U->>G: GET releases/latest (hilo aparte)
+    G-->>U: etiqueta, archivo y digest
+    U-->>A: Update to vX
+    P->>A: Update to vX
+    A->>U: download (carpeta instalada)
+    U->>G: GET del .tar.gz (hilo aparte)
+    U->>U: SHA-256, tar, preparar el binario, comprobar que arranca (--version)
+    U-->>A: Ready
+    A->>A: esperar a que no haya copias ni movimientos
+    A->>U: swap (renombrar sobre el instalado)
+    A->>A: cerrar y guardar la sesion
+    A->>N: lumen --updated
+    N->>N: after_update: install con los interruptores actuales
+```
+
+Cualquier fallo de la actualización deja el binario como estaba, borra lo descargado, se muestra como nota en Setup y el botón vuelve a poder pulsarse.
+
+Si lo que falla es una operación con archivos mientras la actualización está en marcha, el reinicio automático se anula (`LumenApp::hold_restart`): el error se muestra como siempre, un aviso dice que la actualización espera en Lumen Setup y el botón pasa a «Restart to update», que sigue esperando a que no quede trabajo. Una pegada que espera la lista de otra aplicación también cuenta como trabajo.
+
 ## Modificar los interruptores
 
 ```mermaid

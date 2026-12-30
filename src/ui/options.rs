@@ -61,6 +61,8 @@ enum Opt {
     ReverseScroll,
     CharKey,
     Startup,
+    /// Linux only: one look for a newer release at start.
+    CheckUpdates,
     NewTab,
     CompactPaths,
     Breadcrumbs,
@@ -94,7 +96,7 @@ enum Control {
 }
 
 /// The behavior rows, after the color schemes and the appearance options.
-const BEHAVIOR: [Opt; 10] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::NewTab, Opt::CompactPaths, Opt::Breadcrumbs, Opt::Extensions, Opt::SystemFiles, Opt::Shortcuts];
+const BEHAVIOR: [Opt; 11] = [Opt::Overscroll, Opt::ReverseScroll, Opt::CharKey, Opt::Startup, Opt::CheckUpdates, Opt::NewTab, Opt::CompactPaths, Opt::Breadcrumbs, Opt::Extensions, Opt::SystemFiles, Opt::Shortcuts];
 
 impl Opt {
     fn label(self) -> &'static str {
@@ -119,6 +121,7 @@ impl Opt {
             Opt::ReverseScroll => tr!("Reverse Scroll Direction"),
             Opt::CharKey => tr!("Character Key Action"),
             Opt::Startup => tr!("Load On Startup"),
+            Opt::CheckUpdates => tr!("Check for updates on startup"),
             Opt::NewTab => tr!("New Tab Show"),
             Opt::CompactPaths => tr!("Display Compact Paths"),
             Opt::Breadcrumbs => tr!("Display Path Breadcrumbs"),
@@ -150,6 +153,7 @@ impl Opt {
             Opt::ReverseScroll => &["scroll", "wheel", "invert", "natural", "desplazar", "rueda", "invertir"],
             Opt::CharKey => &["key", "letter", "type", "filter", "hotkey", "jump", "tecla", "letra", "escribir", "filtro", "atajo", "saltar"],
             Opt::Startup => &["start", "startup", "launch", "session", "open", "inicio", "iniciar", "sesión", "abrir"],
+            Opt::CheckUpdates => &["update", "upgrade", "version", "release", "startup", "github", "actualizar", "actualizaciones", "versión", "inicio"],
             Opt::NewTab => &["tab", "open", "root", "home", "pestaña", "abrir", "raíz", "personal"],
             Opt::CompactPaths => &["path", "address", "compact", "short", "trim", "home", "ruta", "dirección", "compacta", "corta", "recortar"],
             Opt::Breadcrumbs => &["path", "address", "breadcrumb", "crumb", "visited", "subfolder", "ruta", "dirección", "migas", "visitadas", "subcarpeta"],
@@ -181,6 +185,7 @@ impl Opt {
             Opt::ReverseScroll => tr!("Reverses the scroll direction in scrollable views."),
             Opt::CharKey => tr!("Determines the action when you press raw character keys without modifiers."),
             Opt::Startup => tr!("Previous session or location to load on startup."),
+            Opt::CheckUpdates => tr!("Asks GitHub once when Lumen starts whether there is a newer version."),
             Opt::NewTab => tr!("Location to open in a new tab."),
             Opt::CompactPaths => tr!("Trim paths from the first recognized folder."),
             Opt::Breadcrumbs => tr!("Show previously visited subfolders in the address bar."),
@@ -204,6 +209,7 @@ impl Opt {
             Opt::Breadcrumbs => Some(prefs.behavior.path_breadcrumbs),
             Opt::Extensions => Some(prefs.behavior.show_extensions),
             Opt::SystemFiles => Some(prefs.behavior.show_system),
+            Opt::CheckUpdates => Some(prefs.behavior.check_updates),
             _ => None,
         }
     }
@@ -221,6 +227,7 @@ impl Opt {
             Opt::Breadcrumbs => prefs.behavior.path_breadcrumbs = !prefs.behavior.path_breadcrumbs,
             Opt::Extensions => prefs.behavior.show_extensions = !prefs.behavior.show_extensions,
             Opt::SystemFiles => prefs.behavior.show_system = !prefs.behavior.show_system,
+            Opt::CheckUpdates => prefs.behavior.check_updates = !prefs.behavior.check_updates,
             _ => {}
         }
     }
@@ -251,7 +258,7 @@ impl Opt {
                 all.into_iter().map(Choice::Startup).collect()
             }
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles | Opt::Shortcuts => Vec::new(),
-            Opt::CompactPaths | Opt::Breadcrumbs => Vec::new(),
+            Opt::CompactPaths | Opt::Breadcrumbs | Opt::CheckUpdates => Vec::new(),
             Opt::Font | Opt::InspectorFont | Opt::Backdrop => Vec::new(),
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => Vec::new(),
         }
@@ -346,7 +353,7 @@ impl Opt {
             Opt::InspectorLayout => Some(Choice::Layout(prefs.appearance.inspector_layout)),
             Opt::Motion => Some(Choice::Motion(prefs.appearance.backdrop_motion)),
             Opt::System | Opt::Overscroll | Opt::ReverseScroll | Opt::Extensions | Opt::SystemFiles | Opt::Shortcuts => None,
-            Opt::CompactPaths | Opt::Breadcrumbs => None,
+            Opt::CompactPaths | Opt::Breadcrumbs | Opt::CheckUpdates => None,
             Opt::Font | Opt::InspectorFont | Opt::Backdrop => None,
             Opt::FontSize | Opt::InspectorFontSize | Opt::Spacing | Opt::Animations | Opt::RoundCorners | Opt::Tooltips => None,
         }
@@ -403,6 +410,7 @@ impl Opt {
             Opt::Breadcrumbs => behavior.path_breadcrumbs = default.behavior.path_breadcrumbs,
             Opt::Extensions => behavior.show_extensions = default.behavior.show_extensions,
             Opt::SystemFiles => behavior.show_system = default.behavior.show_system,
+            Opt::CheckUpdates => behavior.check_updates = default.behavior.check_updates,
             // Its page restores them, in their own file.
             Opt::Shortcuts => {}
         }
@@ -481,6 +489,7 @@ fn listed(prefs: &Prefs, search: &str, windows: bool) -> Vec<Opt> {
         .chain(BEHAVIOR.iter())
         .copied()
         .filter(|opt| *opt != Opt::SystemFiles || windows)
+        .filter(|opt| *opt != Opt::CheckUpdates || !windows)
         .filter(|opt| words.iter().all(|w| opt.label().to_lowercase().contains(w) || opt.aliases().iter().any(|a| a.contains(w))))
         .collect()
 }
@@ -1415,7 +1424,7 @@ mod tests {
 
     /// The window has more rows than the usual test screen shows: on a screen
     /// this tall they all paint, so the rows can be read where they are.
-    const SCREEN: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 1300.0));
+    const SCREEN: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 1400.0));
 
     type Texts = Vec<(String, egui::Rect)>;
 
@@ -2551,6 +2560,32 @@ mod tests {
             let rows = window.step(vec![]);
             assert!(painted(&rows, SYSTEM_FILES), "{search}");
         }
+    }
+
+    #[test]
+    fn check_for_updates_on_startup_is_off_by_default_and_flips_and_resets_but_not_on_windows() {
+        const ROW: &str = "Check for updates on startup";
+        const ABOUT: &str = "Asks GitHub once when Lumen starts whether there is a newer version.";
+        assert!(!Behavior::default().check_updates, "off by default");
+        for search in ["update", "version", "actualizaciones"] {
+            let mut window = Window::opened(Behavior::default());
+            window.step(vec![Event::Text(search.into())]);
+            let rows = window.step(vec![]);
+            assert!(painted(&rows, ROW), "{search}");
+            let mut windows = Window::on(Behavior::default(), true);
+            windows.step(vec![Event::Text(search.into())]);
+            let rows = windows.step(vec![]);
+            assert!(!painted(&rows, ROW), "{search}: Linux only");
+        }
+        let mut window = Window::opened(Behavior::default());
+        window.step(vec![Event::Text("for updates".into())]);
+        let shown = window.step(vec![]);
+        at(&shown, ROW);
+        at(&shown, ABOUT);
+        window.click_on(ROW);
+        assert!(window.behavior.check_updates);
+        let rows = window.click_on(RESET);
+        assert!(!window.behavior.check_updates && !painted(&rows, RESET));
     }
 
     #[test]

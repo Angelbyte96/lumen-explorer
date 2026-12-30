@@ -5,6 +5,7 @@ sources:
   - src/setup/mod.rs
   - src/setup/linux.rs
   - src/setup/windows.rs
+  - src/setup/update.rs
   - src/ui/setup_view.rs
   - src/file_manager1.rs
   - src/open_here.rs
@@ -26,6 +27,7 @@ Quién la usa: cualquier persona que acaba de descargar Lumen, o que quiere camb
 - Instalar Lumen en una carpeta propia (Linux: `~/.local/share/lumen`; Windows: `%LOCALAPPDATA%\Lumen`) y elegir los interruptores iniciales.
 - Cambiar los cuatro interruptores de una instalación ya hecha (**Modify**): acceso en el escritorio, valor por defecto para carpetas, entradas de clic derecho y `PATH`.
 - Actualizar: abrir una copia más nueva estando otra instalada y pulsar «Install this copy (vX) over vY».
+- Linux, copia instalada: **Check for updates** busca un Release más nuevo, **Update to vX** lo descarga, lo verifica y reinicia Lumen. Con el `.deb` solo se ofrece la página de descarga ([ADR 0005](../../adr/0005-linux-self-update-from-github-releases.md)).
 - Desinstalar (los ajustes —marcadores, pestañas— se conservan).
 - Windows, mientras el `.exe` no esté firmado: **copiar un script de PowerShell** que hace lo que Install o Modify harían ([ADR 0003](../../adr/0003-windows-setup-emits-powershell-script.md)).
 - Instalación empaquetada (`.deb`): solo cambia los interruptores; el binario es de `apt`.
@@ -81,6 +83,7 @@ flowchart TB
 | `Linux` | Todo en la carpeta personal: binario, entrada de menú e iconos, acceso en el escritorio, `mimeapps.list` y servicio D-Bus, script de Nautilus, enlace en `~/.local/bin`. Detecta la instalación de `apt` (`/usr/` pero no `/usr/local/`). | `src/setup/linux.rs:Linux`, `packaged`, `set_desktop_shortcut`, `set_default`, `set_right_click`, `set_path` |
 | `Windows` | Todo en HKCU y carpetas del usuario: `lumen.exe`, acceso en el Menú Inicio, entrada de «Aplicaciones y características», acceso en el Escritorio, verbo por defecto de carpetas y unidades, Win+E, verbo de clic derecho, `Path` de usuario. Genera los scripts de PowerShell. | `src/setup/windows.rs:Windows`, `set_default`, `set_right_click`, `set_path`, `install_script`, `apply_script`, `switch_steps` |
 | `INSTALL_HELD` | Vale `cfg!(windows)`: retiene Install y Modify hasta que el `.exe` esté firmado. | `src/setup/mod.rs:INSTALL_HELD` |
+| `update` (solo Linux) | Pregunta a GitHub por un Release más nuevo, lo descarga, comprueba su SHA-256, prepara el binario junto al instalado y lo cambia. `Updater` guarda el estado mientras viva la ventana, así que salir de Setup no pierde ni repite nada. | `src/setup/update.rs:check`, `download`, `Staged`, `Updater`, `Status`; `src/app.rs:restart_when_free`, `after_update`, `check_at_start`, `start_updated` |
 | `file_manager1` | Servicio `org.freedesktop.FileManager1` (`ShowFolders`, `ShowItems`, `ShowItemProperties`) que lanza una ventana de Lumen por carpeta y sale tras 10 s sin llamadas. | `src/file_manager1.rs:serve`, `FileManager1`, `show_folders`, `show_items`, `Launch` |
 | `open_here` | «Open Console» y «Open File Explorer» del menú de carpeta: nunca Lumen. En Linux, el primer gestor para carpetas que no sea `lumen.desktop`; en Windows, el verbo `explore` del shell. | `src/open_here.rs:open_console`, `open_file_manager`, `file_manager` |
 | `install-desktop.sh` | Camino de desarrollo en Linux: compila e instala el binario en `~/.local/bin`, la entrada de menú y los iconos. No usa `Setup` ni escribe el archivo `install`. | `scripts/install-desktop.sh`, probado por `scripts/test-install.sh` |

@@ -30,6 +30,10 @@ status: current
 3. El workflow "Release" valida el tag con `scripts/check-release-tag.sh` y `scripts/check-annotated-tag.sh`, prueba y compila en Windows y en Ubuntu 24.04, construye `.exe`, `.deb` y `.tar.gz`, y solo si ambos jobs terminan crea el Release con notas generadas y un enlace a la política de firma (`publish` en `release.yml`).
 4. Para ensayar sin publicar, lanza "Release" a mano desde la pestaña Actions: construye los archivos como artefactos y no publica nada, ni siquiera sobre un tag (`if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')`).
 
+## Lo que la actualización de Lumen espera del Release
+
+Las copias instaladas en Linux se actualizan solas desde el último Release ([ADR 0005](../adr/0005-linux-self-update-from-github-releases.md)). No cambies sin más: la etiqueta `vX.Y.Z`; el nombre `lumen-vX.Y.Z-linux-x86_64.tar.gz`; que contenga `lumen/lumen` como archivo regular; que pese menos de 64 MiB; y que el Release no sea borrador ni preliminar. GitHub calcula solo el `digest` de cada archivo.
+
 ## Verificar
 
 - El Release aparece en GitHub con tres archivos: `lumen-<tag>-windows-x86_64.exe`, `lumen_<versión>_amd64.deb` y `lumen-<tag>-linux-x86_64.tar.gz` (nótese que el `.deb` lleva la versión sin `v`, los otros dos el tag con `v`: `release.yml`, pasos "Name the .exe", "Build the .deb" y "Pack the binary").
@@ -53,7 +57,7 @@ Para quien ya instaló una versión mala:
 | `.exe` portátil | Ejecutar la versión anterior desde su carpeta; no instala nada por sí solo | `README.md`: "Download" |
 | Instalada con el script de PowerShell (Windows) | Desinstalar desde Setup (Configuración ▸ Aplicaciones abre `--setup`) | `src/setup/windows.rs:uninstall` |
 
-Los ajustes sobreviven a una desinstalación ([config.md](config.md)). Lumen no tiene actualización automática ni comprobación de versiones nuevas (`README.md`: "Code signing policy"), así que revertir es siempre una acción de la persona usuaria.
+Los ajustes sobreviven a una desinstalación ([config.md](config.md)). Lumen no se actualiza sin que la persona lo pida, y solo ofrece versiones mayores que la propia: revertir es siempre una acción de la persona usuaria, y una versión mala se arregla publicando la siguiente, que el botón «Check for updates» ya ofrece. En Linux, la versión anterior se puede instalar encima con «Install this copy over».
 
 > Inferred: `Config::parse` ignora las claves que no conoce, así que una versión anterior abre los ajustes de una posterior; pero `Config::to_text` solo escribe las claves que conoce, por lo que al guardar descartaría las nuevas. Conviene confirmarlo antes de recomendar la reversión entre versiones lejanas.
 
