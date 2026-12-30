@@ -79,7 +79,10 @@ $launched = Wait-Until { (Lumen-Installed).Count -gt 0 } 60
 Start-Sleep 3
 Shot i3-folder-open
 Check 'Opening a folder launches the installed Lumen' $launched
-Get-Process lumen -ErrorAction Ignore | Stop-Process
+# Until it is really gone, its DLLs cannot be deleted.
+$open = @(Get-Process lumen -ErrorAction Ignore)
+$open | Stop-Process
+$open | ForEach-Object { $_.WaitForExit() }
 Get-ChildItem "$app\*.dll" -ErrorAction Ignore | Remove-Item -Force
 
 # Installed again over itself: nothing doubles.
