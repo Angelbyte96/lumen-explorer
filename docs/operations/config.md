@@ -33,6 +33,7 @@ Lumen no usa servidor ni secretos. Se configura con tres cosas: banderas de lín
 | `--restore` | Reabre las pestañas de la última ventana cerrada; es la bandera de la entrada de menú (`Exec=lumen --restore %f`) | `src/app.rs:RESTORE`, `assets/lumen.desktop` |
 | `--select=NOMBRE` | Abre la carpeta indicada con esa entrada seleccionada; la usa el servicio FileManager1 | `src/app.rs:SELECT`, `selected_at_start` |
 | `--setup` | Abre la pantalla de Lumen Setup; es lo que ejecuta el botón "Desinstalar" de Windows | `src/app.rs:wants_setup` |
+| `--version` | Escribe `lumen <versión>` y sale. La actualización se lo pregunta al binario descargado antes de instalarlo: su salida no puede cambiar | `src/main.rs:VERSION_FLAG`, `src/setup/update.rs:starts` |
 | `--updated` | Solo Linux: la pone Lumen al reiniciarse tras actualizarse. Reabre todas las pestañas sea cual sea «Load On Startup», rehace la entrada de menú, los iconos y el registro `install`, y avisa de la versión | `src/app.rs:UPDATED`, `after_update` |
 | `--file-manager1` (solo Linux) | Arranca sin ventana propia como servicio D-Bus `org.freedesktop.FileManager1`; sale tras 10 s sin llamadas | `src/main.rs:main`, `src/file_manager1.rs:FLAG`, `serve` |
 | `--lumen-internal-draw-svg <ruta> <lado>` | Uso interno: dibuja un SVG y escribe los píxeles por stdout. No es para uso manual | `src/main.rs:main`, `src/fs/svg.rs:HELPER_FLAG`, `helper` |

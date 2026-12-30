@@ -148,6 +148,26 @@ impl Staged {
     }
 }
 
+/// How long the new binary has to say its version.
+const START: Duration = Duration::from_secs(10);
+
+/// Whether the downloaded `binary` starts on this system (a missing library,
+/// an older glibc) and is `version`: asked before it replaces one that does.
+fn starts(binary: &Path, version: &str) -> Result<(), String> {
+    use crate::fs::preview::{RunError, run_for};
+    // Just written: a program starting meanwhile may still hold it open.
+    for _ in 0..5 {
+        let mut command = Command::new(binary);
+        command.arg(crate::VERSION_FLAG);
+        match run_for(command, START) {
+            Ok(said) if String::from_utf8_lossy(&said).trim() == format!("lumen {version}") => return Ok(()),
+            Err(RunError::Failed) => std::thread::sleep(Duration::from_millis(20)),
+            _ => break,
+        }
+    }
+    Err(tr!("Lumen {0} does not start on this system: nothing was installed", version))
+}
+
 /// Which file `path` leads to.
 fn identity(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
@@ -369,6 +389,9 @@ pub struct Updater {
     /// installed one is another, a second window or an install put it there,
     /// maybe a newer version than the one staged.
     running_exe: Option<PathBuf>,
+    /// Whether a download has to start before it is offered; off under test,
+    /// where the binaries are plain text.
+    try_it: bool,
     open: Open,
     /// Lumen can put the new version in place itself: the releases are x86_64.
     pub installs: bool,
@@ -387,7 +410,7 @@ impl Updater {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let net: Arc<dyn Net> = if cfg!(test) { Arc::new(NoNet) } else { Arc::new(Https::new()) };
         // Still the binary this window started from, however its path changed since.
-        Self { running_exe: Some("/proc/self/exe".into()), ..Self::with(net, env!("CARGO_PKG_VERSION"), wake) }
+        Self { running_exe: Some("/proc/self/exe".into()), try_it: true, ..Self::with(net, env!("CARGO_PKG_VERSION"), wake) }
     }
 
     pub fn with(net: Arc<dyn Net>, running: &str, wake: impl Fn() + Send + Sync + 'static) -> Self {
@@ -396,6 +419,7 @@ impl Updater {
             wake: Arc::new(wake),
             running: running.to_owned(),
             running_exe: None,
+            try_it: false,
             open: Box::new(|url| {
                 if cfg!(test) {
                     return Ok(());
@@ -445,12 +469,13 @@ impl Updater {
         self.dir = Some(dir.to_path_buf());
         let (tx, rx) = channel();
         self.inbox = Some(rx);
-        let (net, dir, wake) = (self.net.clone(), dir.to_path_buf(), self.wake.clone());
+        let (net, dir, wake, try_it) = (self.net.clone(), dir.to_path_buf(), self.wake.clone(), self.try_it);
         std::thread::spawn(move || {
             let result = download(net.as_ref(), &release, &dir, &mut |step| {
                 let _ = tx.send(Message::Step(step));
                 wake();
-            });
+            })
+            .and_then(|staged| if try_it { starts(&staged.binary, &release.version).map(|()| staged) } else { Ok(staged) });
             // Cancelled meanwhile: what was staged is dropped with the message.
             let _ = tx.send(Message::Downloaded(result));
             wake();
@@ -992,6 +1017,34 @@ pub(crate) mod tests {
         settle(&mut updater);
         assert_eq!(updater.take_error().as_deref(), Some("Cannot check for updates: no network under test"));
         assert_eq!(updater.running_exe.as_deref(), Some(Path::new("/proc/self/exe")), "what the swap may replace");
+    }
+
+    #[test]
+    fn a_download_that_does_not_start_or_is_another_version_is_not_offered() {
+        for (name, script, ready) in [
+            ("update-starts", "#!/bin/sh\n[ \"$1\" = --version ] && echo 'lumen 9.0.0'\n", true),
+            ("update-other-version", "#!/bin/sh\necho 'lumen 8.0.0'\n", false),
+            ("update-not-runnable", "not a program", false),
+            ("update-no-library", "#!/no/such/interpreter\n", false),
+        ] {
+            let dir = install_dir(name);
+            let archive = pack(&format!("{name}-pack"), |pack| std::fs::write(pack.join("lumen/lumen"), script).unwrap());
+            let (mut updater, _) = updater(offering(&archive, Some(&digest(&archive))));
+            updater.try_it = true;
+            updater.check(false);
+            settle(&mut updater);
+            updater.download(&dir);
+            settle(&mut updater);
+            if ready {
+                assert_eq!((updater.status(), updater.error()), (&Status::Ready, None), "{name}");
+                updater.cancel();
+            } else {
+                assert_eq!(updater.error(), Some("Lumen 9.0.0 does not start on this system: nothing was installed"), "{name}");
+                assert_eq!(updater.status(), &Status::Available { version: "9.0.0".into() }, "{name}");
+            }
+            untouched(&dir);
+        }
+        assert!(Updater::new(|| {}).try_it);
     }
 
     #[test]

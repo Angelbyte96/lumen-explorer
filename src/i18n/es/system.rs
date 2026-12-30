@@ -144,6 +144,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("No console found", "No se encontró ninguna consola"),
     ("Cannot open {0} in File Explorer: {1}", "No se puede abrir {0} en el Explorador de archivos: {1}"),
     ("{0} is another file: choose another folder or remove it", "{0} es otro archivo: elige otra carpeta o quítalo"),
+    ("Lumen {0} does not start on this system: nothing was installed", "Lumen {0} no arranca en este sistema: no se instaló nada"),
     ("Lumen cannot start from a path holding \" ` $ \\ or %: {0}", "Lumen no puede iniciarse desde una ruta que contenga \" ` $ \\ o %: {0}"),
     ("A folder with a ; in its name cannot be on the PATH: {0}", "Una carpeta con un ; en su nombre no puede estar en el PATH: {0}"),
     ("Cannot move {0} out of its folder: {1}. Delete it after closing Lumen.", "No se puede sacar {0} de su carpeta: {1}. Elimínalo después de cerrar Lumen."),

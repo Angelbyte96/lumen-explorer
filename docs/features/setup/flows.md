@@ -110,7 +110,7 @@ sequenceDiagram
     P->>A: Update to vX
     A->>U: download (carpeta instalada)
     U->>G: GET del .tar.gz (hilo aparte)
-    U->>U: SHA-256, tar, preparar el binario
+    U->>U: SHA-256, tar, preparar el binario, comprobar que arranca (--version)
     U-->>A: Ready
     A->>A: esperar a que no haya copias ni movimientos
     A->>U: swap (renombrar sobre el instalado)

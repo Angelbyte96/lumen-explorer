@@ -28,6 +28,7 @@ Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «I
 - Solo cuenta una versión estable mayor (comparación numérica `x.y.z`).
 - La descarga debe venir de la dirección del propio repositorio, por HTTPS también tras redirecciones, pesar como máximo 64 MiB y coincidir con el SHA-256 (`digest`) que da la API. Sin `digest` no se instala nada.
 - Del archivo solo se toma `lumen/lumen`, un archivo regular y no vacío, con el `tar` del sistema.
+- Antes de ofrecerlo, Lumen ejecuta el binario nuevo con `--version` y exige `lumen <versión>`: uno que no arranca en ese sistema (una biblioteca que falta, una glibc más vieja) no reemplaza al que funciona. La salida de `--version` queda como contrato entre versiones.
 - El binario nuevo se prepara junto al instalado y se renombra sobre él justo antes de reiniciar, cuando no queda ninguna copia ni movimiento en marcha. Lumen guarda la sesión, se cierra y arranca la ruta instalada con `--updated`.
 - Si una operación con archivos falla mientras la actualización está en marcha, Lumen no se reinicia solo: el botón pasa a «Restart to update» y lo decide la persona.
 - Solo se reemplaza el binario que la ventana está ejecutando; si otro lo cambió, se pide reabrir Lumen.

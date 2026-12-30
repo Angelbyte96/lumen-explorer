@@ -56,11 +56,19 @@ mod windows_drop;
 
 use eframe::egui;
 
+/// Prints the version and leaves: the update button asks a downloaded Lumen
+/// this before installing it, so what it prints cannot change.
+const VERSION_FLAG: &str = "--version";
+
 fn main() -> eframe::Result {
     // Started by Lumen itself to draw one SVG file, out of the app's process.
     let raw = std::env::args_os().skip(1).collect::<Vec<_>>();
     if raw.first().is_some_and(|flag| flag == fs::svg::HELPER_FLAG) {
         std::process::exit(fs::svg::helper(&raw[1..]));
+    }
+    if raw.len() == 1 && raw[0] == VERSION_FLAG {
+        println!("lumen {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
     }
     let config_home = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);

@@ -113,7 +113,7 @@ On Linux the installed copy updates itself: in its Setup, **Check for updates**
 asks GitHub for the latest release, and only when you press it. When there is
 a newer stable version the button becomes **Update to vX**: pressing it
 downloads the release's `.tar.gz` (with its percent), checks it against the
-SHA-256 GitHub gives for it, puts the new binary in place and starts Lumen
+SHA-256 GitHub gives for it, checks that it starts, puts the new binary in place and starts Lumen
 again with every tab, saying "Lumen was updated to X". A copy or move still
 running is finished first; the button says it is waiting. If a file operation
 fails meanwhile, Lumen does not restart by itself: the error shows as usual, a
