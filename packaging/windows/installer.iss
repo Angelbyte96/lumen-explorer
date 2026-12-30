@@ -605,13 +605,14 @@ procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String; con
 var Folder, Item, Link, Shown: Variant; Target, Icon: String; Ours: Boolean;
 begin
   // WScript.Shell also reads a shortcut that cannot be written, but it loses the
-  // letters outside the PC's own code page: then its name is all there is.
+  // letters outside the PC's own code page (a ? takes their place): then its
+  // name is all there is.
   Ours := NamesLumen(Name);
   try
     Shown := Script.CreateShortcut(Dir + '\' + Name);
     Icon := Shown.IconLocation;
     Target := Shown.TargetPath;
-    Ours := Ours or IsOldExe(Target);
+    Ours := IsOldExe(Target) or (Ours and (Pos('?', Target) > 0));
   except
     Icon := '';
   end;
