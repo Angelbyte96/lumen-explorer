@@ -187,6 +187,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Lumen's uninstaller is open.", "El desinstalador de Lumen está abierto."),
     ("On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it.", "En Windows, Lumen se instala con su instalador: descarga el archivo que termina en -setup.exe y ejecútalo."),
     ("To update Lumen or change these switches, run its installer again.", "Para actualizar Lumen o cambiar estos interruptores, vuelve a ejecutar su instalador."),
+    ("To change these switches, run its installer again.", "Para cambiar estos interruptores, vuelve a ejecutar su instalador."),
     ("Uninstall", "Desinstalar"),
     ("Cancel", "Cancelar"),
     ("Lumen was installed with apt. To uninstall it, run:", "Lumen se instaló con apt. Para desinstalarlo, ejecuta:"),
