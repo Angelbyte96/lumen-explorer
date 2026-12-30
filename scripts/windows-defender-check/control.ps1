@@ -6,6 +6,13 @@ param([double]$Minutes = 20)
 . $PSScriptRoot\..\windows-ui-check\lib.ps1
 . $PSScriptRoot\defender.ps1
 Add-Type -Namespace U -Name B -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);'
+# Lumen works on while its window waits: a step is done when it leaves its file.
+function Wait-File($file, $shot) {
+  $limit = (Get-Date).AddSeconds(60)
+  while (!(Test-Path $file) -and (Get-Date) -lt $limit) { Start-Sleep 1 }
+  Start-Sleep 3; Shot $shot
+  if (!(Test-Path $file)) { throw "No $file after a minute: see $shot.png" }
+}
 Enable-Defender
 
 # As a browser leaves a download. The variable is the user's "Run anyway".
@@ -20,15 +27,12 @@ try {
   Set-Content $download -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=https://github.com/"
   $p = Open-Exe $download '--setup' ''
   Shot c1-setup
-  # Install is centered, somewhere under the switches.
-  for ($y = 400; $y -le 600 -and !(Test-Path "$dir\lumen.exe"); $y += 12) { Click 480 $y }
-  Shot c2-installed
-  if (!(Test-Path "$env:APPDATA\lumen\install")) { throw 'Install was not pressed, or failed: see c2-installed.png' }
+  # Install; the record is the last file it writes, before the switches.
+  Click 480 466; Wait-File "$env:APPDATA\lumen\install" c2-installed
   Note "It installed itself in $dir"
   # The desktop shortcut's switch, then Modify.
-  Click 462 384; Click 480 471; Shot c2-shortcut
   $link = "$([Environment]::GetFolderPath('Desktop'))\Lumen.lnk"
-  if (!(Test-Path $link)) { throw 'No desktop shortcut: see c2-shortcut.png' }
+  Click 462 384; Click 480 471; Wait-File $link c2-shortcut
   Stop-Process $p; $p.WaitForExit()
 
   # Used as its owner did: both shortcuts, opening a folder, Win+E.
@@ -42,6 +46,8 @@ try {
   Note "Running from: $((Get-Process lumen -ErrorAction Ignore).Path -join ' | ')"
 } catch { $steps = $_; Note "The steps stopped: $_" }
 
+# A control that stopped halfway proves nothing, unless Defender is what stopped it.
+if ($steps) { $Minutes = [Math]::Min($Minutes, 3) }
 $found = @(Watch-Defender $Minutes @($download, "$dir\lumen.exe"))
 Shot c4-end
 if (!(Get-LumenDetection)) {
