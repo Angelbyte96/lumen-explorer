@@ -61,7 +61,7 @@ function Enable-Defender {
 
 # What Defender has said about Lumen, one line for each detection.
 function Get-LumenDetection {
-  Get-MpThreatDetection | Where-Object { "$($_.Resources) $($_.ProcessName)" -like '*lumen*' } | ForEach-Object {
+  Get-MpThreatDetection | Where-Object { "$($_.Resources) $($_.ProcessName)" -match 'lumen\.(exe|lnk)' } | ForEach-Object {
     $id = $_.ThreatID
     "$((Get-MpThreat | Where-Object ThreatID -eq $id).ThreatName) ($id) at $($_.InitialDetectionTime): $($_.Resources -join ' | ')"
   }

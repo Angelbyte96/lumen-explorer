@@ -29,11 +29,17 @@ jobs:
   control:
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # published: v0.7.0 as released, an .exe Microsoft has had time to know.
+        # fresh: the code quarantined on 2026-10-27, built now: an .exe never seen.
+        control: [published, fresh]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Get Mesa and Lumen v0.7.0
+      - name: Get Mesa
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,15 +47,41 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           mkdir C:\t\control, C:\t\mesa, C:\t\out | Out-Null
-          gh release download v0.7.0 -p '*windows*.exe' -O C:\t\control\lumen.exe
-          $hash = (Get-FileHash C:\t\control\lumen.exe).Hash
-          if ($hash -ne '34505c75b0ef7e9b7ea90f663df6a58eb4ecc88c4feddd81b57eefda1e197c2a') { throw "v0.7.0 has another hash: $hash" }
           $file = "mesa3d-$env:MESA-release-msvc.7z"
           gh release download $env:MESA -R pal1000/mesa-dist-win -p $file -D C:\t\mesa
           $hash = (Get-FileHash "C:\t\mesa\$file").Hash
           if ($hash -ne $env:MESA_SHA256) { throw "$file has another hash: $hash" }
           7z x "C:\t\mesa\$file" -oC:\t\mesa\x | Out-Null
-      - name: Install v0.7.0 with Defender on
+      - name: Get Lumen v0.7.0
+        if: matrix.control == 'published'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          gh release download v0.7.0 -p '*windows*.exe' -O C:\t\control\lumen.exe
+          $hash = (Get-FileHash C:\t\control\lumen.exe).Hash
+          if ($hash -ne '34505c75b0ef7e9b7ea90f663df6a58eb4ecc88c4feddd81b57eefda1e197c2a') { throw "v0.7.0 has another hash: $hash" }
+      - uses: actions/checkout@v5
+        if: matrix.control == 'fresh'
+        with:
+          ref: abaf2c568ad0e2c26f92e356d88b6e33433c804e
+          path: old
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.control == 'fresh'
+      - name: Build the Lumen that was quarantined
+        if: matrix.control == 'fresh'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --locked --manifest-path old\Cargo.toml
+          Move-Item old\target\release\lumen.exe C:\t\control\lumen.exe
+          # No other copy for Defender to find.
+          Remove-Item -Recurse -Force old
+      - name: Install it with Defender on
         shell: pwsh
         env:
           MINUTES: ${{ inputs.minutes || 20 }}
@@ -57,5 +89,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-defender-control
+          name: windows-defender-control-${{ matrix.control }}
           path: C:\t\out
