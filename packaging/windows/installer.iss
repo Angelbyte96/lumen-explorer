@@ -90,6 +90,8 @@ en.ForeignExe=This file is not from a Lumen installation, and installing here wo
 es.ForeignExe=Este archivo no es de una instalación de Lumen, y al instalar aquí se reemplazaría:%n%n%1%n%nElige otra carpeta.
 en.StillOpen=Lumen is still open. Close all its windows and press Retry.%n%nNothing has been removed yet.
 es.StillOpen=Lumen sigue abierto. Cierra todas sus ventanas y pulsa Reintentar.%n%nTodavía no se ha quitado nada.
+en.OldShortcuts=These shortcuts could not be changed and still start the previous Lumen, which is gone. Delete them and create them again:%n%1
+es.OldShortcuts=Estos accesos directos no se pudieron cambiar y siguen abriendo el Lumen anterior, que ya no está. Elimínalos y créalos de nuevo:%n%1
 
 [Tasks]
 ; What Lumen Setup's switch list wrote: Install starts with everything but the
@@ -144,7 +146,9 @@ const
   // A OneDrive file that is not on this PC: reading it would download it.
   NOT_HERE = $00401000;
   // How many folders deep a copied shortcut is looked for.
-  LINK_DEPTH = 3;
+  LINK_DEPTH = 5;
+  // CompareStringOrdinal's answer for two equal texts.
+  SAME_TEXT = 2;
   // How long Lumen gets to close after it starts the uninstaller, in tenths.
   CLOSING_TIME = 30;
 
@@ -154,6 +158,12 @@ var
   WasInstalled, WasDesktop, WasDefault, WasRightClick, WasPath: Boolean;
   // The task list was started once: coming Back to it keeps the user's choices.
   TasksStarted: Boolean;
+  // The shortcuts that still start the old exe, one per line.
+  LeftLinks: String;
+
+// How Windows itself compares file names: any letter, no code page.
+function CompareStringOrdinal(A: String; LengthA: Integer; B: String; LengthB: Integer; IgnoreCase: Integer): Integer;
+  external 'CompareStringOrdinal@kernel32.dll stdcall';
 
 function AppExe: String;
 begin
@@ -192,20 +202,19 @@ begin
   Result := QuotedExe + ' "%1"';
 end;
 
-// The entry as Windows compares it: no spaces around, no trailing slash, any case.
+// The entry with no spaces around and no trailing slash.
 function Plain(const Entry: String): String;
 var Text: String;
 begin
   Text := Trim(Entry);
   while (Length(Text) > 0) and ((Copy(Text, Length(Text), 1) = '\') or (Copy(Text, Length(Text), 1) = '/')) do
     Text := Copy(Text, 1, Length(Text) - 1);
-  // Uppercase would leave accents as they are.
-  Result := AnsiUppercase(Text);
+  Result := Text;
 end;
 
 function SamePlain(const A, B: String): Boolean;
 begin
-  Result := Plain(A) = Plain(B);
+  Result := CompareStringOrdinal(Plain(A), -1, Plain(B), -1, 1) = SAME_TEXT;
 end;
 
 function PathHas(const Value, Dir: String): Boolean;
@@ -582,11 +591,18 @@ begin
     Result := False;
 end;
 
+function NamesLumen(const Name: String): Boolean;
+begin
+  Result := Pos('lumen', Lowercase(Name)) > 0;
+end;
+
 // Makes the shortcut Name of Dir start the new exe if it started the old one.
 // Its arguments stay, and so does an icon that is not the old exe's.
 procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String);
-var Folder, Item, Link, Shown: Variant; Target, Icon: String;
+var Folder, Item, Link, Shown: Variant; Target, Icon: String; Ours: Boolean;
 begin
+  // Until its target is read, its name is all there is to go by.
+  Ours := NamesLumen(Name);
   try
     // Shell.Application and not WScript.Shell, which loses the letters outside
     // the PC's own code page. It is only asked for the icon.
@@ -594,10 +610,16 @@ begin
     Item := Folder.ParseName(Name);
     Link := Item.GetLink;
     Target := Link.Path;
-    if not IsOldExe(Target) then
+    Ours := IsOldExe(Target);
+    if not Ours then
       Exit;
-    Shown := Script.CreateShortcut(Dir + '\' + Name);
-    Icon := Shown.IconLocation;
+    try
+      Shown := Script.CreateShortcut(Dir + '\' + Name);
+      Icon := Shown.IconLocation;
+    except
+      // Its icon stays; what matters is what it starts.
+      Icon := '';
+    end;
     Link.Path := AppExe;
     Link.WorkingDirectory := ExpandConstant('{app}');
     if Pos('\' + BINARY + ',', Lowercase(Icon)) > 0 then
@@ -605,7 +627,9 @@ begin
     Link.Save();
     Log('Shortcut moved to the new Lumen: ' + Dir + '\' + Name);
   except
-    // One that cannot be read or written stays as it is.
+    // One that cannot be read or written stays as it is: the user is told.
+    if Ours then
+      LeftLinks := LeftLinks + #13#10 + Dir + '\' + Name;
     Log('Shortcut left as it was: ' + Dir + '\' + Name + ': ' + GetExceptionMessage);
   end;
 end;
@@ -624,7 +648,9 @@ begin
         if (Depth > 0) and (Found.Name <> '.') and (Found.Name <> '..') then
           RepointLinksIn(Shell, Script, Dir + '\' + Found.Name, Depth - 1);
       end
-      else if (CompareText(ExtractFileExt(Found.Name), '.lnk') = 0) and (Found.Attributes and NOT_HERE = 0) then
+      // One that OneDrive keeps in the cloud is only downloaded for its name.
+      else if (CompareText(ExtractFileExt(Found.Name), '.lnk') = 0)
+        and ((Found.Attributes and NOT_HERE = 0) or NamesLumen(Found.Name)) then
         RepointLink(Shell, Script, Dir, Found.Name);
     until not FindNext(Found);
   finally
@@ -723,6 +749,9 @@ begin
   // The shortcut the old install made and this run does not want.
   if (not WantDesktopIcon) and WasDesktop then
     DeleteFile(DesktopLink);
+
+  if LeftLinks <> '' then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('OldShortcuts'), [LeftLinks]), mbInformation, MB_OK, IDOK);
 end;
 
 // CloseApplications only looks at the files this installer writes: an old Lumen

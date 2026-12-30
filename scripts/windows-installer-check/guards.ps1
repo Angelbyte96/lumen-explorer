@@ -38,6 +38,15 @@ Check "A folder with another program's lumen.exe is refused (exit code $code)" (
 Check 'That file is untouched, and alone' (((Get-FileHash "$theirs\lumen.exe").Hash -eq $hash) -and ((Get-ChildItem $theirs).Count -eq 1))
 Nothing-Written "Another program's lumen.exe"
 
+# Two folders whose letters this PC's code page lacks are still two folders.
+$theirs = 'C:\t\漢'
+New-Item -Force -ItemType Directory $theirs, (Split-Path $record) | Out-Null
+Set-Content "$theirs\lumen.exe" 'another program'
+[IO.File]::WriteAllText($record, "dir=C:\t\字`nversion=0.7.0`n")
+$code = Try-Setup 'guards-letters.log' @("/DIR=$theirs")
+Check "A folder that only looks like Lumen's is refused (exit code $code)" (($code -ne 0) -and ((Get-FileHash "$theirs\lumen.exe").Hash -eq $hash))
+Remove-Item -Force $record
+
 # The first window: the language, English on this English Windows.
 function Title-Of($more, $shot) {
   Start-Process (Setup-File) -ArgumentList $more
