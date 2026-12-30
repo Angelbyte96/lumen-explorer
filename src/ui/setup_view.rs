@@ -4,7 +4,9 @@
 //! as a card under them. What the switches do is the platform's [`System`];
 //! this only shows the machine's state and asks for changes. Where Lumen
 //! comes from its installer the switches are read-only, and Modify and
-//! Install give way to the download page.
+//! Install give way to the download page. A window too short for that column
+//! gets a compact one: a small logo beside the name, smaller gaps, the path
+//! and the buttons in shared rows.
 
 use std::path::PathBuf;
 
@@ -19,6 +21,10 @@ use crate::ui::theme;
 const WIDTH: f32 = 560.0;
 /// The size of the logo's side.
 const LOGO: f32 = 132.0;
+/// The same in the compact layout, and the height of its header.
+const SMALL_LOGO: f32 = 60.0;
+/// Between the small logo and the name.
+const LOGO_GAP: f32 = 14.0;
 /// The size of the big text buttons (Modify, Uninstall, Back).
 const BUTTON_TEXT: f32 = 22.0;
 /// The side of a bottom action (Back, Uninstall): a round icon button.
@@ -129,6 +135,8 @@ pub struct SetupScreen {
     pub dir: String,
     note: Option<Note>,
     asking_uninstall: bool,
+    /// The question was just asked: the next frame scrolls to its answers.
+    reveal_question: bool,
     /// The running copy was uninstalled: only Close is left.
     uninstalled: bool,
     /// Lumen comes from its installer ([`crate::setup::BY_INSTALLER`]): of
@@ -143,6 +151,9 @@ pub struct SetupScreen {
     #[cfg(target_os = "linux")]
     checked_at: Option<f64>,
     logo: Option<egui::TextureHandle>,
+    /// How much taller than its viewport the last frame's content was.
+    #[cfg(test)]
+    overflow: f32,
 }
 
 impl SetupScreen {
@@ -164,6 +175,7 @@ impl SetupScreen {
             dir,
             note: None,
             asking_uninstall: false,
+            reveal_question: false,
             uninstalled: false,
             by_installer: false,
             has_uninstaller,
@@ -173,6 +185,8 @@ impl SetupScreen {
             #[cfg(target_os = "linux")]
             checked_at: None,
             logo: None,
+            #[cfg(test)]
+            overflow: 0.0,
         }
     }
 
@@ -273,6 +287,7 @@ impl SetupScreen {
                     self.reload(system);
                 }
                 self.asking_uninstall = true;
+                self.reveal_question = true;
             }
             SetupEvent::CancelUninstall => self.asking_uninstall = false,
             // The installer does both.
@@ -309,6 +324,7 @@ impl SetupScreen {
             SetupEvent::Uninstall if self.by_installer && self.has_uninstaller != system.has_uninstaller() => {
                 self.reload(system);
                 self.asking_uninstall = true;
+                self.reveal_question = true;
             }
             SetupEvent::Uninstall => {
                 let running_it = matches!(
@@ -359,43 +375,65 @@ impl SetupScreen {
         if let Some(e) = self.tick(now) {
             event = Some(e);
         }
-        egui::ScrollArea::vertical()
+        // Measured every frame, so the choice follows the window and the screen's state at once.
+        let compact = self.roomy_height(ui) > ui.available_height();
+        let scrolled = egui::ScrollArea::vertical()
             .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    // As wide as the switches when they are wider (Spanish's
-                    // names), so everything centres on the same line.
-                    let switches = switches_width(ui);
-                    ui.set_max_width(WIDTH.max(switches));
-                    ui.add_space(16.0);
-                    self.header(ui);
-                    ui.add_space(12.0);
-                    ui.separator();
-                    ui.add_space(12.0);
-                    // Not installed by the installer: no folder to type, no switches to choose.
-                    if !(self.by_installer && matches!(self.origin, Origin::NotInstalled { .. })) {
-                        if let Some(e) = self.place(ui) {
-                            event = Some(e);
-                        }
-                        ui.add_space(14.0);
-                        self.switches(ui);
-                        ui.add_space(18.0);
-                    }
-                    if let Some(e) = self.actions(ui) {
-                        event = Some(e);
-                    }
-                    if let Some(note) = &self.note {
-                        ui.add_space(12.0);
-                        note_card(ui, note);
-                    }
-                    ui.add_space(16.0);
-                });
-            });
+            .show(ui, |ui| self.column(ui, compact));
+        #[cfg(test)]
+        {
+            self.overflow = scrolled.content_size.y - scrolled.inner_rect.height();
+        }
+        scrolled.inner.or(event)
+    }
+
+    /// The height the roomy layout takes here, from a pass nobody sees.
+    fn roomy_height(&mut self, ui: &mut egui::Ui) -> f32 {
+        let mut unseen = ui.new_child(egui::UiBuilder::new().id_salt("lumen_setup_measure").invisible());
+        // Its labels stay out of a text selection.
+        unseen.style_mut().interaction.selectable_labels = false;
+        self.column(&mut unseen, false);
+        unseen.min_rect().height()
+    }
+
+    /// The screen's one column, roomy or `compact`.
+    fn column(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
+        let mut event = None;
+        let gap = |roomy: f32, small: f32| if compact { small } else { roomy };
+        ui.vertical_centered(|ui| {
+            // As wide as the switches when they are wider (Spanish's
+            // names), so everything centres on the same line.
+            let switches = switches_width(ui);
+            ui.set_max_width(WIDTH.max(switches));
+            ui.add_space(gap(16.0, 2.0));
+            self.header(ui, compact);
+            ui.add_space(gap(12.0, 4.0));
+            ui.separator();
+            ui.add_space(gap(12.0, 4.0));
+            // Not installed by the installer: no folder to type, no switches to choose.
+            if !(self.by_installer && matches!(self.origin, Origin::NotInstalled { .. })) {
+                if let Some(e) = self.place(ui, compact) {
+                    event = Some(e);
+                }
+                ui.add_space(gap(14.0, 8.0));
+                self.switches(ui, gap(12.0, 6.0));
+                ui.add_space(gap(18.0, 8.0));
+            }
+            if let Some(e) = self.actions(ui, compact) {
+                event = Some(e);
+            }
+            if let Some(note) = &self.note {
+                ui.add_space(gap(12.0, 8.0));
+                note_card(ui, note);
+            }
+            ui.add_space(gap(16.0, 4.0));
+        });
         event
     }
 
-    /// The logo, the name and the version line.
-    fn header(&mut self, ui: &mut egui::Ui) {
+    /// The logo, the name and the version line; `compact`, a small logo left
+    /// of the other two, which stay on the column's centre line.
+    fn header(&mut self, ui: &mut egui::Ui, compact: bool) {
         let logo = self.logo.get_or_insert_with(|| {
             let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/lumen.png"))
                 .expect("assets/lumen.png is a valid PNG");
@@ -406,22 +444,36 @@ impl SetupScreen {
             ui.ctx()
                 .load_texture("lumen_setup_logo", image, egui::TextureOptions::LINEAR)
         });
-        ui.add(egui::Image::new(&*logo).fit_to_exact_size(egui::vec2(LOGO, LOGO)));
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new("LUMEN")
-                .size(30.0)
-                .strong()
-                .extra_letter_spacing(2.0),
-        );
-        ui.add_space(12.0);
-        version_row(ui, &version_parts(&self.origin, self.uninstalled));
+        let logo = egui::Image::new(&*logo);
+        let version = version_parts(&self.origin, self.uninstalled);
+        let name = egui::RichText::new("LUMEN")
+            .size(30.0)
+            .strong()
+            .extra_letter_spacing(2.0);
+        if !compact {
+            ui.add(logo.fit_to_exact_size(egui::vec2(LOGO, LOGO)));
+            ui.add_space(6.0);
+            ui.label(name);
+            ui.add_space(12.0);
+            version_row(ui, &version);
+            return;
+        }
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SMALL_LOGO), egui::Sense::hover());
+        let mut lines = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::top_down(egui::Align::Center)));
+        lines.spacing_mut().item_spacing.y = 0.0;
+        let name = lines.label(name).rect;
+        let version = version_row(&mut lines, &version);
+        let left = name.left().min(version.left()) - LOGO_GAP - SMALL_LOGO;
+        let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(SMALL_LOGO, SMALL_LOGO));
+        logo.paint_at(ui, rect);
     }
 
     /// "Installed Path:", the folder button and the path.
-    fn place(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
+    /// `compact`, all three share one row.
+    fn place(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
         let mut event = None;
         let editable = matches!(self.origin, Origin::NotInstalled { .. }) && !self.uninstalled;
+        let folder = !editable && !self.uninstalled;
         ui.horizontal(|ui| {
             let label = if editable {
                 tr!("Install Path:")
@@ -429,30 +481,30 @@ impl SetupScreen {
                 tr!("Installed Path:")
             };
             ui.label(egui::RichText::new(label).size(20.0));
-            if !editable && !self.uninstalled {
+            if compact {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let side = 28.0;
-                    let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
-                    let color = if response.hovered() {
-                        ui.visuals().strong_text_color()
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    crate::ui::icons::menu_icon(
-                        ui.painter(),
-                        rect.shrink(3.0),
-                        MenuIcon::Open,
-                        color,
-                    );
-                    crate::ui::focus_ring(ui, &response);
-                    if response.on_hover_text(tr!("Open this folder")).clicked() {
+                    if folder && folder_button(ui) {
+                        event = Some(SetupEvent::OpenFolder);
+                    }
+                    self.path_field(ui, editable);
+                });
+            } else if folder {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if folder_button(ui) {
                         event = Some(SetupEvent::OpenFolder);
                     }
                 });
             }
         });
-        ui.add_space(4.0);
+        if !compact {
+            ui.add_space(4.0);
+            self.path_field(ui, editable);
+        }
+        event
+    }
+
+    /// The folder's path, as wide as the room left; typed into before a first install.
+    fn path_field(&mut self, ui: &mut egui::Ui, editable: bool) {
         let width = ui.available_width();
         if editable {
             ui.add(
@@ -467,11 +519,10 @@ impl SetupScreen {
                     .id_salt("lumen_setup_dir"),
             );
         }
-        event
     }
 
     /// The four switches, two by two.
-    fn switches(&mut self, ui: &mut egui::Ui) {
+    fn switches(&mut self, ui: &mut egui::Ui, between: f32) {
         let off = self.uninstalled || self.by_installer;
         let package = matches!(self.origin, Origin::Package { .. });
         let [left, right] = switch_columns(ui);
@@ -498,7 +549,7 @@ impl SetupScreen {
             ui.add_space(COLUMN_GAP);
             pair(ui, right, "Set as default:", tr!("Set as default:"), &mut self.want.default, !off);
         });
-        ui.add_space(12.0);
+        ui.add_space(between);
         row(ui, &mut |ui| {
             pair(ui, left, "Right-click entries:", tr!("Right-click entries:"), &mut self.want.right_click, !off);
             ui.add_space(COLUMN_GAP);
@@ -510,7 +561,7 @@ impl SetupScreen {
     /// "Check for updates", and what it leads to: the update itself where
     /// Setup `installs` it, else the release's page.
     #[cfg(target_os = "linux")]
-    fn check_button(&mut self, ui: &mut egui::Ui, installs: bool) -> Option<SetupEvent> {
+    fn check_state(&mut self, ui: &egui::Ui, installs: bool) -> Check {
         use crate::setup::update::Status;
         let now = ui.input(|i| i.time);
         let status = &self.check.status;
@@ -531,68 +582,77 @@ impl SetupScreen {
             Status::Ready if self.check.working => (tr!("Waiting for file operations to finish…").to_owned(), Glyph::Spinner, None),
             Status::Installing | Status::Ready => (tr!("Installing…").to_owned(), Glyph::Spinner, None),
         };
-        ui.add_space(4.0);
-        if let Status::Available { version } = status
-            && !installs
-        {
-            ui.label(tr!("Lumen {0} is available.", version));
-            ui.add_space(4.0);
-        }
-        // Wide enough for the usual labels, so it keeps its size while it changes.
-        let usual = [tr!("Check for updates"), tr!("Checking…"), tr!("Lumen is up to date"), tr!("Installing…")];
-        pill(ui, &label, &usual, glyph, event.is_some()).then_some(event).flatten()
+        let available = match status {
+            Status::Available { version } if !installs => Some(tr!("Lumen {0} is available.", version)),
+            _ => None,
+        };
+        Check { label, glyph, event, available }
     }
 
-    /// Modify or Install, and the update check.
-    fn changes(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
+    /// Modify or Install, and the update check; `compact`, side by side.
+    fn changes(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
         let mut event = None;
-        match &self.origin {
-            Origin::NotInstalled { .. } => {
-                if big_button(ui, tr!("Install"), !self.dir.trim().is_empty()) {
-                    event = Some(SetupEvent::Install);
-                }
+        let (label, enabled, asks) = match &self.origin {
+            Origin::NotInstalled { .. } => (tr!("Install"), !self.dir.trim().is_empty(), SetupEvent::Install),
+            _ => (tr!("Modify"), self.want != self.now, SetupEvent::Modify),
+        };
+        let over = match &self.origin {
+            Origin::Installed { record, running_it: false } => {
+                Some(tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version))
             }
-            Origin::Installed { record, running_it } => {
-                if big_button(ui, tr!("Modify"), self.want != self.now) {
-                    event = Some(SetupEvent::Modify);
-                };
-                if !running_it {
-                    let text = tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version);
-                    ui.add_space(4.0);
-                    if update_button(ui, &text, self.update) {
-                        let now = ui.input(|i| i.time);
-                        self.press_update(now);
-                    }
-                }
-            }
-            Origin::Package { .. } => {
-                if big_button(ui, tr!("Modify"), self.want != self.now) {
-                    event = Some(SetupEvent::Modify);
-                }
-            }
-        }
+            _ => None,
+        };
+        // Whether a newer version is installed here; apt owns its files,
+        // so there it is only pointed at.
         #[cfg(target_os = "linux")]
-        {
-            // Whether a newer version is installed here; apt owns its files,
-            // so there it is only pointed at.
-            let installs = match &self.origin {
-                Origin::Installed { running_it: true, .. } => Some(self.check.installs),
-                Origin::Package { .. } => Some(false),
-                _ => None,
-            };
-            if let Some(installs) = installs
-                && let Some(e) = self.check_button(ui, installs)
-            {
-                event = Some(e);
-            }
+        let check = match &self.origin {
+            Origin::Installed { running_it: true, .. } => Some(self.check.installs),
+            Origin::Package { .. } => Some(false),
+            _ => None,
         }
+        .map(|installs| self.check_state(ui, installs));
+        let width = compact.then(|| {
+            let pill = over.as_deref().map(|over| pill_width(ui, over, &update_labels(over)));
+            #[cfg(target_os = "linux")]
+            let pill = pill.or_else(|| check.as_ref().map(|check| pill_width(ui, &check.label, &usual_check_labels())));
+            big_width(ui, label) + pill.map_or(0.0, |pill| pill + 4.0 + ui.spacing().item_spacing.x)
+        });
+        // Over the shared row, where it has no room beside its button.
+        #[cfg(target_os = "linux")]
+        if compact && let Some(line) = check.as_ref().and_then(|check| check.available.as_deref()) {
+            ui.label(line);
+        }
+        shared_row(ui, width, |ui| {
+            if big_button(ui, label, enabled) {
+                event = Some(asks);
+            }
+            if let Some(over) = &over {
+                ui.add_space(4.0);
+                if update_button(ui, over, self.update) {
+                    let now = ui.input(|i| i.time);
+                    self.press_update(now);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(check) = &check {
+                ui.add_space(4.0);
+                if !compact && let Some(line) = &check.available {
+                    ui.label(line);
+                    ui.add_space(4.0);
+                }
+                // Wide enough for the usual labels, so it keeps its size while it changes.
+                if pill(ui, &check.label, &usual_check_labels(), check.glyph, check.event.is_some()) {
+                    event = check.event.or(event);
+                }
+            }
+        });
         event
     }
 
     /// Modify or Install (or the installer's page), then Uninstall (or apt's
     /// note) and Back in one centred row, each with its icon in an
     /// action-coloured badge.
-    fn actions(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
+    fn actions(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
         let mut event = None;
         if self.uninstalled {
             if big_button(ui, tr!("Close Lumen"), true) {
@@ -605,16 +665,16 @@ impl SetupScreen {
                 Origin::NotInstalled { .. } => tr!("On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it."),
                 _ => tr!("To update Lumen or change these switches, run its installer again."),
             });
-            ui.add_space(6.0);
+            ui.add_space(if compact { 2.0 } else { 6.0 });
             if pill(ui, tr!("Open the download page"), &[], Glyph::Download, true) {
                 event = Some(SetupEvent::OpenDownloadPage);
             }
-        } else if let Some(e) = self.changes(ui) {
+        } else if let Some(e) = self.changes(ui, compact) {
             event = Some(e);
         }
-        ui.add_space(6.0);
+        ui.add_space(if compact { 2.0 } else { 6.0 });
         ui.separator();
-        ui.add_space(10.0);
+        ui.add_space(if compact { 4.0 } else { 10.0 });
         // Uninstall and Back share the row; without Uninstall, Back is alone in it.
         let alone = [Action::Back];
         let pair = [Action::Back, Action::Uninstall];
@@ -626,7 +686,7 @@ impl SetupScreen {
                     (true, false) => tr!("Lumen's uninstaller will open. Your settings stay."),
                     (false, _) => tr!("Uninstall Lumen and remove its shortcuts? Your settings stay."),
                 });
-                let answer = ui
+                let answers = ui
                     .horizontal(|ui| {
                         // Centred: the two buttons' width, around the middle.
                         ui.add_space((ui.available_width() - 260.0).max(0.0) / 2.0);
@@ -647,13 +707,17 @@ impl SetupScreen {
                         } else {
                             None
                         }
-                    })
-                    .inner;
-                if answer.is_some() {
-                    event = answer;
+                    });
+                if ui.is_visible() && std::mem::take(&mut self.reveal_question) {
+                    answers.response.scroll_to_me(None);
+                }
+                if answers.inner.is_some() {
+                    event = answers.inner;
                 }
                 // Back stays available below the question.
-                ui.add_space(10.0);
+                if !compact {
+                    ui.add_space(10.0);
+                }
             }
             Origin::Installed { .. } => {
                 row = &pair;
@@ -661,9 +725,9 @@ impl SetupScreen {
             Origin::Package { .. } => {
                 ui.label(tr!("Lumen was installed with apt. To uninstall it, run:"));
                 ui.add(
-                    egui::Label::new(egui::RichText::new(APT_REMOVE).monospace()).selectable(true),
+                    egui::Label::new(egui::RichText::new(APT_REMOVE).monospace()).selectable(ui.is_visible()),
                 );
-                ui.add_space(10.0);
+                ui.add_space(if compact { 4.0 } else { 10.0 });
             }
             Origin::NotInstalled { .. } => {}
         }
@@ -680,6 +744,44 @@ fn big_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
     let response = ui.add_enabled(enabled, button);
     crate::ui::focus_ring(ui, &response);
     response.clicked()
+}
+
+/// The width of a [`big_button`] saying `text`.
+fn big_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(BUTTON_TEXT);
+    let text = ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
+    text.size().x
+}
+
+/// Draws `contents` in the column, or in one centred row `width` wide.
+fn shared_row(ui: &mut egui::Ui, width: Option<f32>, contents: impl FnOnce(&mut egui::Ui)) {
+    match width {
+        Some(width) => {
+            let row = egui::vec2(width.min(ui.available_width()), PILL_HEIGHT);
+            ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), contents);
+        }
+        None => contents(ui),
+    }
+}
+
+/// The folder button, showing where Lumen is installed; true when clicked.
+fn folder_button(ui: &mut egui::Ui) -> bool {
+    let side = 28.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    let color = if response.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    crate::ui::icons::menu_icon(
+        ui.painter(),
+        rect.shrink(3.0),
+        MenuIcon::Open,
+        color,
+    );
+    crate::ui::focus_ring(ui, &response);
+    response.on_hover_text(tr!("Open this folder")).clicked()
 }
 
 /// A button at the bottom of the screen: it colours its icon's badge.
@@ -769,6 +871,10 @@ fn action_row(ui: &mut egui::Ui, actions: &[Action]) -> Option<SetupEvent> {
     let total = BADGE * count + ACTION_GAP * (count - 1.0).max(0.0);
     let (row, _) = ui.allocate_exact_size(egui::vec2(total.min(ui.available_width()), BADGE), egui::Sense::hover());
     let mut event = None;
+    // The measuring pass only takes the room: the buttons' ids are used once.
+    if !ui.is_visible() {
+        return event;
+    }
     for (i, action) in actions.iter().enumerate() {
         let left = row.left() + i as f32 * (BADGE + ACTION_GAP);
         let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(BADGE, BADGE));
@@ -846,18 +952,38 @@ fn note_colors(visuals: &egui::Visuals, failed: bool) -> (egui::Color32, egui::C
     (card, ink, mark)
 }
 
+/// What [`update_button`] says: idle, installing and done.
+fn update_labels(idle: &str) -> [&str; 3] {
+    [idle, tr!("Installing…"), tr!("Installed: reopen Lumen")]
+}
+
+/// The check button's usual labels.
+#[cfg(target_os = "linux")]
+fn usual_check_labels() -> [&'static str; 4] {
+    [tr!("Check for updates"), tr!("Checking…"), tr!("Lumen is up to date"), tr!("Installing…")]
+}
+
+/// The check button as it stands.
+#[cfg(target_os = "linux")]
+struct Check {
+    label: String,
+    glyph: Glyph,
+    event: Option<SetupEvent>,
+    /// The line naming a newer release that Setup does not install.
+    available: Option<String>,
+}
+
 /// The update button: idle it shows a download arrow; pressed, a spinner and
 /// "Installing…"; done, a check that draws itself and "Installed: reopen
 /// Lumen". True when clicked while idle.
 fn update_button(ui: &mut egui::Ui, idle: &str, state: Update) -> bool {
-    let installing = tr!("Installing…");
-    let done = tr!("Installed: reopen Lumen");
+    let [_, installing, done] = update_labels(idle);
     let (label, glyph) = match state {
         Update::Idle => (idle, Glyph::Download),
         Update::Busy { .. } => (installing, Glyph::Spinner),
         Update::Done { since } => (done, Glyph::Check { since }),
     };
-    let clicked = pill(ui, label, &[idle, installing, done], glyph, state == Update::Idle);
+    let clicked = pill(ui, label, &update_labels(idle), glyph, state == Update::Idle);
     if matches!(state, Update::Done { since: None }) {
         // The next frame stamps when the check starts.
         ui.ctx().request_repaint();
@@ -874,23 +1000,32 @@ enum Glyph {
     Check { since: Option<f64> },
 }
 
-/// A filled pill with an icon and `label`, as wide as the widest of it and
-/// `others`. True when clicked while `clickable`.
-fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable: bool) -> bool {
-    const TEXT: f32 = 18.0;
-    const ICON: f32 = 20.0;
-    const GAP: f32 = 10.0;
-    const PAD: f32 = 22.0;
-    let (lit, on_accent) = lit_colors(ui.visuals());
-    let galley = |ui: &egui::Ui, text: &str| {
-        ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(TEXT), on_accent)
-    };
+const PILL_TEXT: f32 = 18.0;
+const PILL_ICON: f32 = 20.0;
+const PILL_GAP: f32 = 10.0;
+const PILL_PAD: f32 = 22.0;
+const PILL_HEIGHT: f32 = 40.0;
+
+/// The width a [`pill`] asks for.
+fn pill_width(ui: &egui::Ui, label: &str, others: &[&str]) -> f32 {
     let widest = others
         .iter()
         .chain([&label])
-        .map(|text| galley(ui, text).size().x)
+        .map(|text| ui.painter().layout_no_wrap((*text).to_owned(), egui::FontId::proportional(PILL_TEXT), egui::Color32::WHITE).size().x)
         .fold(0.0, f32::max);
-    let size = egui::vec2((widest + ICON + GAP + PAD * 2.0).min(ui.available_width()), 40.0);
+    widest + PILL_ICON + PILL_GAP + PILL_PAD * 2.0
+}
+
+/// A filled pill with an icon and `label`, as wide as the widest of it and
+/// `others`. True when clicked while `clickable`.
+fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable: bool) -> bool {
+    const ICON: f32 = PILL_ICON;
+    const GAP: f32 = PILL_GAP;
+    let (lit, on_accent) = lit_colors(ui.visuals());
+    let galley = |ui: &egui::Ui, text: &str| {
+        ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(PILL_TEXT), on_accent)
+    };
+    let size = egui::vec2(pill_width(ui, label, others).min(ui.available_width()), PILL_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
     let lift = ui.ctx().animate_bool_responsive(response.id, clickable && response.hovered());
@@ -990,8 +1125,8 @@ fn version_parts(origin: &Origin, uninstalled: bool) -> (String, String, String)
     }
 }
 
-/// The version line, centred, its number on a badge in [`lit_colors`].
-fn version_row(ui: &mut egui::Ui, (before, version, after): &(String, String, String)) {
+/// The version line, centred, its number on a badge in [`lit_colors`]; its rect.
+fn version_row(ui: &mut egui::Ui, (before, version, after): &(String, String, String)) -> egui::Rect {
     const SIZE: f32 = 16.0;
     const PAD: egui::Vec2 = egui::vec2(8.0, 2.0);
     let text = ui.visuals().text_color();
@@ -1016,6 +1151,7 @@ fn version_row(ui: &mut egui::Ui, (before, version, after): &(String, String, St
         x += badge.x + gap;
     }
     painter.galley(egui::pos2(x, mid - after.size().y / 2.0), after, text);
+    rect
 }
 
 /// The fill and the text of what Setup lights: the update button and the
@@ -1083,6 +1219,10 @@ struct Toggle<'a>(&'a mut bool, &'a str, &'a str);
 impl egui::Widget for Toggle<'_> {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let Toggle(on, name, shown) = self;
+        // The measuring pass only takes the room: the switch's id is used once.
+        if !ui.is_visible() {
+            return ui.allocate_response(crate::ui::options::SWITCH, egui::Sense::hover());
+        }
         let rect = ui.allocate_space(crate::ui::options::SWITCH).1;
         let mut response = ui.interact(rect, toggle_id(name), egui::Sense::click());
         if response.clicked() {
@@ -2112,6 +2252,244 @@ mod tests {
         // The pair of buttons, not either label: each has its badge on its left.
         let pair = (uninstall.left() + back.right()) / 2.0;
         assert!((pair - switches).abs() < 1.5, "the buttons at {pair}, switches at {switches}");
+    }
+
+    /// The laptop's window (1184x650 pixels at 125%) and Lumen's first one, in points.
+    const WINDOWS: [egui::Vec2; 2] = [egui::vec2(947.0, 520.0), egui::vec2(960.0, 640.0)];
+
+    /// One frame of a window of `size` as `LumenApp::show_setup` draws it (the
+    /// caption strip, then the screen): the room the screen got and the shapes.
+    fn window(ctx: &egui::Context, screen: &mut SetupScreen, size: egui::Vec2, events: Vec<egui::Event>) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+        let mut view = egui::Rect::NOTHING;
+        let input = egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+        let mut output = ctx.run_ui(input, |root| {
+            egui::Panel::top("setup_caption").frame(crate::ui::caption::frame(root.style())).show_separator_line(false).show(root, |ui| crate::ui::caption::show(ui, |ui| ui.add_space(24.0)));
+            egui::CentralPanel::default_margins().show(root, |ui| {
+                view = ui.max_rect();
+                screen.show(ui);
+            });
+        });
+        output.textures_delta.clear();
+        (view, output.shapes)
+    }
+
+    fn app_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::appearance::Appearance::default().apply(&ctx);
+        ctx
+    }
+
+    const LONG_FAILURE: &str = "Cannot write /home/me/.config/mimeapps.list: Permission denied (os error 13). The other switches were applied; open Lumen Setup again to retry.";
+
+    /// Every state of the screen, named, with the texts it must show.
+    fn every_state() -> Vec<(String, SetupScreen, Vec<String>)> {
+        let notes = [None, Some(Note::Done("Changes applied.".into())), Some(Note::Failed(LONG_FAILURE.into()))];
+        #[cfg(target_os = "linux")]
+        let checks = {
+            use crate::setup::update::Status;
+            let check = |status, installs, working, held| UpdateCheck { status, working, installs, held };
+            let available = Status::Available { version: "9.0.0".into() };
+            [
+                (check(Status::Idle, true, false, false), tr!("Check for updates").to_owned()),
+                (check(available.clone(), true, false, false), tr!("Update to v{0}", "9.0.0")),
+                (check(available, false, false, false), tr!("Lumen {0} is available.", "9.0.0")),
+                (check(Status::Ready, true, true, false), tr!("Waiting for file operations to finish…").to_owned()),
+            ]
+        };
+        #[cfg(not(target_os = "linux"))]
+        let checks = [((), String::new())];
+        // The machine, by_installer, the installer's uninstaller.
+        let mut machines = Vec::new();
+        for by_installer in [false, true] {
+            machines.push(("not installed", by_installer, false));
+            for uninstaller in [false, true] {
+                if by_installer || !uninstaller {
+                    machines.push(("installed, running it", by_installer, uninstaller));
+                    machines.push(("installed, another copy", by_installer, uninstaller));
+                }
+            }
+        }
+        machines.push(("apt", false, false));
+        let mut states = Vec::new();
+        for (kind, by_installer, uninstaller) in machines {
+            let installed_kind = kind.starts_with("installed");
+            let fake = Fake {
+                uninstaller,
+                ..match kind {
+                    "not installed" => not_installed_fake(),
+                    "apt" => package_fake(),
+                    _ => installed(kind == "installed, running it", Switches::INSTALL),
+                }
+            };
+            let checked = !by_installer && matches!(kind, "apt" | "installed, running it");
+            for (i, (check, checked_text)) in checks.iter().take(if checked { checks.len() } else { 1 }).enumerate() {
+                // apt's files are apt's: it never offers to install one.
+                if kind == "apt" && i == 1 {
+                    continue;
+                }
+                for note in &notes {
+                    for asking in [false, true] {
+                        if asking && !installed_kind {
+                            continue;
+                        }
+                        let mut screen = SetupScreen::open(&fake).by_installer(by_installer);
+                        screen.note = note.clone();
+                        screen.asking_uninstall = asking;
+                        #[cfg(target_os = "linux")]
+                        {
+                            screen.check = check.clone();
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = check;
+                        let mut shown: Vec<String> = vec!["LUMEN".into()];
+                        if let Some(Note::Done(text) | Note::Failed(text)) = note {
+                            shown.push(text.clone());
+                        }
+                        if !(by_installer && kind == "not installed") {
+                            shown.extend([tr!("Desktop shortcut:"), tr!("Set as default:"), tr!("Right-click entries:"), tr!("Add to PATH:")].map(String::from));
+                        }
+                        if by_installer {
+                            shown.push(tr!("Open the download page").into());
+                        } else {
+                            shown.push(if kind == "not installed" { tr!("Install") } else { tr!("Modify") }.into());
+                            if checked && cfg!(target_os = "linux") {
+                                shown.push(checked_text.clone());
+                            }
+                            if kind == "installed, another copy" {
+                                shown.push(tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), "0.6.0"));
+                            }
+                        }
+                        if kind == "apt" {
+                            shown.push(APT_REMOVE.into());
+                        }
+                        if asking {
+                            shown.extend([tr!("Uninstall"), tr!("Cancel")].map(String::from));
+                        }
+                        let note = note.as_ref().map(|n| matches!(n, Note::Failed(_)));
+                        let name = format!("{kind}; by_installer {by_installer}; uninstaller {uninstaller}; asking {asking}; failed note {note:?}; {checked_text}");
+                        states.push((name, screen, shown));
+                    }
+                }
+            }
+        }
+        // After uninstalling the running copy.
+        let fake = installed(true, Switches::INSTALL);
+        for by_installer in [false, true] {
+            let mut screen = SetupScreen::open(&installed(true, Switches::INSTALL)).by_installer(by_installer);
+            screen.handle(&fake, SetupEvent::Uninstall);
+            *fake.origin.borrow_mut() = installed(true, Switches::INSTALL).origin();
+            states.push((format!("uninstalled; by_installer {by_installer}"), screen, vec!["LUMEN".into(), tr!("Close Lumen").into()]));
+        }
+        states
+    }
+
+    /// What of the frame is not wholly in `view`, or was not drawn at all.
+    fn out_of_view(screen: &SetupScreen, view: egui::Rect, shapes: &[egui::epaint::ClippedShape], shown: &[String]) -> Vec<String> {
+        let mut problems = Vec::new();
+        if screen.overflow > 0.5 {
+            problems.push(format!("the content is {} points taller than its viewport", screen.overflow));
+        }
+        let mut words = Vec::new();
+        shapes.iter().for_each(|c| collect_text(&c.shape, &mut words));
+        problems.extend(shown.iter().filter(|line| !words.contains(line)).map(|line| format!("{line} not drawn")));
+        let room = view.expand(0.5);
+        for clipped in shapes {
+            let rect = clipped.shape.visual_bounding_rect();
+            // Not the caption strip above the screen, nor the panel behind it.
+            if rect.is_positive() && rect.bottom() > view.top() + 1.0 && rect.height() < view.height() && !room.contains_rect(rect) {
+                let mut text = Vec::new();
+                collect_text(&clipped.shape, &mut text);
+                problems.push(format!("{text:?} at {rect:?}, outside {view:?}"));
+            }
+        }
+        problems
+    }
+
+    /// S21: in the laptop's window and in the first one nothing is cut off, in
+    /// either language and any state, from the first frame on.
+    #[test]
+    fn every_state_fits_the_window_without_scrolling() {
+        let mut failures = Vec::new();
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Es] {
+            crate::i18n::set(lang);
+            for size in WINDOWS {
+                for (name, mut screen, shown) in every_state() {
+                    let ctx = app_context();
+                    for frame in 0..3 {
+                        let (view, shapes) = window(&ctx, &mut screen, size, Vec::new());
+                        let problems = out_of_view(&screen, view, &shapes, &shown);
+                        if !problems.is_empty() {
+                            failures.push(format!("{lang:?} {size:?} frame {frame} [{name}]: {}", problems.join("; ")));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        crate::i18n::set(crate::i18n::Lang::En);
+        assert!(failures.is_empty(), "{} states cut off, first ones:\n{}", failures.len(), failures[..failures.len().min(12)].join("\n"));
+    }
+
+    /// Where there is room the screen keeps the big logo over the name and the
+    /// path under its label; a resize changes the layout in its own frame.
+    #[test]
+    fn a_tall_window_keeps_the_present_layout_and_a_resize_is_followed() {
+        let mut screen = SetupScreen::open(&installed(true, Switches::INSTALL));
+        let ctx = app_context();
+        for (size, tall) in [(egui::vec2(960.0, 900.0), true), (WINDOWS[0], false), (egui::vec2(960.0, 900.0), true)] {
+            let (view, shapes) = window(&ctx, &mut screen, size, Vec::new());
+            let name = text_rect(&shapes, "LUMEN");
+            let label = text_rect(&shapes, "Installed Path:");
+            let path = text_rect(&shapes, "/home/me/.local/share/lumen");
+            if tall {
+                assert!(name.top() >= view.top() + 16.0 + LOGO, "the logo above the name: {name:?} in {view:?}");
+                assert!((name.center().x - view.center().x).abs() < 1.5, "the name centred: {name:?}");
+                assert!(path.top() >= label.bottom(), "the path under its label: {label:?} {path:?}");
+            } else {
+                assert!(name.top() < view.top() + LOGO / 2.0, "a small logo beside the name: {name:?} in {view:?}");
+                assert!(path.top() < label.bottom() && path.left() > label.right(), "one row: {label:?} {path:?}");
+            }
+        }
+    }
+
+    /// Side by side in the compact layout, Modify and the update button are
+    /// centred on the column together.
+    #[test]
+    fn the_shared_row_of_modify_and_the_update_button_is_centred() {
+        let mut screen = SetupScreen::open(&installed(false, Switches::INSTALL));
+        let ctx = app_context();
+        let (view, shapes) = window(&ctx, &mut screen, WINDOWS[0], Vec::new());
+        let modify = text_rect(&shapes, "Modify");
+        let label = text_rect(&shapes, &over_label());
+        assert!((modify.center().y - label.center().y).abs() < 1.5, "one row: {modify:?} {label:?}");
+        // The pill ends its padding after its label.
+        let middle = (modify.left() + label.right() + PILL_PAD) / 2.0;
+        assert!((middle - view.center().x).abs() < 1.5, "centred at {middle}, the column at {}", view.center().x);
+    }
+
+    /// Below the target size the screen scrolls, and a question just asked is
+    /// scrolled to, once.
+    #[test]
+    fn in_a_small_window_the_question_is_scrolled_into_view_once() {
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake);
+        let ctx = app_context();
+        let size = egui::Vec2::from(crate::config::MIN_WINDOW);
+        let settle = |screen: &mut SetupScreen, events: Vec<egui::Event>| {
+            window(&ctx, screen, size, events);
+            (0..30).map(|_| window(&ctx, screen, size, Vec::new())).last().expect("frames ran")
+        };
+        settle(&mut screen, Vec::new());
+        assert!(screen.overflow > 0.5, "it scrolls: {}", screen.overflow);
+        screen.handle(&fake, SetupEvent::AskUninstall);
+        let (view, shapes) = settle(&mut screen, Vec::new());
+        for answer in ["Uninstall", "Cancel"] {
+            let rect = text_rect(&shapes, answer);
+            assert!(view.contains_rect(rect), "{answer} in view: {rect:?} in {view:?}");
+        }
+        let up = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 2000.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE };
+        let (view, shapes) = settle(&mut screen, vec![egui::Event::PointerMoved(view.center()), up]);
+        assert!(text_rect(&shapes, "LUMEN").top() >= view.top(), "scrolled back to the top, and it stays there");
     }
 
     #[cfg(target_os = "linux")]
