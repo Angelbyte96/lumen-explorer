@@ -5,13 +5,20 @@ $report = 'C:\t\out\defender.txt'
 New-Item -Force -ItemType Directory C:\t\out | Out-Null
 function Note($line) { $line = '{0:HH:mm:ss}  {1}' -f (Get-Date), $line; Write-Host $line; $line >> $report }
 
-# The runner image's Configure-WindowsDefender.ps1, undone: the settings of a
-# home PC. Throws unless Defender confirms each one.
-function Enable-Defender {
-  $atp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection'
-  if (Test-Path $atp) { Remove-ItemProperty $atp ForceDefenderPassiveMode -ErrorAction Ignore }
-  Set-Service WinDefend -StartupType Automatic -ErrorAction Ignore
-  Start-Service WinDefend -ErrorAction Ignore
+# Runs $do until it works: an update restarts Defender's service, and until it is
+# back every question fails.
+function Retry($do) {
+  $limit = (Get-Date).AddMinutes(5)
+  while ($true) {
+    try { return & $do } catch {
+      if ((Get-Date) -gt $limit) { throw }
+      Start-Sleep 10; Start-Service WinDefend -ErrorAction Ignore
+    }
+  }
+}
+
+# A home PC's settings, with nothing excluded.
+function Set-HomeSettings {
   $old = Get-MpPreference
   if ($old.ExclusionPath) { Remove-MpPreference -ExclusionPath $old.ExclusionPath }
   if ($old.ExclusionProcess) { Remove-MpPreference -ExclusionProcess $old.ExclusionProcess }
@@ -23,11 +30,22 @@ function Enable-Defender {
       @{ SubmitSamplesConsent = 1 }, @{ DisableBlockAtFirstSeen = $false }, @{ PUAProtection = 1 }) {
     Set-MpPreference @set
   }
-  try { Update-MpSignature } catch { Note "Signatures not updated: $_" }
+}
+
+# The runner image's Configure-WindowsDefender.ps1, undone: the settings of a
+# home PC. Throws unless Defender confirms each one.
+function Enable-Defender {
+  $atp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Advanced Threat Protection'
+  if (Test-Path $atp) { Remove-ItemProperty $atp ForceDefenderPassiveMode -ErrorAction Ignore }
+  Set-Service WinDefend -StartupType Automatic -ErrorAction Ignore
+  Start-Service WinDefend -ErrorAction Ignore
+  # The update first: it may restart the service.
+  try { Retry { Update-MpSignature } } catch { Note "Signatures not updated: $_" }
+  Retry { Set-HomeSettings }
 
   $limit = (Get-Date).AddMinutes(3)
   do {
-    Start-Sleep 5; $s = Get-MpComputerStatus; $p = Get-MpPreference
+    Start-Sleep 5; $s = Retry { Get-MpComputerStatus }; $p = Retry { Get-MpPreference }
     $wrong = @(
       foreach ($on in 'AMServiceEnabled', 'AntivirusEnabled', 'RealTimeProtectionEnabled', 'BehaviorMonitorEnabled', 'IoavProtectionEnabled', 'OnAccessProtectionEnabled') { if (!$s.$on) { "$on is off" } }
       if ($s.AMRunningMode -ne 'Normal') { "running mode is $($s.AMRunningMode)" }
@@ -73,9 +91,9 @@ function Watch-Defender($minutes, $files) {
   $limit = (Get-Date).AddMinutes($minutes)
   Note "Watching for $minutes minutes"
   do {
-    $found = @(Get-LumenDetection)
+    $found = @(Retry { Get-LumenDetection })
     $gone = @($files | Where-Object { !(Test-Path $_) })
-    if ($found -or $gone) { Start-Sleep 30; $found = @(Get-LumenDetection); break }
+    if ($found -or $gone) { Start-Sleep 30; $found = @(Retry { Get-LumenDetection }); break }
     Start-Sleep 15
   } while ((Get-Date) -lt $limit)
   foreach ($g in $gone) { Note "GONE: $g" }
@@ -83,7 +101,7 @@ function Watch-Defender($minutes, $files) {
   Get-WinEvent -ErrorAction Ignore -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119, 1121, 1122 } |
     Format-List TimeCreated, Id, Message | Out-File -Width 400 C:\t\out\events.txt
   # Still on at the end, or the silence says nothing.
-  $s = Get-MpComputerStatus
+  $s = Retry { Get-MpComputerStatus }
   if (!$s.RealTimeProtectionEnabled -or !$s.BehaviorMonitorEnabled) { throw 'Defender went off while watching' }
   @($found) + @($gone | ForEach-Object { "gone: $_" })
 }
