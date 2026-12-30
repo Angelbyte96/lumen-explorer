@@ -83,10 +83,27 @@ Check 'Opening a folder launches the installed Lumen' $launched
 $open = @(Get-Process lumen -ErrorAction Ignore)
 $open | Stop-Process
 $open | ForEach-Object { $_.WaitForExit() }
-Get-ChildItem "$app\*.dll" -ErrorAction Ignore | Remove-Item -Force
+
+# What the update button leaves: a window still open from the exe it replaced,
+# an older one nobody runs and a cut download. A file of the user's stays.
+$window = Open-Exe $exe $s ''
+Rename-Item $exe 'lumen.exe.1.old'
+Copy-Item "$app\lumen.exe.1.old" $exe
+Set-Content "$exe.old" 'an older Lumen'
+New-Item -ItemType Directory "$app\.lumen-update-1-0" | Out-Null
+Set-Content "$app\.lumen-update-1-0\lumen.exe" 'half a download'
+Set-Content "$app\lumen.exe.mine.old" 'the user''s'
 
 # Installed again over itself: nothing doubles.
 Install-Silent 'reinstall.log'
+$closed = $window.WaitForExit(10000)
+Check 'A second install closes a Lumen from before an update' $closed
+if (!$closed) { Stop-Process $window; $window.WaitForExit() }
+Check 'It removes the exes an update replaced' (-not (Test-Path "$app\lumen.exe.1.old"))
+Check 'It removes a cut download' (-not (Test-Path "$app\.lumen-update-1-0"))
+Check 'It leaves a file of the user' (Test-Path "$app\lumen.exe.mine.old")
+Remove-Item "$app\lumen.exe.mine.old" -ErrorAction Ignore
+Get-ChildItem "$app\*.dll" -ErrorAction Ignore | Remove-Item -Force
 Check 'A second install leaves one exe' ((Test-Path $exe) -and -not (Test-Path "$exe.old"))
 Check "A second install does not add the folder to PATH again ($(Path-Count (User-Path) $app))" ((Path-Count (User-Path) $app) -eq 1)
 Check 'A second install keeps the user entries of PATH' ((Path-Has (User-Path) '%USERPROFILE%\bin') -and (Path-Has (User-Path) 'C:\Tools'))

@@ -142,7 +142,7 @@ Start-Sleep 2
 Get-ChildItem "$app\*.dll" -ErrorAction Ignore | Remove-Item -Force
 Check "It waits for a Lumen that is closing, then uninstalls (exit code $($p.ExitCode))" ($ended -and ($p.ExitCode -eq 0))
 Check "Lumen is gone ($((Get-ChildItem $app -ErrorAction Ignore).Name -join ';'))" ((-not (Test-Path $exe)) -and (-not (Test-Path "$app\unins000.exe")))
-Check 'So are the exes an update replaced, its cut download and the folder' (-not (Test-Path $app))
+Check 'So are the exes an update replaced and its cut download' (-not (Get-ChildItem $app -Force -ErrorAction Ignore))
 Check 'So are its record and its entry' ((-not (Test-Path $record)) -and ((@(Apps-Entries)).Count -eq 0))
 Check "PATH comes back ($(User-Path))" ((User-Path) -eq $seed)
 

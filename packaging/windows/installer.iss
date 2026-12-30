@@ -108,8 +108,9 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 [InstallDelete]
 ; What the update button left: the exes it replaced (OLD_EXES below), and the
 ; folder of a download a crash cut short.
-Type: files; Name: "{app}\lumen.exe*.old"
-Type: filesandordirs; Name: "{app}\.lumen-update-*"
+Type: files; Name: "{app}\lumen.exe.old"
+Type: files; Name: "{app}\lumen.exe.?.old"
+Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
 
 [Icons]
 Name: "{autoprograms}\Lumen"; Filename: "{app}\lumen.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumen.exe"; Comment: "Lumen"
@@ -124,8 +125,9 @@ Filename: "{app}\lumen.exe"; Description: "{cm:LaunchProgram,Lumen}"; Flags: now
 ; The exe, the ones the update button replaced and its unfinished downloads. The
 ; settings (config, tabs, bookmarks) are never touched.
 Type: files; Name: "{app}\lumen.exe"
-Type: files; Name: "{app}\lumen.exe*.old"
-Type: filesandordirs; Name: "{app}\.lumen-update-*"
+Type: files; Name: "{app}\lumen.exe.old"
+Type: files; Name: "{app}\lumen.exe.?.old"
+Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
 Type: files; Name: "{app}\LICENSE"
 ; Only when empty: the user's own files in there stay, and so does the folder.
 Type: dirifempty; Name: "{app}"
