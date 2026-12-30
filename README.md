@@ -109,6 +109,30 @@ installs and turns into a check, "Installed: reopen Lumen": close Lumen and
 open it again. On Windows the same button has a copy icon, puts the install
 script on the clipboard and says "Script copied" for a moment.
 
+On Linux the installed copy updates itself: in its Setup, **Check for updates**
+asks GitHub for the latest release, and only when you press it. When there is
+a newer stable version the button becomes **Update to vX**: pressing it
+downloads the release's `.tar.gz` (with its percent), checks it against the
+SHA-256 GitHub gives for it, puts the new binary in place and starts Lumen
+again with every tab, saying "Lumen was updated to X". A copy or move still
+running is finished first; the button says it is waiting. If a file operation
+fails meanwhile, Lumen does not restart by itself: the error shows as usual, a
+notice says the update waits in Lumen Setup, and the button there reads
+**Restart to update**. If the update itself fails, the screen says why, the
+installed Lumen stays as it was and the button can be pressed again. A window
+never replaces a binary other than the one it started from: if another window
+or an install changed it meanwhile, it asks you to reopen Lumen. It needs the system's `tar`. The checksum comes from the same
+place as the download, so it catches a damaged or swapped file, not a
+compromised GitHub account: the releases are not signed for Linux. With the
+`.deb`, apt owns the files, so a newer version offers **Open the download
+page** instead (as it does on a machine that is not x86_64). Windows has no
+update button yet.
+
+Options (Ctrl+,) has **Check for updates on startup**, off by default: on,
+Lumen asks GitHub once when it starts, and only when there is a newer version
+says "Lumen X is available. Update it from Lumen Setup." (a copy Setup offers
+no update to asks nothing).
+
 Lumen opens on Setup by itself only on its first start (before it has saved
 any settings) when it is not installed; any other time, open it with ☰ (F10)
 ▸ Lumen Setup or `lumen --setup`.
@@ -266,7 +290,13 @@ Team roles (single-maintainer project):
 
 Privacy policy: this program will not transfer any information to other
 networked systems unless specifically requested by the user or the person
-installing or operating it. Lumen has no telemetry and no update check. Video
+installing or operating it. Lumen has no telemetry. It looks for a newer
+version only on Linux and only when you ask: **Check for updates** in Lumen
+Setup, or the option **Check for updates on startup**, which is off until you
+turn it on. That is a plain HTTPS GET to GitHub (the API, and the release's file
+when you press Update) that sends no identifier, only the program's name and
+version (`lumen/<version>`); GitHub sees your IP address, as with any
+download. Video
 thumbnails use `ffmpeg`/`ffprobe` when installed on Linux, run locally on the
 file shown.
 
@@ -377,13 +407,14 @@ After the appearance options come the behavior options, in this order:
 - **Reverse Scroll Direction** (off): turns the wheel and touchpad scroll around in every view; Ctrl+wheel zoom keeps its direction.
 - **Character Key Action**: what a letter typed without Ctrl or Alt does. **Type In Filter** (the default) types it into the filter; **Select Typed Item** selects the first entry whose name starts with what you type quickly (a pause of 1 s starts over; pressing the same letter again goes to the next entry starting with it); **Trigger Hotkey** leaves letters to hotkeys, and Lumen has no single-key hotkeys yet, so they do nothing. Space works as before in every mode, and Ctrl+F sends letters to the filter in every mode until Esc.
 - **Load On Startup**: what a window opens when no folder is given to it. **Last Session** (the default) reopens the tabs of the last window closed, **Home** your home folder, and **Folder: …** the folder of the current tab when you chose it (a folder that is gone gives its nearest parent). A folder passed to Lumen, or Lumen started in a terminal on Linux, still opens that folder.
+- **Check for updates on startup** (off; Linux only): once when Lumen starts, asks GitHub whether there is a newer version and, if so, says so in the status bar; nothing is downloaded (see [Lumen Setup](#lumen-setup)). Off, Lumen asks nothing unless you press **Check for updates**.
 - **New Tab Show**: where Ctrl+T's new tab opens. **Current** (the default) the folder you are in, **Home** your home folder, **Root** `/` on Linux and This PC on Windows. Open In New Tab from a menu still opens what it names.
 - **Display Compact Paths** (on): inside your home folder the crumbs start at it, named after it (`angelbyte › Descargas`, as File Pilot trims `C:\Users\John\Projects` to `John › Projects`); off, every path is shown from the root (`/ › home › angelbyte › Descargas`, `C: › Users › …` on Windows).
 - **Display Path Breadcrumbs** (on): after you go up, the crumbs keep the subfolders you came from, dimmed after the current folder (bold) and clickable: from `Descargas › fotos › 2024`, going up to `Descargas` still shows `fotos › 2024`. Each tab keeps its own trail while you stay on it; entering another folder below or going elsewhere starts a new one. The trail lasts until Lumen closes.
 - **Show File Extension** (on; also **File Extensions** in the folder menu ⋮): off, the Details, List, Icons and Tree views and the preview's folder table draw a file's name without its extension (the last dot and what follows it: `photo.jpg` reads `photo`, `archive.tar.gz` reads `archive.tar`). Folders, dot files such as `.bashrc` and names ending in a dot keep the whole name; renaming, the path box and dialogs still use it whole.
 - **Show System Files** (off; Windows only; also **System Files** in the folder menu ⋮): Windows marks some of its own entries with both the hidden and the system attribute, which File Explorer calls protected ones (`System Volume Information`, `pagefile.sys`). With this off they are left out of the Details, List, Icons and Tree views, the flat view (Ctrl+E), the preview's folder table, the path box (Ctrl+L) and the search, even with Ctrl+H on. With it on they behave as hidden entries: shown and counted only while Ctrl+H is on. An entry with only the system attribute is shown as usual. On Windows, an entry with the hidden attribute is hidden exactly like a dot file (Ctrl+H, dimmed, counted); Linux and macOS read no attributes and keep the dot rule.
 
-The choices are saved as soon as they change in the settings file (`color_scheme`, `system_scheme`, `light_scheme`, `dark_scheme`, `animated_backdrop`, `backdrop_motion` (`fluid`, `smooth`, `calm` or `still`), `font`, `font_size`, `inspector_font`, `inspector_font_size`, `inspector_layout` (`auto`, `horizontal` or `vertical`), `spacing`, `round_corners`, `animations`, `show_tooltips`, `overscroll`, `reverse_scroll`, `character_key_action`, `load_on_startup`, `new_tab_show`, `language` (`system`, `english` or `spanish`), `show_file_extension`, `show_system_files`, `compact_paths`, `path_breadcrumbs`; only what differs from the default). A number outside its range is read as the nearest end of it. The families added to the font lists are one `custom_font` (Font) or `custom_inspector_font` (Inspector Font) line each, written only while the list has them and merged like `bookmark`: what another Lumen window added meanwhile is kept.
+The choices are saved as soon as they change in the settings file (`color_scheme`, `system_scheme`, `light_scheme`, `dark_scheme`, `animated_backdrop`, `backdrop_motion` (`fluid`, `smooth`, `calm` or `still`), `font`, `font_size`, `inspector_font`, `inspector_font_size`, `inspector_layout` (`auto`, `horizontal` or `vertical`), `spacing`, `round_corners`, `animations`, `show_tooltips`, `overscroll`, `reverse_scroll`, `character_key_action`, `load_on_startup`, `new_tab_show`, `language` (`system`, `english` or `spanish`), `show_file_extension`, `show_system_files`, `compact_paths`, `path_breadcrumbs`, `check_updates`; only what differs from the default). A number outside its range is read as the nearest end of it. The families added to the font lists are one `custom_font` (Font) or `custom_inspector_font` (Inspector Font) line each, written only while the list has them and merged like `bookmark`: what another Lumen window added meanwhile is kept.
 
 Each tab keeps its own folder, history, filter and selection; a tab is reloaded when you come back to it.
 

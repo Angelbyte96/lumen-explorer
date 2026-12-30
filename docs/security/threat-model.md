@@ -13,6 +13,7 @@ sources:
   - src/open_here.rs
   - src/fs/**
   - src/setup/**
+  - src/setup/update.rs
   - src/config.rs
   - src/main.rs
   - .github/workflows/**
@@ -24,7 +25,7 @@ status: current
 
 # Modelo de amenazas
 
-Lumen corre con los privilegios de la persona que lo ejecuta y no maneja contraseñas, tokens ni red (ver [nfr.md](../architecture/nfr.md), privacidad). El daño posible es por tanto **el que esa persona ya puede hacer**: leer, copiar, mover o borrar sus archivos, abrir programas y cambiar su configuración de usuario. Las amenazas relevantes son que **entrada no confiable** (archivos, nombres, mensajes de otras apps) induzca a Lumen a hacer algo que la persona no pidió, que **Setup** deje el equipo en un estado inseguro, o que un **binario manipulado** llegue a quien descarga Lumen. No hay roles, cuentas ni autenticación propias, por eso no existe `auth.md`.
+Lumen corre con los privilegios de la persona que lo ejecuta y no maneja contraseñas ni tokens; la red solo la usa, en Linux y a pedido, para actualizarse (sección 11; ver [nfr.md](../architecture/nfr.md), privacidad). El daño posible es por tanto **el que esa persona ya puede hacer**: leer, copiar, mover o borrar sus archivos, abrir programas y cambiar su configuración de usuario. Las amenazas relevantes son que **entrada no confiable** (archivos, nombres, mensajes de otras apps) induzca a Lumen a hacer algo que la persona no pidió, que **Setup** deje el equipo en un estado inseguro, o que un **binario manipulado** llegue a quien descarga Lumen. No hay roles, cuentas ni autenticación propias, por eso no existe `auth.md`.
 
 S Suplantación · T Manipulación (Tampering) · R Repudio · I Divulgación de información · D Denegación de servicio · E Elevación de privilegios.
 
@@ -161,11 +162,11 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 
 | Amenaza (STRIDE) | Ejemplo | Mitigación en el código | Brecha o acción |
 |---|---|---|---|
-| T | Un binario modificado se publica como oficial | Los archivos se construyen solo en `release.yml` desde el repositorio; el tag debe coincidir con `Cargo.toml` y ser anotado (`scripts/check-release-tag.sh`, `check-annotated-tag.sh`); `--verify-tag` en `gh release create`; un tag nunca se mueve (`README.md`: "Releases") | No hay sumas de verificación ni firma para los archivos de Linux; el `.exe` está sin firmar hasta que se apruebe SignPath (`README.md`: "Code signing policy") |
+| T | Un binario modificado se publica como oficial | Los archivos se construyen solo en `release.yml` desde el repositorio; el tag debe coincidir con `Cargo.toml` y ser anotado (`scripts/check-release-tag.sh`, `check-annotated-tag.sh`); `--verify-tag` en `gh release create`; un tag nunca se mueve (`README.md`: "Releases") | No se publican sumas ni firma para los archivos de Linux (la actualización usa el `digest` que da la API de GitHub, sección 11); el `.exe` está sin firmar hasta que se apruebe SignPath (`README.md`: "Code signing policy") |
 | T | Dependencia comprometida | `Cargo.lock` está versionado y CI usa `--locked`; `egui-winit` se vendoriza con un único parche documentado (`vendor/egui-winit/LUMEN.md`; ver [ADR 0002](../adr/0002-vendored-egui-winit-menu-key-patch.md)); los decodificadores son Rust puro (`Cargo.toml`, comentarios de `image` y `resvg`); `cargo-deny` busca avisos de RustSec y crates de fuera de crates.io cada semana y al cambiar las dependencias (`.github/workflows/dependencies.yml`, `deny.toml`) | `chrono` no tiene mantenimiento (RUSTSEC-2026-0543, aceptado en `deny.toml`); se usa solo en `src/format.rs` |
 | T | Una acción de GitHub de terceros cambia bajo la misma etiqueta | `release.yml` fija `permissions: contents: read` y concede escritura solo al job `publish`; `actions/checkout` usa `persist-credentials: false` | Las acciones se referencian por etiqueta móvil, no por SHA (`actions/checkout@v5`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, etc.). `windows.yml` no declara `permissions:` y corre en `pull_request` |
 | S | Alguien con acceso a la cuenta publica un tag | Un solo mantenedor y aprobación manual de cada solicitud de firma, según `README.md`: "Code signing policy" | Las reglas de protección de `main` y de tags no están en el repositorio. TBD (owner: Angelbyte96) |
-| I | Telemetría o filtración de datos | Sin telemetría ni comprobación de actualizaciones (`README.md`); `Cargo.lock` sin cliente HTTP ni TLS | Ninguna conocida |
+| I | Telemetría o filtración de datos | Sin telemetría; la comprobación de versiones solo a pedido (sección 11) y sin identificadores | GitHub ve la dirección IP y la versión de Lumen |
 | E | Defender pone en cuarentena al `.exe` sin firmar y la persona lo desactiva | Setup en Windows no copia el `.exe` ni crea accesos por sí mismo mientras esté sin firmar (`INSTALL_HELD`) | Dependiente de la firma con SignPath; ver [ADR 0003](../adr/0003-windows-setup-emits-powershell-script.md) |
 
 ## 10. Archivo de ajustes local (`src/config.rs`)
@@ -176,6 +177,22 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 | I | El archivo guarda rutas (marcadores, pestañas, carpetas visitadas) que revelan hábitos | Se escribe con los permisos por defecto del sistema (`Config::save` no cambia el modo) | > Inferred: legible por quien pueda leer la carpeta personal. Sin acción |
 | I | `crash.log` guarda el mensaje de un panic, que puede nombrar un archivo o carpeta | Queda en la carpeta de ajustes, no se envía a ningún lado y su tamaño está limitado (`src/crash.rs`); `README.md` pide leerlo antes de adjuntarlo a un reporte | Ninguna conocida |
 | D | Archivo ilegible o corrupto impide arrancar | Un error de lectura arranca con valores por defecto y no guarda esa sesión (`config::open`); un byte no UTF-8 solo estropea su línea (`Config::load`) | Ninguna conocida |
+
+## 11. Actualización desde GitHub (Linux, `src/setup/update.rs`)
+
+Lo que llega de la red es entrada no confiable y termina siendo el binario que se ejecuta. Ver [ADR 0005](../adr/0005-linux-self-update-from-github-releases.md).
+
+| Amenaza (STRIDE) | Ejemplo | Mitigación en el código | Brecha o acción |
+|---|---|---|---|
+| S | Alguien en la red se hace pasar por GitHub | Solo HTTPS, redirecciones incluidas (`https_only`), con las raíces de `webpki-roots` | Un proxy de `HTTPS_PROXY` se respeta, como en otros programas |
+| T | La respuesta apunta a otro anfitrión o a otro repositorio | La dirección debe ser exactamente `…/releases/download/<etiqueta>/lumen-v<versión>-linux-x86_64.tar.gz` del repositorio | Ninguna conocida |
+| T | El archivo llega dañado o cambiado | SHA-256 igual al `digest` de la API; sin `digest` no se instala | El `digest` viene del mismo origen: una cuenta o un flujo de publicación comprometidos pasan la comprobación. No hay firma |
+| T / E | El archivo trae enlaces o rutas que escriben fuera | `tar` solo lista y vuelca a su salida `lumen/lumen`, que debe ser un archivo regular; el archivo lo crea Lumen | El `tar` se busca en el `PATH` de la persona |
+| D | Descarga o respuesta sin fin, o detenida | Topes de tamaño mientras se lee, límite por lectura y total; todo fuera del hilo de la interfaz | Ninguna conocida |
+| T | Un fallo a medias deja Lumen sin binario | Se prepara en `.lumen-update-<pid>-<n>`, una carpeta por descarga, junto al instalado y se renombra al final; el directorio se borra ante cualquier fallo, al cerrar y, si quedó de un proceso muerto, en la siguiente actualización | Si el proceso muere, el directorio queda hasta entonces |
+| T | Una copia en marcha queda a medias al reiniciar | El cambio y el reinicio esperan a que no quede ninguna copia ni movimiento; borrar y enviar a la papelera terminan en el mismo fotograma | Los envíos por Tailscale siguen aparte. Otras ventanas de Lumen ya abiertas siguen con la versión anterior hasta reabrirlas; sus miniaturas SVG siguen funcionando (`src/fs/svg.rs` lanza `/proc/self/exe`) |
+| T | Una ventana con una oferta antigua vuelve a una versión anterior | Solo se reemplaza el binario si el instalado es el mismo archivo (dispositivo e inodo) que ejecuta la ventana (`/proc/self/exe`); si otra ventana o una instalación lo cambió, no se toca y se pide reabrir Lumen | Entre esa comprobación y el renombrado otra ventana podría cambiarlo: son dos llamadas seguidas |
+| R | El reinicio oculta el error de una operación | Una copia, movimiento, borrado, renombrado o creación que falla con una actualización en marcha anula el reinicio automático: el error se muestra y la persona reinicia con «Restart to update» | Si la sesión no se puede guardar al cerrar, Lumen reinicia igual y solo lo dice por stderr |
 
 ## Open questions
 

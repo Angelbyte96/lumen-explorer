@@ -1,0 +1,52 @@
+---
+title: 0005 - En Linux, Lumen se actualiza desde los Releases de GitHub, a pedido
+owner: Angelbyte96
+sources:
+  - src/setup/update.rs
+  - src/ui/setup_view.rs
+  - src/app.rs
+  - Cargo.toml
+verified: bf2b2d8
+status: current
+---
+
+# 0005. En Linux, Lumen se actualiza desde los Releases de GitHub, a pedido
+
+- **Status:** accepted
+- **Date:** 2026-12-29
+- **Deciders:** Angelbyte96
+- **Affects:** [Lumen Setup](../features/setup/README.md), [opciones](../features/options/README.md), [modelo de amenazas](../security/threat-model.md)
+
+## Context
+
+Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «Install this copy over». Se quería un botón que lo hiciera todo y reiniciara Lumen, sin romper la política de privacidad del `README.md`, en la que se apoya la solicitud de firma: el programa no transfiere información salvo que la persona lo pida.
+
+## Decision
+
+- Solo Linux. En Windows no cambia nada (ver [ADR 0003](0003-windows-setup-emits-powershell-script.md)).
+- Lumen pregunta a `https://api.github.com/repos/Angelbyte96/lumen-explorer/releases/latest` únicamente al pulsar «Check for updates», o una vez al arrancar si la persona activa «Check for updates on startup», apagada por defecto (`check_updates`). Es un GET sin identificadores, con `User-Agent: lumen/<versión>`.
+- Solo cuenta una versión estable mayor (comparación numérica `x.y.z`).
+- La descarga debe venir de la dirección del propio repositorio, por HTTPS también tras redirecciones, pesar como máximo 64 MiB y coincidir con el SHA-256 (`digest`) que da la API. Sin `digest` no se instala nada.
+- Del archivo solo se toma `lumen/lumen`, un archivo regular y no vacío, con el `tar` del sistema.
+- El binario nuevo se prepara junto al instalado y se renombra sobre él justo antes de reiniciar, cuando no queda ninguna copia ni movimiento en marcha. Lumen guarda la sesión, se cierra y arranca la ruta instalada con `--updated`.
+- Si una operación con archivos falla mientras la actualización está en marcha, Lumen no se reinicia solo: el botón pasa a «Restart to update» y lo decide la persona.
+- Solo se reemplaza el binario que la ventana está ejecutando; si otro lo cambió, se pide reabrir Lumen.
+- Con el `.deb`, o fuera de x86_64, Lumen solo abre la página del Release: los archivos son de `apt`, o no hay descarga para esa máquina.
+- El cliente es `ureq` con `rustls` y el proveedor criptográfico `ring`; las huellas, `sha2`. Ambos son dependencias solo de Linux.
+
+## Alternatives considered
+
+| Option | Why not |
+|---|---|
+| Publicar un `SHA256SUMS` y leerlo | La API de GitHub ya da el `digest` de cada archivo; el origen de confianza sería el mismo |
+| Firmar los archivos y verificar la firma | Es lo único que protege contra una cuenta comprometida, pero pide gestionar una clave privada. Queda pendiente |
+| Comprobar siempre al arrancar | Contradice la política de privacidad |
+| La feature `rustls` de `ureq` (proveedor `aws-lc-rs`) | El binario crecía 2,0 MB en lugar de 1,24 MB (medido sobre 11,7 MB) y compila una biblioteca C mucho mayor |
+| `curl` o `wget` del sistema | No están garantizados, y sus redirecciones y topes de tamaño habría que controlarlos desde fuera |
+| El crate `tar` | El `tar` del sistema basta para sacar un solo archivo |
+
+## Consequences
+
+- **Good:** actualizar es un botón. Un fallo en cualquier paso deja el binario instalado byte por byte como estaba.
+- **Bad:** el SHA-256 viene del mismo sitio que la descarga: detecta un archivo dañado o cambiado en el camino, no una cuenta o un flujo de publicación comprometidos. `rustls` marca `ring` como obsoleto por no tener intercambio de claves poscuántico (`#[allow(deprecated)]` en `Https::new`). El nombre del archivo, la etiqueta `vX.Y.Z` y la entrada `lumen/lumen` pasan a ser un contrato: cambiarlos rompe las versiones ya instaladas.
+- **Follow-ups:** firma de los archivos de Linux; botón de actualización en Windows, a probar contra Defender en su propia tarea.

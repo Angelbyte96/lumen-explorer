@@ -1,6 +1,6 @@
 # Lumen — documentación
 
-Lumen es un explorador de archivos de escritorio, rápido, ligero y pensado para el teclado, escrito en Rust con eframe/egui (`Cargo.toml`: `description`). Corre en Linux (Wayland y X11) y en Windows 10/11, y lo usa una sola persona sobre su propio equipo: no tiene servidor, cuenta de usuario, telemetría ni comprobación de actualizaciones (`README.md`).
+Lumen es un explorador de archivos de escritorio, rápido, ligero y pensado para el teclado, escrito en Rust con eframe/egui (`Cargo.toml`: `description`). Corre en Linux (Wayland y X11) y en Windows 10/11, y lo usa una sola persona sobre su propio equipo: no tiene servidor, cuenta de usuario ni telemetría, y solo busca actualizaciones, en Linux, cuando se le pide (`README.md`).
 
 ## Empezar aquí
 
@@ -43,6 +43,7 @@ Cada funcionalidad tiene su README (componentes, C4 nivel 3) y, cuando hay mater
 | [0002](adr/0002-vendored-egui-winit-menu-key-patch.md) | accepted | Mantener una copia vendorizada de `egui-winit` con un solo parche para que la tecla Menú abra el menú contextual (Mayús+F10) |
 | [0003](adr/0003-windows-setup-emits-powershell-script.md) | accepted | Mientras el `.exe` no esté firmado, Setup en Windows copia un script de PowerShell en lugar de instalar, porque Defender pone en cuarentena un binario sin firmar que se copia a AppData |
 | [0004](adr/0004-keymap-as-action-lines.md) | accepted | Guardar los atajos en un archivo `keymap` propio, una línea por acción, en lugar de JSON o de claves en `config` |
+| [0005](adr/0005-linux-self-update-from-github-releases.md) | accepted | En Linux, Lumen se actualiza desde los Releases de GitHub solo a pedido, verificando el SHA-256 que da la API, sin firma |
 
 ## Lo que no existe en `docs/` y por qué
 
@@ -51,7 +52,7 @@ Lumen es una aplicación de escritorio local de una sola persona, sin servidor n
 | Documento | Por qué no está |
 |---|---|
 | `architecture/c4-containers.md` | Lumen es un único ejecutable y no hay workspace ni más desplegables; el nivel C4 2 cabe en el apartado «Un solo desplegable» de [c4-context.md](architecture/c4-context.md) |
-| `api/` | No hay API ni contrato que generar: no hay red, ni endpoints, ni cliente HTTP en `Cargo.lock` |
+| `api/` | Lumen no ofrece ninguna API; la única que consume es la de Releases de GitHub para actualizarse ([ADR 0005](adr/0005-linux-self-update-from-github-releases.md)) |
 | `security/auth.md` | No hay autenticación, roles ni permisos propios: Lumen corre con los permisos de quien lo ejecuta; lo dice [threat-model.md](security/threat-model.md) |
 | `security/data-classification.md` | No se tratan datos sensibles más allá de lo que la persona ya tiene en su disco; lo único personal es el archivo de ajustes, tratado en [config.md](operations/config.md) y en el modelo de amenazas |
 | `operations/errors.md` | No hay catálogo de códigos de error de un servicio: los fallos se muestran en la lista o en un diálogo, y cada feature los documenta en sus `flows.md` |
