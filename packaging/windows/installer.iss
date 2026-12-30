@@ -327,7 +327,9 @@ begin
       RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, Key);
 end;
 
-// Keeps what another program had there, so uninstalling can give it back.
+// Keeps what another program had there, so uninstalling can give it back: the
+// default verb and a copy of `open`, where src/setup/windows.rs keeps them, so
+// each can give back what the other kept.
 procedure SaveDefault(const Kind: String);
 var Shell, Saved, Value: String;
 begin
@@ -337,14 +339,12 @@ begin
   if RegKeyExists(HKEY_CURRENT_USER, Saved) then
     Exit;
   if RegQueryStringValue(HKEY_CURRENT_USER, Shell, '', Value) then
-    RegWriteStringValue(HKEY_CURRENT_USER, Saved, 'Default', Value)
-  else
-    RegWriteStringValue(HKEY_CURRENT_USER, Saved, 'Default', '');
+    RegWriteStringValue(HKEY_CURRENT_USER, Saved, '', Value);
   if RegQueryStringValue(HKEY_CURRENT_USER, Shell + '\open\command', '', Value) then
   begin
-    RegWriteStringValue(HKEY_CURRENT_USER, Saved, 'OpenCommand', Value);
+    RegWriteStringValue(HKEY_CURRENT_USER, Saved + '\open\command', '', Value);
     if RegQueryStringValue(HKEY_CURRENT_USER, Shell + '\open\command', 'DelegateExecute', Value) then
-      RegWriteStringValue(HKEY_CURRENT_USER, Saved, 'OpenDelegate', Value);
+      RegWriteStringValue(HKEY_CURRENT_USER, Saved + '\open\command', 'DelegateExecute', Value);
   end;
 end;
 
@@ -356,6 +356,8 @@ begin
   if not LumenDefault(Kind) then
     SaveDefault(Kind);
   RegWriteStringValue(HKEY_CURRENT_USER, Shell + '\open\command', '', FolderCommand);
+  // Windows would run this one of another program's instead of the command.
+  RegDeleteValue(HKEY_CURRENT_USER, Shell + '\open\command', 'DelegateExecute');
   RegWriteStringValue(HKEY_CURRENT_USER, Shell, '', 'open');
   if RegKeyExists(HKEY_CURRENT_USER, Shell + '\' + OLD_VERB) then
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, Shell + '\' + OLD_VERB);
@@ -371,14 +373,14 @@ begin
   // Only what is still Lumen's: another program may have taken the default since.
   if LumenDefault(Kind) then
   begin
-    if RegQueryStringValue(HKEY_CURRENT_USER, Saved, 'Default', Value) and (Value <> '') then
+    if RegQueryStringValue(HKEY_CURRENT_USER, Saved, '', Value) and (Value <> '') then
       RegWriteStringValue(HKEY_CURRENT_USER, Shell, '', Value)
     else
       RegDeleteValue(HKEY_CURRENT_USER, Shell, '');
-    if RegQueryStringValue(HKEY_CURRENT_USER, Saved, 'OpenCommand', Value) then
+    if RegQueryStringValue(HKEY_CURRENT_USER, Saved + '\open\command', '', Value) then
     begin
       RegWriteStringValue(HKEY_CURRENT_USER, Shell + '\open\command', '', Value);
-      if RegQueryStringValue(HKEY_CURRENT_USER, Saved, 'OpenDelegate', Value) then
+      if RegQueryStringValue(HKEY_CURRENT_USER, Saved + '\open\command', 'DelegateExecute', Value) then
         RegWriteStringValue(HKEY_CURRENT_USER, Shell + '\open\command', 'DelegateExecute', Value)
       else
         RegDeleteValue(HKEY_CURRENT_USER, Shell + '\open\command', 'DelegateExecute');

@@ -36,11 +36,13 @@ Reg-WriteDword $entry 'NoModify' 1
 Reg-WriteDword $entry 'NoRepair' 1
 Reg-WriteDword $entry 'EstimatedSize' 4096
 Set-User-Path "$seed;$legacy" 'ExpandString'
+$other = '"C:\Windows\notepad.exe" "%1"'
 foreach ($kind in @('Directory', 'Drive')) {
   Reg-Write "$classes\$kind\shell" '' 'open'
   Reg-Write "$classes\$kind\shell\open\command" '' $command
-  # What the script keeps of another program's default, empty on a clean machine.
-  Reg-Write "Software\LumenSetup\$kind" 'Default' ''
+  # What the script kept of the program that opened folders before Lumen.
+  Reg-Write "Software\LumenSetup\$kind" '' 'open'
+  Reg-Write "Software\LumenSetup\$kind\open\command" '' $other
 }
 Reg-Write "$classes\Directory\shell\OpenInLumen" 'MUIVerb' 'Open in Lumen'
 Reg-Write "$classes\Directory\shell\OpenInLumen" 'Icon' $oldExe
@@ -105,6 +107,9 @@ Check "The settings are kept ($($kept -join ' | '))" (($kept -contains 'language
 # Everything off, in folders with accents: silence must turn nothing on, and
 # Lumen reads the record as UTF-8.
 Uninstall-Silent 'upgrade-uninstall.log'
+foreach ($kind in @('Directory', 'Drive')) {
+  Check "$kind goes back to the program from before Lumen ($(Reg-Text "$classes\$kind\shell\open\command"))" (((Reg-Text "$classes\$kind\shell") -eq 'open') -and ((Reg-Text "$classes\$kind\shell\open\command") -eq $other))
+}
 Set-User-Path $seed 'ExpandString'
 $from = "$env:USERPROFILE\Año\Lumen"; $to = "$env:USERPROFILE\Canción\Lumen"
 New-Item -Force -ItemType Directory $from | Out-Null
