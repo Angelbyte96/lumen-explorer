@@ -82,9 +82,10 @@ jobs:
           $file = "C:\t\dist\$wanted"
           if (!(Test-Path $file)) { throw "No $wanted in C:\t\dist: $(Get-ChildItem C:\t\dist | Select-Object -ExpandProperty Name)" }
           $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-          if ($info.ProductName -ne 'Lumen') { throw "The setup.exe says '$($info.ProductName)', not Lumen" }
+          # Inno fills both with spaces.
+          if ($info.ProductName.Trim() -ne 'Lumen') { throw "The setup.exe says '$($info.ProductName)', not Lumen" }
           # An installer another version was compiled with would upgrade nothing.
-          if (!$info.ProductVersion.StartsWith($env:LUMEN_VERSION)) { throw "The setup.exe says '$($info.ProductVersion)', not $env:LUMEN_VERSION" }
+          if ($info.ProductVersion.Trim() -ne $env:LUMEN_VERSION) { throw "The setup.exe says '$($info.ProductVersion)', not $env:LUMEN_VERSION" }
       - name: Install, check, reinstall and uninstall
         shell: pwsh
         run: scripts\windows-installer-check\install.ps1

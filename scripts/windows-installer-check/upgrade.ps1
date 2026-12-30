@@ -57,7 +57,6 @@ New-Item -Force -ItemType Directory (Split-Path $cfg) | Out-Null
 Copy-Item C:\t\mesa\x\x64\*.dll $legacy
 $running = Open-Exe $oldExe $s ''
 Set-Content -Path $cfg -Value "window = 960x640`nlanguage = en`ntab = $env:USERPROFILE`ntab = $s"
-$settings = Get-Content -Raw $cfg
 Shot u1-old-install
 
 Install-Silent 'upgrade-install.log'
@@ -100,8 +99,8 @@ $text = if (Test-Path $record) { Get-Content -Raw $record } else { '' }
 Check "The record names the new folder and version ($($text.Trim()))" ($text.Contains("dir=$app") -and $text.Contains("version=$version"))
 Check 'The record no longer names the old folder' (-not $text.Contains($legacy))
 
-# The settings are Lumen's own file: the upgrade must not touch it.
-Check 'The settings are untouched' ((Get-Content -Raw $cfg) -eq $settings)
+# The old Lumen saves its session as it closes: the file is its own, and is kept.
+Check 'The settings are still there' (@(Get-Content -ErrorAction Ignore $cfg) -contains 'language = en')
 
 # Everything off, in folders with accents: silence must turn nothing on, and
 # Lumen reads the record as UTF-8.
@@ -111,7 +110,11 @@ $from = "$env:USERPROFILE\Año\Lumen"; $to = "$env:USERPROFILE\Canción\Lumen"
 New-Item -Force -ItemType Directory $from | Out-Null
 Copy-Item C:\t\new\lumen.exe "$from\lumen.exe"
 [IO.File]::WriteAllText($record, "dir=$from`nversion=$oldVersion`n")
+# With no Lumen open to save them, the settings must not change by a byte.
+[IO.File]::WriteAllText($cfg, "language = es`ntab = $s`n# mine`n")
+$settings = (Get-FileHash $cfg).Hash
 Install-Silent 'accents.log' $to
+Check 'The settings are untouched' ((Get-FileHash $cfg).Hash -eq $settings)
 Check 'The exe goes to the folder with accents' (Test-Path -LiteralPath "$to\lumen.exe")
 Check 'The old folder with accents is gone' (-not (Test-Path -LiteralPath $from))
 $text = [IO.File]::ReadAllText($record)
