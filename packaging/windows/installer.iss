@@ -149,6 +149,7 @@ const
   LINK_DEPTH = 5;
   // CompareStringOrdinal's answer for two equal texts.
   SAME_TEXT = 2;
+  READ_ONLY = $00000001;
   // How long Lumen gets to close after it starts the uninstaller, in tenths.
   CLOSING_TIME = 30;
 
@@ -164,6 +165,8 @@ var
 // How Windows itself compares file names: any letter, no code page.
 function CompareStringOrdinal(A: String; LengthA: Integer; B: String; LengthB: Integer; IgnoreCase: Integer): Integer;
   external 'CompareStringOrdinal@kernel32.dll stdcall';
+function SetFileAttributes(FileName: String; Attributes: LongWord): Integer;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
 
 function AppExe: String;
 begin
@@ -598,7 +601,7 @@ end;
 
 // Makes the shortcut Name of Dir start the new exe if it started the old one.
 // Its arguments stay, and so does an icon that is not the old exe's.
-procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String);
+procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String; const Attributes: LongWord);
 var Folder, Item, Link, Shown: Variant; Target, Icon: String; Ours: Boolean;
 begin
   // WScript.Shell also reads a shortcut that cannot be written, but it loses the
@@ -612,26 +615,32 @@ begin
   except
     Icon := '';
   end;
+  // A read-only one cannot even be opened below: it is again once changed.
+  if Ours and (Attributes and READ_ONLY <> 0) then
+    SetFileAttributes(Dir + '\' + Name, Attributes - READ_ONLY);
   try
     Folder := Shell.NameSpace(Dir);
     Item := Folder.ParseName(Name);
     Link := Item.GetLink;
     Target := Link.Path;
     Ours := IsOldExe(Target);
-    if not Ours then
-      Exit;
-    Link.Path := AppExe;
-    Link.WorkingDirectory := ExpandConstant('{app}');
-    if Pos('\' + BINARY + ',', Lowercase(Icon)) > 0 then
-      Link.SetIconLocation(AppExe, 0);
-    Link.Save();
-    Log('Shortcut moved to the new Lumen: ' + Dir + '\' + Name);
+    if Ours then
+    begin
+      Link.Path := AppExe;
+      Link.WorkingDirectory := ExpandConstant('{app}');
+      if Pos('\' + BINARY + ',', Lowercase(Icon)) > 0 then
+        Link.SetIconLocation(AppExe, 0);
+      Link.Save();
+      Log('Shortcut moved to the new Lumen: ' + Dir + '\' + Name);
+    end;
   except
     // One that cannot be read or written stays as it is: the user is told.
     if Ours then
       LeftLinks := LeftLinks + #13#10 + Dir + '\' + Name;
     Log('Shortcut left as it was: ' + Dir + '\' + Name + ': ' + GetExceptionMessage);
   end;
+  if Attributes and READ_ONLY <> 0 then
+    SetFileAttributes(Dir + '\' + Name, Attributes);
 end;
 
 procedure RepointLinksIn(const Shell, Script: Variant; const Dir: String; const Depth: Integer);
@@ -651,7 +660,7 @@ begin
       // One that OneDrive keeps in the cloud is only downloaded for its name.
       else if (CompareText(ExtractFileExt(Found.Name), '.lnk') = 0)
         and ((Found.Attributes and NOT_HERE = 0) or NamesLumen(Found.Name)) then
-        RepointLink(Shell, Script, Dir, Found.Name);
+        RepointLink(Shell, Script, Dir, Found.Name, Found.Attributes);
     until not FindNext(Found);
   finally
     FindClose(Found);

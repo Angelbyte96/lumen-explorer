@@ -54,12 +54,15 @@ Link-Make $copy $oldExe '' "$oldExe,0"
 Link-Make $own $oldExe '"C:\Windows"' 'C:\Windows\System32\shell32.dll,4'
 Link-Make $foreign 'C:\Windows\notepad.exe' '' 'C:\Windows\notepad.exe,0'
 $foreignHash = (Get-FileHash $foreign).Hash
-# One deep in the desktop, and one that cannot be written.
+# One deep in the desktop, a read-only one, and one Windows does not let change.
 $deep = "$copies\1\2\3"; New-Item -Force -ItemType Directory $deep | Out-Null
 Link-Make "$deep\Lumen.lnk" $oldExe '' "$oldExe,0"
 $stuck = "$copies\Stuck.lnk"
 Link-Make $stuck $oldExe '' "$oldExe,0"
-Set-ItemProperty $stuck IsReadOnly $true
+icacls $stuck /deny "${env:USERNAME}:(W)" | Out-Null
+$readOnly = "$copies\ReadOnly.lnk"
+Link-Make $readOnly $oldExe '' "$oldExe,0"
+Set-ItemProperty $readOnly IsReadOnly $true
 # A junction, which a folder of OneDrive looks like.
 New-Item -Force -ItemType Directory C:\t\linked | Out-Null
 New-Item -ItemType Junction -Path "$(Split-Path $copies)\Linked" -Target C:\t\linked | Out-Null
@@ -105,13 +108,14 @@ Check "The user's file is untouched ($(Get-Content -Raw "$legacy\mine.txt"))" ((
 $start = Link-Get $startLink
 Check "The Start menu shortcut starts the new exe ($($start.TargetPath))" ($start -and $start.TargetPath -eq $exe)
 Check 'The desktop shortcut stays off, as the old install had it' (-not (Test-Path $deskLink))
-foreach ($link in @($pin, $copy, $linked, "$deep\Lumen.lnk")) {
+foreach ($link in @($pin, $copy, $linked, "$deep\Lumen.lnk", $readOnly)) {
   $l = Link-Get $link
   Check "$link starts the new exe ($($l.TargetPath))" ($l.TargetPath -eq $exe)
   Check "It works in the new folder and has the new icon ($($l.WorkingDirectory) $($l.IconLocation))" (($l.WorkingDirectory -eq $app) -and ($l.IconLocation -eq "$exe,0"))
 }
 $l = Link-Get $own
 Check "A shortcut of the user's keeps its arguments and icon ($($l.TargetPath) $($l.Arguments) $($l.IconLocation))" (($l.TargetPath -eq $exe) -and ($l.Arguments -eq '"C:\Windows"') -and ($l.IconLocation -like '*shell32.dll,4'))
+Check 'The read-only one still is' (Get-ItemProperty $readOnly).IsReadOnly
 $told = (Get-Content -Raw "$out\upgrade-install.log") -match '(?s)These shortcuts could not be changed.*?Deinitializing'
 Check 'The user is told of the one that could not be changed, and only of it' ($told -and $Matches[0].Contains($stuck) -and -not $Matches[0].Contains('Lumen ñ.lnk') -and -not $Matches[0].Contains('Other.lnk'))
 Check "Another program's shortcut is untouched" ((Get-FileHash $foreign).Hash -eq $foreignHash)
