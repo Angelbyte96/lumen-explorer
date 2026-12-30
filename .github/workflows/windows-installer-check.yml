@@ -1,0 +1,113 @@
+# Build Lumen's Windows installer (packaging/windows/installer.iss) and prove that
+# it works on a Windows runner: silent install, shortcuts, PATH, registry, the
+# record Lumen Setup reads, a folder opening in it, a reinstall, an upgrade from
+# the old PowerShell script's install, the uninstall, and what both must refuse
+# (scripts/windows-installer-check/).
+# Only by hand: Actions tab -> "Windows installer check" -> Run workflow, on any branch.
+# Then open the run -> Artifacts -> windows-installer-check and read install.txt,
+# upgrade.txt and guards.txt; a green run says every case passed, not that Defender accepts
+# the installer (that needs a real PC: S8, S11).
+# The control job builds the Lumen that was quarantined on 2026-10-27 and uploads
+# it: it is the known-flagged file to try on a real PC next to the setup.exe.
+name: Windows installer check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # As in windows-ui-check.yml: a fixed Mesa version and hash, change both.
+  MESA: "26.3.3"
+  MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+
+jobs:
+  # The same job name as in windows.yml, so it reads the Rust cache main saved there.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Get Mesa and make room for the files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir C:\t\new, C:\t\mesa, C:\t\dist, C:\t\out | Out-Null
+          # The exe the old script install would have copied, for the upgrade case.
+          Copy-Item target\release\lumen.exe C:\t\new
+          $file = "mesa3d-$env:MESA-release-msvc.7z"
+          gh release download $env:MESA -R pal1000/mesa-dist-win -p $file -D C:\t\mesa
+          $hash = (Get-FileHash "C:\t\mesa\$file").Hash
+          if ($hash -ne $env:MESA_SHA256) { throw "$file has another hash: $hash" }
+          7z x "C:\t\mesa\$file" -oC:\t\mesa\x | Out-Null
+      - name: Compile the installer
+        shell: pwsh
+        run: scripts\build-windows-installer.ps1 C:\t\dist
+      - name: Install, check, reinstall and uninstall
+        shell: pwsh
+        run: scripts\windows-installer-check\install.ps1
+      - name: Upgrade an old script-style install
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-installer-check\upgrade.ps1
+      - name: Refusals, an open Lumen and the languages
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-installer-check\guards.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-installer-check
+          path: C:\t\out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lumen-windows-setup
+          path: C:\t\dist\lumen-*-setup.exe
+          if-no-files-found: error
+
+  # The file Defender flagged on a real PC, built here: what to try there next to
+  # the setup.exe when S8's test on the user's laptop comes.
+  control:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: abaf2c568ad0e2c26f92e356d88b6e33433c804e
+          path: old
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Build the Lumen that was quarantined
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir C:\t\control | Out-Null
+          cargo build --release --locked --manifest-path old\Cargo.toml
+          Move-Item old\target\release\lumen.exe C:\t\control\lumen.exe
+          # No other copy for Defender to find.
+          Remove-Item -Recurse -Force old
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lumen-defender-control
+          path: C:\t\control\lumen.exe
+          if-no-files-found: error

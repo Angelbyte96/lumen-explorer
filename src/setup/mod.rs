@@ -1,5 +1,5 @@
-//! Lumen Setup: Lumen installs itself for the current user
-//! (no admin rights, no sudo) and four switches tie it into the desktop.
+//! Lumen Setup: Lumen installs itself for the current user (no sudo; on
+//! Windows its installer does it) and four switches tie it into the desktop.
 //! Each platform's [`System`] reads what the machine has and changes it; the
 //! screen (`ui::setup_view`) only shows that and asks for changes.
 
@@ -12,6 +12,7 @@ pub mod windows;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(any(not(windows), test))]
 use crate::i18n::tr;
 
 /// The switches, as the machine has them or as the user wants them.
@@ -45,12 +46,13 @@ pub enum Origin {
     NotInstalled { default_dir: PathBuf },
 }
 
-/// Windows holds Install back until its releases are code-signed: Defender's
-/// machine learning flags an unsigned exe that copies itself into AppData
-/// and adds shortcuts (Trojan:Win32/Bearfoos.A!ml), and quarantines it. Setup
-/// still opens: it copies a script for the user to run instead, and Uninstall
-/// works. Set to false once signed.
-pub const INSTALL_HELD: bool = cfg!(windows);
+/// On Windows Lumen comes from its installer, which also changes the switches:
+/// Setup only shows the install, points to the installer and uninstalls. A
+/// Lumen that copied itself and added shortcuts was quarantined by Defender.
+pub const BY_INSTALLER: bool = cfg!(windows);
+
+/// The page Lumen's releases are downloaded from.
+pub const RELEASES_URL: &str = "https://github.com/Angelbyte96/lumen-explorer/releases/latest";
 
 /// What Install remembers, in the file `install` next to the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,7 @@ impl Record {
         Some(Self { dir: dir?, version: version.unwrap_or_default() })
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn to_text(&self) -> String {
         format!("dir={}\nversion={}\n", self.dir.display(), self.version)
     }
@@ -83,6 +86,7 @@ impl Record {
         Self::parse(&std::fs::read_to_string(path).ok()?)
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         write_atomic(path, self.to_text().as_bytes())
     }
@@ -127,14 +131,10 @@ pub trait System {
     /// Removes the installed copy, its menu entry and every switch. The
     /// settings (bookmarks, tabs) stay.
     fn uninstall(&self) -> Result<(), String>;
-    /// A script for the user to run that does what [`Self::install`] would:
-    /// what Setup offers while Install is held ([`INSTALL_HELD`]).
-    fn install_script(&self, _dir: &Path, _want: Switches) -> Result<String, String> {
-        Err(tr!("Lumen installs itself here").into())
-    }
-    /// A script for the user to run that does what [`Self::apply`] would.
-    fn apply_script(&self, _want: Switches) -> Result<String, String> {
-        Err(tr!("Lumen changes the switches itself here").into())
+    /// Whether the installer's own uninstaller removes the installed copy:
+    /// [`Self::uninstall`] then only starts it.
+    fn has_uninstaller(&self) -> bool {
+        false
     }
 }
 
@@ -173,6 +173,7 @@ fn keep_mode(_path: &Path, _tmp: &Path) -> std::io::Result<()> {
 
 /// Whether Install may copy Lumen into `dir`: a `name` already there must be
 /// Lumen's own install (the record's folder) or the running file itself.
+#[cfg(any(not(windows), test))]
 pub fn check_free(exe: &Path, dir: &Path, name: &str, record: Option<&Record>) -> Result<(), String> {
     let to = dir.join(name);
     if to.symlink_metadata().is_err() || same_file(exe, &to) || record.is_some_and(|record| same_file(&record.dir, dir)) {
@@ -191,6 +192,7 @@ pub fn remove_file(path: &Path) -> std::io::Result<()> {
 
 /// Copies the running binary to `dir/name` through a temporary file, so a
 /// failed copy leaves an older install whole.
+#[cfg(any(not(windows), test))]
 pub fn copy_binary(exe: &Path, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let to = dir.join(name);

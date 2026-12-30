@@ -7,6 +7,7 @@ sources:
   - src/setup/windows.rs
   - src/ui/setup_view.rs
   - src/file_manager1.rs
+  - packaging/windows/installer.iss
   - assets/lumen.desktop
 verified: db68506
 status: current
@@ -14,7 +15,7 @@ status: current
 
 # Modelo de datos
 
-Setup no tiene base de datos. Guarda un único archivo propio (`install`, junto a los ajustes) y el resto de lo que «posee» son archivos y claves del sistema que escribe en la máquina de la persona. Las estructuras en memoria son pequeñas; el diagrama resume cómo se relacionan.
+Setup no tiene base de datos. Hay un único archivo propio (`install`, junto a los ajustes) y el resto de lo que «posee» son archivos y claves del sistema en la máquina de la persona, que escribe Setup en Linux y el instalador en Windows. Las estructuras en memoria son pequeñas; el diagrama resume cómo se relacionan.
 
 ```mermaid
 erDiagram
@@ -28,8 +29,8 @@ erDiagram
         String dir
         bool asking_uninstall
         bool uninstalled
-        bool held
-        Option_String copy
+        bool by_installer
+        bool has_uninstaller
         Update update
     }
     ORIGIN {
@@ -64,14 +65,14 @@ erDiagram
 | `Switches::INSTALL` | constante | Lo que Install propone: todo activo salvo el acceso en el escritorio | — | — | `src/setup/mod.rs` |
 | `Origin::Package { exe }` | variante | Lumen viene del gestor de paquetes (el `.deb`, `/usr/bin/lumen`); Setup no instala ni desinstala | — | — | `origin()` cuando `packaged` es `true` |
 | `Origin::Installed { record, running_it }` | variante | Lumen está instalado por Setup en `record.dir`; `running_it` es `true` si el Lumen en marcha es esa copia | — | — | `origin()` cuando el `Record` apunta a una carpeta que aún tiene el binario |
-| `Origin::NotInstalled { default_dir }` | variante | No instalado: Setup ofrece instalar, por defecto en `default_dir` | Linux `~/.local/share/lumen` (o `$XDG_DATA_HOME/lumen`); Windows `%LOCALAPPDATA%\Lumen` | ruta | `origin()` en cualquier otro caso |
-| `Record.dir` | `PathBuf` | Carpeta donde Install copió Lumen | no vacía para que `Record::parse` dé algo | ruta | `Record::save` (en `install`) o el paso `Write-Record` del script (`install_script`, Windows) |
+| `Origin::NotInstalled { default_dir }` | variante | No instalado: Setup ofrece instalar, por defecto en `default_dir` | Linux `~/.local/share/lumen` (o `$XDG_DATA_HOME/lumen`); en Windows la pantalla no la muestra (`BY_INSTALLER`) | ruta | `origin()` en cualquier otro caso |
+| `Record.dir` | `PathBuf` | Carpeta donde está la copia instalada | no vacía para que `Record::parse` dé algo | ruta | `Record::save` (en `install`, Linux) o `WriteRecord` del instalador (Windows) |
 | `Record.version` | `String` | Versión copiada ahí (`CARGO_PKG_VERSION`) | texto libre; vacío si falta la línea | versión | ídem |
-| `SetupScreen.dir` | `String` | Carpeta de instalación tal como se escribe; solo editable cuando no está instalado | texto; Install se deshabilita si queda vacío | ruta | UI; `open` la rellena según el origen |
-| `SetupScreen.asking_uninstall` | `bool` | Se está preguntando «Uninstall Lumen and remove its shortcuts? Your settings stay.» | — | — | `SetupEvent::AskUninstall`/`CancelUninstall`/`Uninstall` |
+| `SetupScreen.dir` | `String` | Carpeta de instalación tal como se escribe; solo editable en Linux cuando no está instalado | texto; Install se deshabilita si queda vacío | ruta | UI; `open` la rellena según el origen |
+| `SetupScreen.asking_uninstall` | `bool` | Se está preguntando antes de desinstalar (el texto depende de la instalación, ver [Flujos](flows.md#desinstalar)) | — | — | `SetupEvent::AskUninstall`/`CancelUninstall`/`Uninstall` |
 | `SetupScreen.uninstalled` | `bool` | Se desinstaló la copia en marcha: solo queda «Close Lumen» | — | — | `handle(Uninstall)` |
-| `SetupScreen.held` | `bool` | Install retenido: Modify e Install copian un script | `INSTALL_HELD` | — | `SetupScreen::held`, llamado por `LumenApp::open_setup` |
-| `SetupScreen.copy` | `Option<String>` | Script esperando ir al portapapeles; el fotograma siguiente lo copia (`ctx.copy_text`) | — | — | `handle` |
+| `SetupScreen.by_installer` | `bool` | Lumen viene de su instalador: sin Install ni Modify, interruptores deshabilitados | `BY_INSTALLER` | — | `SetupScreen::by_installer`, llamado por `LumenApp::open_setup` |
+| `SetupScreen.has_uninstaller` | `bool` | La copia instalada la quita el desinstalador del instalador | `true`/`false` | — | `open` y, en Windows, otra vez al pulsar Uninstall, con `System::has_uninstaller` |
 | `Note` | `Done(String)` o `Failed(String)` | La línea bajo los botones tras un cambio | — | — | `handle` |
 | `Update` | `Idle`, `Busy { since, sent }`, `Done { since }` | Estado del botón de actualizar (ver [Estados](states.md)) | — | segundos del reloj de egui | `press_update`, `tick`, `handle` |
 | `Launch.folder`, `Launch.select` | `PathBuf`, `Option<String>` | Una ventana que lanza el servicio FileManager1: carpeta y, opcional, la entrada a seleccionar | — | — | `show_folders`, `show_items` |
@@ -81,20 +82,20 @@ erDiagram
 | Constante | Valor | Dónde | Efecto |
 |---|---|---|---|
 | `SPIN_LEAD` | 0,25 s | `src/ui/setup_view.rs` | Cuánto gira el botón de actualizar antes de enviar Install |
-| `COPIED_FOR` | 2,5 s | `src/ui/setup_view.rs` | Cuánto dice «Script copied» el botón retenido antes de poder copiar otra vez |
 | `IDLE` | 10 s | `src/file_manager1.rs` | Inactividad tras la que el servicio empieza a salir (suelta el nombre, espera `DRAIN` y sale si no llegó ninguna llamada) |
 | `DRAIN` | 500 ms | `src/file_manager1.rs` | Cuánto sigue escuchando el servicio tras soltar el nombre, por llamadas que el bus ya le había enviado |
 | `MAX_WINDOWS` | 8 | `src/file_manager1.rs` | Ventanas que abre como mucho una llamada; el resto se ignora con un aviso en el log |
 | `BROADCAST_TIMEOUT_MS` | 1000 ms | `src/setup/windows.rs` | Espera de cada ventana al aviso de cambio de `Path` |
-| `SCRIPT_DONE` | «Lumen: done. Reopen Lumen Setup to see the switches.» | `src/setup/windows.rs` | Lo que imprime un script al terminar |
 
 ## Archivo `install`
 
-Texto plano, dos líneas, junto al archivo de ajustes (`record_path`: `config_file.parent()/install`): `dir=<carpeta>` y `version=<versión>` (`Record::to_text`). `Record::parse` ignora las líneas desconocidas, exige un `dir` no vacío y deja `version` vacía si falta. `Record::save` lo escribe con `write_atomic` (archivo temporal `install.lumen-tmp` y renombrado); el script de Windows lo escribe con `[IO.File]::WriteAllText` (función `Write-Record`). Lo crea Install; Uninstall lo borra; los ajustes sobreviven a la desinstalación. La ubicación y las demás claves del archivo de ajustes están en [config.md](../../operations/config.md); no se repiten aquí.
+Texto plano, dos líneas, junto al archivo de ajustes (`record_path`: `config_file.parent()/install`): `dir=<carpeta>` y `version=<versión>` (`Record::to_text`). `Record::parse` ignora las líneas desconocidas, exige un `dir` no vacío y deja `version` vacía si falta. En Linux `Record::save` lo escribe con `write_atomic` (archivo temporal `install.lumen-tmp` y renombrado); en Windows lo escribe el instalador en UTF-8, en `%APPDATA%\lumen\install` (`WriteRecord`). Lo crea la instalación; la desinstalación lo borra; los ajustes sobreviven a la desinstalación. La ubicación y las demás claves del archivo de ajustes están en [config.md](../../operations/config.md); no se repiten aquí.
 
 Si el archivo apunta a una carpeta donde ya no hay binario, `origin()` lo ignora y devuelve `NotInstalled` (`record.filter(|r| r.dir.join(binary_name).is_file())`).
 
-## Lo que Setup escribe en la máquina
+Una instalación de Windows es del instalador cuando su clave de desinstalación (la del `AppId` de Lumen, `{3C1D9E52-…}_is1`) nombra un `.exe` que está en `Record.dir` (`has_uninstaller`); sin él, es del antiguo script.
+
+## Lo que se escribe en la máquina
 
 Cada fila es lo que activa un interruptor. «Quién lo lee» es lo que usa `System::read` para saber si está activo.
 
@@ -113,19 +114,24 @@ Cada fila es lo que activa un interruptor. «Quién lo lee» es lo que usa `Syst
 
 Después de instalar o desinstalar se ejecutan, si existen, `update-desktop-database` y `gtk-update-icon-cache` (solo si ya existe `icon-theme.cache`); al cambiar el servicio, `dbus-send … ReloadConfig`. Todas son opcionales y su salida se descarta (`Linux::run`, `refresh`, `set_dbus_service`).
 
-### Windows (`src/setup/windows.rs`)
+### Windows (`packaging/windows/installer.iss`)
+
+Lo escribe el instalador; Lumen (`src/setup/windows.rs`) lo lee para mostrar los interruptores, y en una instalación del antiguo script lo deshace él mismo. Los interruptores son las tareas del instalador: en una instalación nueva están activas todas salvo el acceso en el escritorio, y sobre una ya hecha parten de lo que la máquina tiene.
 
 | Qué | Dónde | Contenido | Quién lo lee |
 |---|---|---|---|
-| Binario | `<carpeta de instalación>\lumen.exe` (por defecto `%LOCALAPPDATA%\Lumen`) | copia del Lumen en marcha | `origin()` |
-| Entrada del Menú Inicio | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Lumen.lnk` | acceso con icono, carpeta de trabajo y descripción «Lumen» | — |
-| Entrada de «Aplicaciones y características» | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen` | `DisplayName`, `DisplayVersion`, `Publisher` (`Lumen`), `DisplayIcon`, `InstallLocation`, `UninstallString` = `"<exe>" --setup`, `NoModify=1`, `NoRepair=1`, `EstimatedSize` en KiB | — |
-| Acceso en el escritorio | `Lumen.lnk` en la carpeta Escritorio conocida (`SHGetKnownFolderPath`, sigue a OneDrive) | acceso | `file.is_file()` |
-| Valor por defecto | `HKCU\Software\Classes\Directory\shell` y `…\Drive\shell` con valor predeterminado `open`; subclave `open\command` = `"<exe>" "%1"` | el verbo propio del shell, sin entrada nueva en el menú. Lo que otra app tenía (valor predeterminado y subclave `open` entera) se guarda en `HKCU\Software\LumenSetup\Directory` y `…\Drive`, y vuelve al desactivar. Hasta la 0.23.2 era un verbo `lumen` oculto (`ProgrammaticAccessOnly`), que el shell salta como predeterminado: Win+R abría la carpeta con otra app. Además Win+E: `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` = `"<exe>"` con `DelegateExecute` vacío | `default_is_lumen`: valor predeterminado de `Directory\shell` igual a `open` con un `open\command` de Lumen, o uno anterior (`lumen`, `OpenInLumen`) |
+| Binario y licencia | `<carpeta de instalación>\lumen.exe` y `LICENSE` (por defecto `%LOCALAPPDATA%\Programs\Lumen`) | los que trae el instalador | `origin()` (el binario) |
+| Desinstalador | `unins000.exe` en la carpeta de instalación | lo pone Inno Setup | `has_uninstaller` |
+| Entrada del Menú Inicio | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Lumen.lnk` | acceso con icono, carpeta de trabajo y comentario «Lumen» | — |
+| Entrada de «Aplicaciones y características» | la propia de Inno Setup, por el `AppId` fijo | nombre «Lumen» e icono de `lumen.exe` | — |
+| Acceso en el escritorio | `Lumen.lnk` en el escritorio de la persona | acceso | `file.is_file()` |
+| Valor por defecto | `HKCU\Software\Classes\Directory\shell` y `…\Drive\shell` con valor predeterminado `open`; subclave `open\command` = `"<exe>" "%1"` | el verbo propio del shell, sin entrada nueva en el menú. De lo que otra app tenía se guardan en `HKCU\Software\LumenSetup\Directory` y `…\Drive` el valor predeterminado, el comando de `open` y `DelegateExecute`, y vuelven al desactivar. Además Win+E: `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` = `"<exe>"` con `DelegateExecute` vacío | `default_is_lumen`: valor predeterminado de `Directory\shell` igual a `open` con un `open\command` de Lumen, o uno anterior (`lumen`, `OpenInLumen`) |
 | Clic derecho | verbo `OpenInLumen` en `Directory\shell` (`%1`), `Directory\Background\shell` (`%V`) y `Drive\shell` (`%1`), con `MUIVerb` «Open in Lumen», `Icon` y `command` | verbo visible | existe la clave de `Directory\shell\OpenInLumen` |
 | `PATH` | `HKCU\Environment` valor `Path`, conservando su tipo (`REG_SZ` o `REG_EXPAND_SZ`) y sus `%VARIABLES%` | la carpeta de instalación añadida al final; se compara sin distinguir mayúsculas ni barra final | `path_has(valor, carpeta)` |
 
-Tras cambiar asociaciones se llama a `SHChangeNotify(SHCNE_ASSOCCHANGED)`, y tras cambiar `Path`, a un `WM_SETTINGCHANGE` difundido con `SendMessageTimeoutW` (`BROADCAST_TIMEOUT_MS`). Ambas se omiten en las pruebas (`run_tools = false`).
+El instalador avisa de los cambios de entorno y de asociaciones (`ChangesEnvironment`, `ChangesAssociations`) y cierra un Lumen en marcha antes de reemplazarlo (`CloseApplications`). Sobre una instalación del antiguo script borra además su `lumen.exe` (y la carpeta, solo si queda vacía), su línea de `PATH` y su entrada `HKCU\…\Uninstall\Lumen`, y sus accesos pasan a apuntar al binario nuevo, incluidos los anclados a la barra de tareas y las copias en el escritorio y el Menú Inicio (hasta cinco carpetas de profundidad; conservan argumentos e icono propios; de los que OneDrive solo tiene en la nube, los que se llaman como Lumen; si alguno no se puede cambiar, el instalador lo dice). Un `Lumen.lnk` del escritorio que no apunta a una instalación de Lumen se respeta. Su desinstalador deshace lo de la tabla, borra `install` y conserva los ajustes.
+
+Cuando es Lumen quien deshace una instalación del antiguo script, tras cambiar asociaciones llama a `SHChangeNotify(SHCNE_ASSOCCHANGED)`, y tras cambiar `Path`, a un `WM_SETTINGCHANGE` difundido con `SendMessageTimeoutW` (`BROADCAST_TIMEOUT_MS`). Ambas se omiten en las pruebas (`run_tools = false`).
 
 ### Actualización (Linux, `src/setup/update.rs`)
 
@@ -133,4 +139,4 @@ Tras cambiar asociaciones se llama a `SHChangeNotify(SHCNE_ASSOCCHANGED)`, y tra
 
 ## Retención
 
-El archivo `install` y los archivos escritos por Setup se conservan hasta que se desinstala (Uninstall los borra, menos los ajustes). Si la carpeta de instalación guarda otros archivos, `Uninstall` no la borra (`remove_dir` solo vacía). Los scripts de PowerShell no se guardan: van al portapapeles.
+El archivo `install` y lo escrito al instalar se conservan hasta que se desinstala (la desinstalación los borra, menos los ajustes). Si la carpeta de instalación guarda otros archivos, `Uninstall` no la borra (`remove_dir` solo vacía).

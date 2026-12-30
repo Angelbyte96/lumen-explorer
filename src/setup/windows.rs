@@ -1,7 +1,11 @@
-//! Setup on Windows, all under HKCU and the user's folders (no admin rights):
-//!   `%LOCALAPPDATA%\Lumen\lumen.exe`                       the installed binary (by default)
+//! Setup on Windows, all under HKCU and the user's folders (no admin rights).
+//! Lumen's installer (packaging/windows/installer.iss) installs it, sets the
+//! switches and brings its own uninstaller: Setup reads them and starts that
+//! uninstaller. An install made by the script Setup once gave has none, so
+//! Setup removes that one itself. What an install holds:
+//!   `%LOCALAPPDATA%\Programs\Lumen\lumen.exe`              the installed binary (by default; the script's: `%LOCALAPPDATA%\Lumen`)
 //!   `%APPDATA%\...\Start Menu\Programs\Lumen.lnk`          its Start menu entry
-//!   `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen`   its "Apps & features" entry
+//!   `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen`   the script's "Apps & features" entry; the installer's is under its AppId
 //!   desktop shortcut   `Lumen.lnk` in the Desktop folder
 //!   set as default     `HKCU\Software\Classes\Directory\shell` and `Drive\shell` (default) = open,
 //!                      whose command is Lumen's; what another app had there is kept in
@@ -17,7 +21,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::UI::Shell::SHCopyKeyW;
@@ -28,6 +32,9 @@ use super::{Origin, Record, Switches, System};
 
 /// The binary's name in the install folder.
 const BINARY: &str = "lumen.exe";
+/// The installer's "Apps & features" key: the AppId of packaging/windows/installer.iss
+/// as Inno Setup names it. The two must stay the same.
+const INSTALLER_KEY: &str = "{3C1D9E52-8A47-4E2B-9F16-5B7C2D4A8E31}_is1";
 /// The shortcuts' name, in the Start menu and on the Desktop.
 const LINK: &str = "Lumen.lnk";
 /// The classes a folder opens through: folders and drives.
@@ -48,133 +55,12 @@ const RIGHT_CLICK_VERB: &str = "OpenInLumen";
 const RIGHT_CLICK_LABEL: &str = "Open in Lumen";
 /// The class File Explorer's shortcut key (Win+E) opens a new window through.
 const EXPLORER_CLSID: &str = "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-/// What the Apps & features entry shows as publisher.
-const PUBLISHER: &str = "Lumen";
-/// The `--setup` flag opens the Setup screen: what the Apps & features
-/// "Uninstall" button runs.
-const SETUP_FLAG: &str = "--setup";
 /// How long each window may take to answer the PATH change broadcast.
 const BROADCAST_TIMEOUT_MS: u32 = 1000;
-/// What a Setup script prints when it ran to the end.
-const SCRIPT_DONE: &str = "Lumen: done. Reopen Lumen Setup to see the switches.";
-/// The functions a Setup script's steps call. Through .NET's registry, as
-/// `write_value` and the rest: PowerShell's `New-Item -Force` would empty a
-/// key that exists. PATH keeps its value's type and its %VARIABLES%, which
-/// `[Environment]::SetEnvironmentVariable` expands and turns into REG_SZ.
-const SCRIPT_HELPERS: &str = r#"    $ErrorActionPreference = 'Stop'
-    $hkcu = [Microsoft.Win32.Registry]::CurrentUser
-    function Set-Text([string]$key, [string]$name, [string]$value) { $k = $hkcu.CreateSubKey($key); $k.SetValue($name, $value, 'String'); $k.Close() }
-    function Set-Dword([string]$key, [string]$name, [int]$value) { $k = $hkcu.CreateSubKey($key); $k.SetValue($name, $value, 'DWord'); $k.Close() }
-    function Remove-Key([string]$key) { $hkcu.DeleteSubKeyTree($key, $false) }
-    function Remove-KeyIfOurs([string]$key, [string]$command, [string]$value) {
-        $k = $hkcu.OpenSubKey($command)
-        if ($k) { $v = $k.GetValue(''); $k.Close(); if ($v -ceq $value) { Remove-Key $key } }
-    }
-    function Get-Text([string]$key) {
-        $k = $hkcu.OpenSubKey($key)
-        if ($k) {
-            $v = $k.GetValue('', $null, 'DoNotExpandEnvironmentNames'); $k.Close()
-            if ($v -is [string]) { $v }
-        }
-    }
-    function Test-Moving([string]$key) {
-        $k = $hkcu.OpenSubKey($key)
-        if ($k) { $has = $k.GetValueNames() -contains 'Moving'; $k.Close(); $has } else { $false }
-    }
-    function Test-Key([string]$key) { $k = $hkcu.OpenSubKey($key); if ($k) { $k.Close(); $true } else { $false } }
-    function Copy-Key([string]$from, [string]$to) {
-        $a = $hkcu.OpenSubKey($from); $b = $hkcu.CreateSubKey($to)
-        foreach ($n in $a.GetValueNames()) { $b.SetValue($n, $a.GetValue($n, $null, 'DoNotExpandEnvironmentNames'), $a.GetValueKind($n)) }
-        foreach ($n in $a.GetSubKeyNames()) { Copy-Key "$from\$n" "$to\$n" }
-        $a.Close(); $b.Close()
-    }
-    function Copy-Default([string]$from, [string]$to) {
-        $a = $hkcu.OpenSubKey($from)
-        if ($a -and $a.GetValueNames() -contains '') {
-            $b = $hkcu.CreateSubKey($to)
-            $b.SetValue('', $a.GetValue('', $null, 'DoNotExpandEnvironmentNames'), $a.GetValueKind(''))
-        } else {
-            $b = $hkcu.OpenSubKey($to, $true)
-            if ($b) { $b.DeleteValue('', $false) }
-        }
-        if ($a) { $a.Close() }
-        if ($b) { $b.Close() }
-    }
-    function Test-LumenOpen([string]$shell) { (Get-Text "$shell\open\command") -like '"*\lumen.exe" "%1"' }
-    function Test-LumenDefault([string]$shell, [string]$saved) {
-        $verb = Get-Text $shell
-        ($verb -eq 'lumen') -or ($verb -eq 'OpenInLumen') -or (($verb -eq 'open') -and ((Test-LumenOpen $shell) -or ((Test-Key $saved) -and -not (Test-Key "$shell\open"))))
-    }
-    function Set-FolderDefault([string]$shell, [string]$saved, [string]$command) {
-        $opens = Test-LumenOpen $shell
-        $moving = Test-Moving $saved
-        if (-not (Test-LumenDefault $shell $saved)) { Copy-Default $shell $saved }
-        if (-not $opens) {
-            if (-not $moving) {
-                Remove-Key "$saved\open"
-                if (Test-Key "$shell\open") { Copy-Key "$shell\open" "$saved\open" }
-            }
-            Set-Text $saved 'Moving' ''
-            Remove-Key "$shell\open"
-        }
-        Set-Text "$shell\open\command" '' $command
-        Set-Text $shell '' 'open'
-        Remove-Key "$shell\lumen"
-        $k = $hkcu.CreateSubKey($saved); $k.DeleteValue('Moving', $false); $k.Close()
-    }
-    function Remove-FolderDefault([string]$shell, [string]$saved) {
-        $swap = (Test-LumenOpen $shell) -or (Test-Moving $saved)
-        if (Test-LumenDefault $shell $saved) { Copy-Default $saved $shell }
-        if ($swap) {
-            Set-Text $saved 'Moving' ''
-            Remove-Key "$shell\open"
-            if (Test-Key "$saved\open") { Copy-Key "$saved\open" "$shell\open" }
-        }
-        Remove-Key "$shell\lumen"
-        Remove-Key $saved
-    }
-    function Remove-File([string]$file) { if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) } }
-    function Set-Shortcut([string]$link, [string]$target) {
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($link)) | Out-Null
-        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-        $s.TargetPath = $target; $s.WorkingDirectory = [IO.Path]::GetDirectoryName($target)
-        $s.IconLocation = "$target,0"; $s.Description = 'Lumen'; $s.Save()
-    }
-    function Write-Record([string]$file, [string]$text) {
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)) | Out-Null
-        [IO.File]::WriteAllText($file, $text)
-    }
-    function Set-PathEntry([string]$key, [string]$dir, [bool]$on) {
-        $k = $hkcu.CreateSubKey($key)
-        $kind = 'ExpandString'; $old = ''
-        if ($k.GetValueNames() -contains 'Path') {
-            $kind = $k.GetValueKind('Path')
-            if ($kind -ne 'String' -and $kind -ne 'ExpandString') { throw "HKCU\$key Path is not text" }
-            $old = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-        }
-        $plain = { param($e) $e.Trim().TrimEnd('\', '/').ToLowerInvariant() }
-        $entries = New-Object 'Collections.Generic.List[string]'
-        if ($old -ne '') { $entries.AddRange([string[]]($old -split ';')) }
-        $has = @($entries | Where-Object { (& $plain $_) -eq (& $plain $dir) }).Count -gt 0
-        if ($on -and -not $has) {
-            if ($entries.Count -gt 0 -and $entries[$entries.Count - 1] -eq '') { $entries.RemoveAt($entries.Count - 1) }
-            $entries.Add($dir)
-        } elseif (-not $on -and $has) {
-            $kept = New-Object 'Collections.Generic.List[string]'
-            foreach ($e in $entries) { if ((& $plain $e) -ne (& $plain $dir)) { $kept.Add($e) } }
-            $entries = $kept
-        } else { $k.Close(); return }
-        $joined = $entries -join ';'
-        # Lumen's was the last entry: no empty value stays behind.
-        if ($joined -eq '' -and -not $on) { $k.DeleteValue('Path') } else { $k.SetValue('Path', $joined, $kind) }
-        $k.Close()
-    }
-"#;
-
 pub struct Windows {
     /// The running binary.
     pub exe: PathBuf,
-    /// Where Install remembers the folder; `None` when there are no settings.
+    /// Where the install's folder is remembered; `None` when there are no settings.
     pub record_file: Option<PathBuf>,
     /// The HKCU subkey that holds `Classes` and `Microsoft\Windows\...`:
     /// `Software`. Tests use their own so they never touch the user's.
@@ -185,9 +71,10 @@ pub struct Windows {
     pub start_menu: PathBuf,
     /// The Desktop folder; `None` when Windows has none.
     pub desktop: Option<PathBuf>,
-    /// Where Install goes by default: `%LOCALAPPDATA%\Lumen`.
+    /// Where the installer goes by default: `%LOCALAPPDATA%\Programs\Lumen`.
     pub default_dir: PathBuf,
-    /// Where uninstalling the running copy moves its exe: `%TEMP%`.
+    /// `%TEMP%`: where uninstalling the running copy moves its exe, and where
+    /// the installer's uninstaller starts.
     pub temp: PathBuf,
     /// Tells Explorer and the other windows about the changes. Off under
     /// test: it would reach the real desktop.
@@ -204,7 +91,7 @@ impl Windows {
             environment: "Environment".into(),
             start_menu: env_dir("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs"),
             desktop: known_desktop(),
-            default_dir: env_dir("LOCALAPPDATA")?.join("Lumen"),
+            default_dir: env_dir("LOCALAPPDATA")?.join(r"Programs\Lumen"),
             temp: std::env::temp_dir(),
             run_tools: true,
         })
@@ -283,8 +170,18 @@ impl Windows {
         format!(r"{}\{kind}", self.saved_root())
     }
 
+    /// The "Apps & features" key of an install made by the script.
     fn uninstall_key(&self) -> String {
         format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\Lumen", self.software)
+    }
+
+    /// The installer's uninstaller for the Lumen in `dir`. Read from its key,
+    /// not looked for in the folder: another program's may be there too.
+    fn uninstaller(&self, dir: &Path) -> Option<PathBuf> {
+        let key = format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_KEY}", self.software);
+        let (command, _) = read_value(&key, "UninstallString").ok()??;
+        let exe = PathBuf::from(command.trim_matches('"'));
+        (exe.is_file() && super::same_file(exe.parent()?, dir)).then_some(exe)
     }
 
     /// Tells Explorer that file types and their verbs changed, so it does not
@@ -459,48 +356,6 @@ impl System for Windows {
         }
     }
 
-    fn install_script(&self, dir: &Path, want: Switches) -> Result<String, String> {
-        if !dir.is_absolute() {
-            return Err(tr!("Choose a full path, not {0}", dir.display()));
-        }
-        let record_file = self.record_file.as_deref().ok_or(tr!("Lumen has no settings folder to remember the install in"))?;
-        let shown = quotable(&dir.join(BINARY))?;
-        super::check_free(&self.exe, dir, BINARY, self.record().as_ref())?;
-        let binary = dir.join(BINARY);
-        let kb = std::fs::metadata(&self.exe).map(|meta| meta.len().div_ceil(1024)).unwrap_or(0);
-        let mut body = vec!["# Copy Lumen, add it to the Start menu and to Settings > Apps".to_owned()];
-        if !super::same_file(&self.exe, &binary) {
-            body.push(format!("[IO.Directory]::CreateDirectory({}) | Out-Null", ps(&text(dir)?)));
-            body.push(format!("[IO.File]::Copy({}, {}, $true)", ps(&text(&self.exe)?), ps(&shown)));
-        }
-        body.push(format!("Set-Shortcut {} {}", ps(&text(&self.start_menu_link())?), ps(&shown)));
-        let key = ps(&self.uninstall_key());
-        for (name, value) in [
-            ("DisplayName", "Lumen".to_owned()),
-            ("DisplayVersion", env!("CARGO_PKG_VERSION").to_owned()),
-            ("Publisher", PUBLISHER.to_owned()),
-            ("DisplayIcon", shown.clone()),
-            ("InstallLocation", text(dir)?),
-            ("UninstallString", format!("\"{shown}\" {SETUP_FLAG}")),
-        ] {
-            body.push(format!("Set-Text {key} '{name}' {}", ps(&value)));
-        }
-        for (name, value) in [("NoModify", 1), ("NoRepair", 1), ("EstimatedSize", u32::try_from(kb).unwrap_or(u32::MAX))] {
-            body.push(format!("Set-Dword {key} '{name}' {value}"));
-        }
-        let record = Record { dir: dir.to_path_buf(), version: env!("CARGO_PKG_VERSION").into() }.to_text();
-        body.push(format!("Write-Record {} {}", ps(&text(record_file)?), ps(&record)));
-        // As install's apply: from what the machine has for that folder.
-        body.extend(self.switch_steps(self.read_at(dir), want, dir)?);
-        Ok(self.script("install Lumen", &body))
-    }
-
-    fn apply_script(&self, want: Switches) -> Result<String, String> {
-        let dir = self.installed_dir().ok_or(tr!("Lumen is not installed"))?;
-        let body = self.switch_steps(self.read(), want, &dir)?;
-        Ok(self.script("change the switches", &body))
-    }
-
     fn apply(&self, want: Switches) -> Result<(), String> {
         let dir = self.installed_dir().ok_or(tr!("Lumen is not installed"))?;
         let target = dir.join(BINARY);
@@ -539,27 +394,28 @@ impl System for Windows {
         if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
     }
 
-    fn install(&self, dir: &Path, want: Switches) -> Result<(), String> {
-        if !dir.is_absolute() {
-            return Err(tr!("Choose a full path, not {0}", dir.display()));
-        }
-        let record_file = self.record_file.as_deref().ok_or(tr!("Lumen has no settings folder to remember the install in"))?;
-        // Before anything is copied: the paths go quoted into the registry.
-        let shown = quotable(&dir.join(BINARY))?;
-        super::check_free(&self.exe, dir, BINARY, self.record().as_ref())?;
-        let binary = super::copy_binary(&self.exe, dir, BINARY).map_err(|err| tr!("Cannot copy Lumen to {0}: {1}", dir.display(), err))?;
-        write_shortcut(&self.start_menu_link(), &binary)?;
-        self.register_uninstall(dir, &shown, &binary)?;
-        Record { dir: dir.to_path_buf(), version: env!("CARGO_PKG_VERSION").into() }
-            .save(record_file)
-            .map_err(|err| tr!("Cannot write {0}: {1}", record_file.display(), err))?;
-        self.apply(want)
+    /// Only the installer installs: a Lumen that copies itself is what Defender quarantined.
+    fn install(&self, _dir: &Path, _want: Switches) -> Result<(), String> {
+        Err(tr!("On Windows, Lumen is installed with its installer").into())
+    }
+
+    fn has_uninstaller(&self) -> bool {
+        self.installed_dir().is_some_and(|dir| self.uninstaller(&dir).is_some())
     }
 
     fn uninstall(&self) -> Result<(), String> {
         let Origin::Installed { record, running_it } = self.origin() else {
             return Err(tr!("Lumen is not installed").into());
         };
+        // The installer's own removes what the installer wrote. It starts in
+        // %TEMP%: from the install folder, that folder could not go.
+        if let Some(uninstaller) = self.uninstaller(&record.dir) {
+            return std::process::Command::new(&uninstaller)
+                .current_dir(&self.temp)
+                .spawn()
+                .map(drop)
+                .map_err(|err| tr!("Cannot open {0}: {1}", uninstaller.display(), err));
+        }
         self.apply(Switches::default())?;
         let link = self.start_menu_link();
         super::remove_file(&link).map_err(|err| tr!("Cannot remove {0}: {1}", link.display(), err))?;
@@ -589,121 +445,6 @@ impl Windows {
             right_click: key_exists(&self.right_click_keys()[0].0),
             path: matches!(path, Ok(Some((value, _))) if path_has(&value, &dir.to_string_lossy())),
         }
-    }
-
-    /// The script lines that turn each switch from `now` to `want`, writing
-    /// what `apply` writes, for a Lumen in `dir`.
-    fn switch_steps(&self, now: Switches, want: Switches, dir: &Path) -> Result<Vec<String>, String> {
-        let target = quotable(&dir.join(BINARY))?;
-        let exe = ps(&target);
-        let mut body = Vec::new();
-        let mut step = |name: &str, on: bool| body.push(format!("# {name}: {}", if on { "on" } else { "off" }));
-        let mut lines = Vec::new();
-        if want.desktop_shortcut != now.desktop_shortcut {
-            step("Desktop shortcut", want.desktop_shortcut);
-            match (self.desktop_link(), want.desktop_shortcut) {
-                (None, true) => return Err(tr!("This PC has no Desktop folder").into()),
-                (None, false) => {}
-                (Some(link), true) => lines.push(vec![format!("Set-Shortcut {} {exe}", ps(&text(&link)?))]),
-                (Some(link), false) => lines.push(vec![format!("Remove-File {}", ps(&text(&link)?))]),
-            }
-        }
-        let changed = want.default != now.default || (!want.default && self.default_leftovers(&dir.join(BINARY)));
-        let kinds = if changed { FOLDERS.to_vec() } else if want.default { self.default_outdated(&dir.join(BINARY)) } else { Vec::new() };
-        if !kinds.is_empty() {
-            step("Set as default", want.default);
-            let mut part = Vec::new();
-            for kind in kinds {
-                let (shell, saved) = (ps(&self.shell(kind)), ps(&self.saved(kind)));
-                if want.default {
-                    part.push(format!("Set-FolderDefault {shell} {saved} {}", ps(&folder_command(&target))));
-                } else {
-                    part.push(format!("Remove-FolderDefault {shell} {saved}"));
-                }
-            }
-            if !want.default {
-                part.push(format!("Remove-Key {}", ps(&self.saved_root())));
-            }
-            if !changed {
-                // Only the folders are outdated, as Modify.
-            } else if want.default {
-                // Win+E opens a new window through this class's verb.
-                let verb = ps(&self.classes(&format!(r"CLSID\{EXPLORER_CLSID}\shell\opennewwindow\command")));
-                part.push(format!("Set-Text {verb} '' {}", ps(&format!("\"{target}\""))));
-                part.push(format!("Set-Text {verb} 'DelegateExecute' ''"));
-            } else {
-                // Only Lumen's Win+E, as Modify.
-                let clsid = ps(&self.classes(&format!(r"CLSID\{EXPLORER_CLSID}")));
-                part.push(format!("Remove-KeyIfOurs {clsid} {} {}", ps(&self.win_e_command()), ps(&format!("\"{target}\""))));
-            }
-            lines.push(part);
-        }
-        if want.right_click != now.right_click {
-            step("Right-click entries", want.right_click);
-            let mut part = Vec::new();
-            for (key, argument) in self.right_click_keys() {
-                if want.right_click {
-                    part.push(format!("Set-Text {} 'MUIVerb' {}", ps(&key), ps(RIGHT_CLICK_LABEL)));
-                    part.push(format!("Set-Text {} 'Icon' {exe}", ps(&key)));
-                    part.push(format!("Set-Text {} '' {}", ps(&format!(r"{key}\command")), ps(&format!("\"{target}\" \"{argument}\""))));
-                } else {
-                    part.push(format!("Remove-Key {}", ps(&key)));
-                }
-            }
-            lines.push(part);
-        }
-        if want.path != now.path {
-            step("Add to PATH", want.path);
-            let dir = text(dir)?;
-            if dir.contains(';') {
-                return Err(tr!("A folder with a ; in its name cannot be on the PATH: {0}", dir));
-            }
-            let mut part = vec![format!("Set-PathEntry {} {} ${}", ps(&self.environment), ps(&dir), want.path)];
-            if self.run_tools {
-                // Setting no variable still tells the running programs that the environment changed.
-                part.push("[Environment]::SetEnvironmentVariable('LumenSetupRefresh', $null, 'User')".into());
-            }
-            lines.push(part);
-        }
-        // Each step's comment, then its lines.
-        let comments = std::mem::take(&mut body);
-        for (comment, part) in comments.into_iter().zip(lines) {
-            body.push(comment);
-            body.extend(part);
-        }
-        Ok(body)
-    }
-
-    /// The whole script around `body`: one block, so a step that fails stops the rest.
-    fn script(&self, what: &str, body: &[String]) -> String {
-        let mut out = format!("# Lumen {} Setup: {what}. Paste it into PowerShell; it needs no admin rights.\n& {{\n", env!("CARGO_PKG_VERSION"));
-        out.push_str(SCRIPT_HELPERS);
-        out.push_str("    try {\n");
-        for line in body {
-            out.push_str("    ");
-            out.push_str(line);
-            out.push('\n');
-        }
-        out.push_str(&format!("    Write-Host {}\n", ps(SCRIPT_DONE)));
-        out.push_str("    } catch { Write-Host \"Lumen: stopped: $_\" -ForegroundColor Red }\n}\n");
-        out
-    }
-}
-
-impl Windows {
-    /// The Apps & features entry. Its Uninstall button runs Lumen's Setup.
-    fn register_uninstall(&self, dir: &Path, exe: &str, binary: &Path) -> Result<(), String> {
-        let key = self.uninstall_key();
-        let kb = std::fs::metadata(binary).map(|meta| meta.len().div_ceil(1024)).unwrap_or(0);
-        write_value(&key, "DisplayName", REG_SZ, "Lumen")?;
-        write_value(&key, "DisplayVersion", REG_SZ, env!("CARGO_PKG_VERSION"))?;
-        write_value(&key, "Publisher", REG_SZ, PUBLISHER)?;
-        write_value(&key, "DisplayIcon", REG_SZ, exe)?;
-        write_value(&key, "InstallLocation", REG_SZ, &text(dir)?)?;
-        write_value(&key, "UninstallString", REG_SZ, &format!("\"{exe}\" {SETUP_FLAG}"))?;
-        write_dword(&key, "NoModify", 1)?;
-        write_dword(&key, "NoRepair", 1)?;
-        write_dword(&key, "EstimatedSize", u32::try_from(kb).unwrap_or(u32::MAX))
     }
 }
 
@@ -783,32 +524,6 @@ fn path_with(value: &str, dir: &str, on: bool) -> String {
         _ => return value.to_owned(),
     }
     entries.join(";")
-}
-
-/// `text` as a PowerShell string that takes it literally: in single quotes,
-/// its own quotes (and the typographic ones PowerShell also takes for
-/// quotes) doubled. A line break is written "`n" between the lines: pasted
-/// into the console, a string over several lines gets extra line breaks.
-fn ps(text: &str) -> String {
-    let quoted: Vec<String> = text
-        .split('\n')
-        .map(|line| {
-            let mut out = String::from("'");
-            for c in line.chars() {
-                if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
-                    out.push(c);
-                }
-                out.push(c);
-            }
-            out.push('\'');
-            out
-        })
-        .collect();
-    match quoted.as_slice() {
-        [one] => one.clone(),
-        // In parentheses: a command's argument, not three.
-        lines => format!("({})", lines.join(" + \"`n\" + ")),
-    }
 }
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
@@ -986,8 +701,9 @@ fn write_value(path: &str, name: &str, kind: u32, value: &str) -> Result<(), Str
     write_raw(path, name, kind, &data)
 }
 
+#[cfg(test)]
 fn write_dword(path: &str, name: &str, value: u32) -> Result<(), String> {
-    write_raw(path, name, REG_DWORD, &value.to_le_bytes())
+    write_raw(path, name, windows_sys::Win32::System::Registry::REG_DWORD, &value.to_le_bytes())
 }
 
 /// Removes the value `name` ("" is the key's default); already gone is no error.
@@ -1073,6 +789,20 @@ mod tests {
         Fixture { windows, home }
     }
 
+    impl Windows {
+        /// An install as the script Setup once gave left it, with no uninstaller of its own.
+        fn install(&self, dir: &Path, want: Switches) -> Result<(), String> {
+            let binary = crate::setup::copy_binary(&self.exe, dir, BINARY).map_err(|err| err.to_string())?;
+            write_shortcut(&self.start_menu_link(), &binary)?;
+            let key = self.uninstall_key();
+            write_value(&key, "DisplayName", REG_SZ, "Lumen")?;
+            write_value(&key, "UninstallString", REG_SZ, &format!("\"{}\" --setup", binary.display()))?;
+            let record = Record { dir: dir.to_path_buf(), version: env!("CARGO_PKG_VERSION").into() };
+            record.save(self.record_file.as_deref().unwrap()).map_err(|err| err.to_string())?;
+            self.apply(want)
+        }
+    }
+
     fn installed(name: &str) -> Fixture {
         let fixture = system(name, r"Downloads\lumen.exe");
         let dir = fixture.home.join(r"AppData\Local\Lumen");
@@ -1109,37 +839,6 @@ mod tests {
         assert_eq!(win.read(), Switches::default());
         assert_eq!(win.apply(Switches::INSTALL), Err("Lumen is not installed".into()));
         assert_eq!(win.uninstall(), Err("Lumen is not installed".into()));
-    }
-
-    #[test]
-    fn install_copies_lumen_and_adds_it_to_the_start_menu_and_apps_and_features() {
-        let win = installed("setup-windows-install");
-        let dir = win.home.join(r"AppData\Local\Lumen");
-        let exe = dir.join("lumen.exe");
-        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "MZ");
-        assert!(win.start_menu.join("Lumen.lnk").is_file());
-        let record = Record { dir: dir.clone(), version: env!("CARGO_PKG_VERSION").into() };
-        assert_eq!(win.origin(), Origin::Installed { record, running_it: false });
-        assert_eq!(win.read(), Switches::default(), "no switch asked for, none on");
-        let key = r"Microsoft\Windows\CurrentVersion\Uninstall\Lumen";
-        let text = |name: &str| value(&win, key, name).unwrap_or_else(|| panic!("{name} is missing"));
-        assert_eq!(text("DisplayName"), "Lumen");
-        assert_eq!(text("DisplayVersion"), env!("CARGO_PKG_VERSION"));
-        assert_eq!(text("Publisher"), "Lumen");
-        assert_eq!(text("DisplayIcon"), exe.to_str().unwrap());
-        assert_eq!(text("InstallLocation"), dir.to_str().unwrap());
-        assert_eq!(text("UninstallString"), format!("\"{}\" --setup", exe.display()));
-        let dword = |name: &str| {
-            let mut data = [0u8; 4];
-            let mut size = 4u32;
-            let mut kind = 0;
-            let key = open(&format!(r"{}\{key}", win.software), KEY_READ).unwrap().unwrap();
-            let code = unsafe { RegQueryValueExW(key.0, wide(name).as_ptr(), null(), &mut kind, data.as_mut_ptr(), &mut size) };
-            assert_eq!((code, kind), (ERROR_SUCCESS, REG_DWORD), "{name} is a DWORD");
-            u32::from_le_bytes(data)
-        };
-        assert_eq!((dword("NoModify"), dword("NoRepair")), (1, 1));
-        assert_eq!(dword("EstimatedSize"), 1, "2 bytes round up to 1 KB");
     }
 
     #[test]
@@ -1310,11 +1009,6 @@ mod tests {
         win.apply(Switches::default()).unwrap();
         assert_eq!(registry(&win), before, "Modify");
 
-        run_setup_script("setup-windows-default-restore-on", &win.apply_script(on).unwrap());
-        assert_eq!(registry(&win), applied, "the script turns it on as Modify");
-        run_setup_script("setup-windows-default-restore-off", &win.apply_script(Switches::default()).unwrap());
-        assert_eq!(registry(&win), before, "the script");
-
         win.apply(on).unwrap();
         win.uninstall().unwrap();
         assert_eq!(class_value(&win, r"Directory\shell\open\command", "").as_deref(), Some(r#""%ProgramFiles%\fileman.exe" "%1""#), "Uninstall");
@@ -1338,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_default_of_an_older_lumen_is_replaced_by_modify_and_update() {
+    fn the_hidden_default_of_an_older_lumen_is_replaced_by_modify() {
         let win = installed("setup-windows-default-old");
         add_other_verb(&win);
         let on = Switches { default: true, ..Switches::default() };
@@ -1362,12 +1056,6 @@ mod tests {
             win.apply(on).unwrap();
             check("Modify");
             old_default(&win, verb);
-            run_setup_script("setup-windows-default-old-modify", &win.apply_script(on).unwrap());
-            check("the Modify script");
-            old_default(&win, verb);
-            run_setup_script("setup-windows-default-old-update", &win.install_script(&win.default_dir, on).unwrap());
-            check("the update script");
-            old_default(&win, verb);
             win.apply(Switches::default()).unwrap();
             for kind in FOLDERS {
                 assert_eq!(class_value(&win, &format!(r"{kind}\shell"), ""), None, "{verb}: off");
@@ -1380,50 +1068,36 @@ mod tests {
     fn migrating_the_folders_leaves_drives_another_app_took() {
         let win = installed("setup-windows-migrate-drive-taken");
         let on = Switches { default: true, ..Switches::default() };
-        for script in [false, true] {
-            old_default(&win, "lumen");
-            write_value(&win.shell("Drive"), "", REG_SZ, "FileMan").unwrap();
-            switch(&win, on, script);
-            assert_eq!(class_value(&win, r"Directory\shell", "").as_deref(), Some("open"), "script: {script}");
-            assert_eq!(class_value(&win, r"Drive\shell", "").as_deref(), Some("FileMan"), "script: {script}");
-            win.apply(Switches::default()).unwrap();
-        }
-    }
-
-    /// Turns the switches to `want`, through the script or as Modify.
-    fn switch(win: &Windows, want: Switches, script: bool) {
-        if script {
-            let name = win.software.rsplit('\\').next().unwrap();
-            run_setup_script(&format!("{name}-run"), &win.apply_script(want).unwrap());
-        } else {
-            win.apply(want).unwrap();
-        }
+        old_default(&win, "lumen");
+        write_value(&win.shell("Drive"), "", REG_SZ, "FileMan").unwrap();
+        win.apply(on).unwrap();
+        assert_eq!(class_value(&win, r"Directory\shell", "").as_deref(), Some("open"));
+        assert_eq!(class_value(&win, r"Drive\shell", "").as_deref(), Some("FileMan"));
+        win.apply(Switches::default()).unwrap();
     }
 
     #[test]
     fn default_off_gives_back_the_default_after_another_app_deletes_open() {
         let win = installed("setup-windows-open-deleted");
         let on = Switches { default: true, ..Switches::default() };
-        for script in [false, true] {
-            for again in [false, true] {
-                for kind in FOLDERS {
-                    write_value(&win.shell(kind), "", REG_SZ, "AnyCode").unwrap();
-                    write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
-                }
-                switch(&win, on, script);
-                // FileMan's uninstaller takes the key it once made.
-                for kind in FOLDERS {
-                    delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
-                }
-                assert!(!win.read().default, "nothing opens in Lumen");
-                if again {
-                    switch(&win, on, script);
-                }
-                switch(&win, Switches::default(), script);
-                for kind in FOLDERS {
-                    assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("AnyCode"), "script: {script}, again: {again}");
-                    assert!(!class_exists(&win, &format!(r"{kind}\shell\open")), "FileMan is gone; script: {script}, again: {again}");
-                }
+        for again in [false, true] {
+            for kind in FOLDERS {
+                write_value(&win.shell(kind), "", REG_SZ, "AnyCode").unwrap();
+                write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
+            }
+            win.apply(on).unwrap();
+            // FileMan's uninstaller takes the key it once made.
+            for kind in FOLDERS {
+                delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
+            }
+            assert!(!win.read().default, "nothing opens in Lumen");
+            if again {
+                win.apply(on).unwrap();
+            }
+            win.apply(Switches::default()).unwrap();
+            for kind in FOLDERS {
+                assert_eq!(class_value(&win, &format!(r"{kind}\shell"), "").as_deref(), Some("AnyCode"), "again: {again}");
+                assert!(!class_exists(&win, &format!(r"{kind}\shell\open")), "FileMan is gone; again: {again}");
             }
         }
     }
@@ -1432,28 +1106,26 @@ mod tests {
     fn a_switch_stopped_halfway_keeps_the_verb_another_app_had() {
         let win = installed("setup-windows-default-halfway");
         let on = Switches { default: true, ..Switches::default() };
-        for script in [false, true] {
-            for again in [false, true] {
-                for kind in FOLDERS {
-                    write_value(&win.shell(kind), "", REG_SZ, "open").unwrap();
-                    write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
-                }
-                switch(&win, on, script);
-                // As a stop between removing a verb and writing the next one.
-                for kind in FOLDERS {
-                    write_value(&win.saved(kind), MOVING, REG_SZ, "").unwrap();
-                    delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
-                }
-                if again {
-                    switch(&win, on, script);
-                    assert_eq!(read_value(&win.saved("Drive"), MOVING), Ok(None));
-                }
-                switch(&win, Switches::default(), script);
-                for kind in FOLDERS {
-                    assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some("fileman.exe"), "script: {script}, again: {again}");
-                }
-                assert!(!exists(&win, "LumenSetup"));
+        for again in [false, true] {
+            for kind in FOLDERS {
+                write_value(&win.shell(kind), "", REG_SZ, "open").unwrap();
+                write_value(&format!(r"{}\open\command", win.shell(kind)), "", REG_SZ, "fileman.exe").unwrap();
             }
+            win.apply(on).unwrap();
+            // As a stop between removing a verb and writing the next one.
+            for kind in FOLDERS {
+                write_value(&win.saved(kind), MOVING, REG_SZ, "").unwrap();
+                delete_tree(&format!(r"{}\open", win.shell(kind))).unwrap();
+            }
+            if again {
+                win.apply(on).unwrap();
+                assert_eq!(read_value(&win.saved("Drive"), MOVING), Ok(None));
+            }
+            win.apply(Switches::default()).unwrap();
+            for kind in FOLDERS {
+                assert_eq!(class_value(&win, &format!(r"{kind}\shell\open\command"), "").as_deref(), Some("fileman.exe"), "again: {again}");
+            }
+            assert!(!exists(&win, "LumenSetup"));
         }
     }
 
@@ -1462,16 +1134,14 @@ mod tests {
         const REG_BINARY: u32 = 3;
         let win = installed("setup-windows-default-binary");
         let on = Switches { default: true, ..Switches::default() };
-        for script in [false, true] {
-            for kind in FOLDERS {
-                write_raw(&win.shell(kind), "", REG_BINARY, &[1, 2]).unwrap();
-            }
-            switch(&win, on, script);
-            assert!(win.read().default);
-            switch(&win, Switches::default(), script);
-            for kind in FOLDERS {
-                assert_eq!(read_raw(&win.shell(kind), ""), Ok(Some((vec![1, 2], REG_BINARY))), "script: {script}");
-            }
+        for kind in FOLDERS {
+            write_raw(&win.shell(kind), "", REG_BINARY, &[1, 2]).unwrap();
+        }
+        win.apply(on).unwrap();
+        assert!(win.read().default);
+        win.apply(Switches::default()).unwrap();
+        for kind in FOLDERS {
+            assert_eq!(read_raw(&win.shell(kind), ""), Ok(Some((vec![1, 2], REG_BINARY))));
         }
     }
 
@@ -1579,25 +1249,6 @@ mod tests {
     }
 
     #[test]
-    fn install_refuses_a_path_a_command_cannot_quote() {
-        let win = system("setup-windows-bad-path", r"Downloads\lumen.exe");
-        let dir = win.home.join("say \"hi\"");
-        let err = win.install(&dir, Switches::default()).unwrap_err();
-        assert_eq!(err, format!("Lumen cannot start from a path holding \": {}", dir.join("lumen.exe").display()));
-        assert!(!dir.exists(), "nothing copied");
-        assert!(!win.start_menu.join("Lumen.lnk").exists());
-        assert!(!exists(&win, r"Microsoft\Windows\CurrentVersion\Uninstall\Lumen"));
-        assert!(!win.home.join(r"AppData\Roaming\lumen\install").exists(), "nothing recorded");
-    }
-
-    #[test]
-    fn install_refuses_a_relative_path() {
-        let win = system("setup-windows-relative", r"Downloads\lumen.exe");
-        assert_eq!(win.install(Path::new(r"Apps\Lumen"), Switches::default()), Err(r"Choose a full path, not Apps\Lumen".into()));
-        assert_eq!(win.origin(), Origin::NotInstalled { default_dir: win.home.join(r"AppData\Local\Lumen") });
-    }
-
-    #[test]
     fn a_folder_with_a_semicolon_is_not_added_to_the_path() {
         let win = system("setup-windows-semicolon", r"Downloads\lumen.exe");
         let dir = win.home.join("a;b");
@@ -1617,31 +1268,6 @@ mod tests {
         assert_eq!(path_with(r"C:\A;;C:\B", r"C:\L", false), r"C:\A;;C:\B", "not there");
     }
 
-    #[test]
-    fn install_leaves_another_lumen_exe_in_the_folder_alone() {
-        let win = system("setup-windows-install-other", r"Downloads\lumen.exe");
-        let dir = win.home.join("bin");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("lumen.exe"), "another program").unwrap();
-        let refused = format!("{} is another file: choose another folder or remove it", dir.join("lumen.exe").display());
-        assert_eq!(win.install(&dir, all()), Err(refused.clone()));
-        assert_eq!(win.install_script(&dir, all()), Err(refused));
-        assert_eq!(std::fs::read_to_string(dir.join("lumen.exe")).unwrap(), "another program");
-        assert!(!win.start_menu.join("Lumen.lnk").exists());
-        assert!(!exists(&win, r"Microsoft\Windows\CurrentVersion\Uninstall\Lumen"));
-        assert!(!win.home.join(r"AppData\Roaming\lumen\install").exists(), "nothing recorded");
-        assert_eq!(win.read(), Switches::default());
-    }
-
-    #[test]
-    fn install_again_over_the_recorded_copy_upgrades_it() {
-        let win = installed("setup-windows-install-upgrade");
-        std::fs::write(win.default_dir.join("lumen.exe"), "older").unwrap();
-        win.install(&win.default_dir, Switches::default()).unwrap();
-        assert_eq!(std::fs::read(win.default_dir.join("lumen.exe")).unwrap(), b"MZ");
-        assert!(win.install_script(&win.default_dir, Switches::default()).is_ok());
-    }
-
     const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 
     #[test]
@@ -1651,12 +1277,6 @@ mod tests {
         write_value(&win.classes(WIN_E), "", REG_SZ, r#""C:\FileMan\fileman.exe""#).unwrap();
         win.apply(Switches::default()).unwrap();
         assert_eq!(class_value(&win, WIN_E, "").as_deref(), Some(r#""C:\FileMan\fileman.exe""#), "Modify keeps it");
-        assert!(!class_exists(&win, r"Directory\shell\open"));
-        // The script too.
-        win.apply(Switches { default: true, ..Switches::default() }).unwrap();
-        write_value(&win.classes(WIN_E), "", REG_SZ, r#""C:\FileMan\fileman.exe""#).unwrap();
-        run_setup_script("setup-windows-win-e-other-run", &win.apply_script(Switches::default()).unwrap());
-        assert_eq!(class_value(&win, WIN_E, "").as_deref(), Some(r#""C:\FileMan\fileman.exe""#), "the script keeps it");
         assert!(!class_exists(&win, r"Directory\shell\open"));
     }
 
@@ -1671,11 +1291,9 @@ mod tests {
             assert!(!win.read().default, "folders open in FileMan");
         };
         take(&win);
-        let script = win.apply_script(Switches::default()).unwrap();
-        assert!(script.contains("# Set as default: off"), "{script}");
-        run_setup_script("setup-windows-default-taken-run", &script);
+        win.apply(Switches::default()).unwrap();
         for key in lumens {
-            assert!(!class_exists(&win, key), "the script left {key}");
+            assert!(!class_exists(&win, key), "Modify left {key}");
         }
         take(&win);
         win.uninstall().unwrap();
@@ -1694,9 +1312,6 @@ mod tests {
         assert_eq!(value(&win, "Environment", "Path"), Some(dir.clone()));
         win.apply(Switches::default()).unwrap();
         assert_eq!(value(&win, "Environment", "Path"), None, "Modify");
-        win.apply(Switches { path: true, ..Switches::default() }).unwrap();
-        run_setup_script("setup-windows-path-only-run", &win.apply_script(Switches::default()).unwrap());
-        assert_eq!(value(&win, "Environment", "Path"), None, "the script");
         write_value(&win.environment, "Path", REG_EXPAND_SZ, &format!("{dir};")).unwrap();
         win.uninstall().unwrap();
         assert_eq!(value(&win, "Environment", "Path"), None, "Uninstall");
@@ -1742,121 +1357,78 @@ mod tests {
         assert_eq!(win.origin(), Origin::NotInstalled { default_dir: fixture.default_dir.clone() });
     }
 
-    /// Runs `script` in Windows PowerShell 5.1, the one every Windows has;
-    /// its output, after checking it ran to the end.
-    fn run_script(name: &str, script: &str) -> String {
-        let file = fresh_fixture(name).join("pasted.ps1");
-        // With a BOM, or PowerShell 5.1 reads the file as ANSI.
-        std::fs::write(&file, ["\u{feff}", script].concat()).unwrap();
-        let out = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&file)
-            .output()
-            .unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success(), "{text}");
-        text
-    }
-
-    /// Runs a script Setup made: it says it is done, and nothing failed.
-    fn run_setup_script(name: &str, script: &str) {
-        let text = run_script(name, script);
-        assert!(text.contains(SCRIPT_DONE) && !text.contains("Lumen: stopped"), "{text}\n--- script:\n{script}");
-    }
-
     /// Everything under the fixture's registry subkey, values and types.
     fn registry(win: &Windows) -> String {
         let out = std::process::Command::new("reg").args(["query", &format!(r"HKCU\{}", win.software), "/s"]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// The fixture's files under its home, but the scripts run from it.
-    fn files(fixture: &Fixture) -> Vec<String> {
-        fn walk(dir: &Path, home: &Path, out: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, home, out);
-                } else if path.extension().is_none_or(|ext| ext != "ps1") {
-                    let shown = path.strip_prefix(home).unwrap().display().to_string();
-                    // The record is text: what it says counts too.
-                    out.push(if path.file_name() == Some(OsStr::new("install")) { format!("{shown}: {}", std::fs::read_to_string(&path).unwrap()) } else { shown });
-                }
-            }
-        }
-        let mut out = Vec::new();
-        walk(&fixture.home, &fixture.home, &mut out);
-        out.sort();
-        out
+    #[test]
+    fn production_install_copies_nothing() {
+        let win = system("setup-windows-no-install", r"Downloads\lumen.exe");
+        let refused = Err("On Windows, Lumen is installed with its installer".into());
+        assert_eq!(System::install(&win.windows, &win.default_dir, all()), refused);
+        assert!(!win.default_dir.exists());
+        assert!(!win.start_menu.join("Lumen.lnk").exists());
+        assert!(!exists(&win, r"Microsoft\Windows\CurrentVersion\Uninstall\Lumen"));
+        assert!(!win.home.join(r"AppData\Roaming\lumen\install").exists(), "nothing recorded");
+        assert_eq!(win.read(), Switches::default());
+    }
+
+    /// What an install is made of: its registry keys, its record and whether its files are there.
+    fn install_state(win: &Fixture) -> (String, Option<String>, [bool; 3]) {
+        let record = std::fs::read_to_string(win.record_file.as_deref().unwrap()).ok();
+        let files = [win.default_dir.join("lumen.exe"), win.start_menu.join("Lumen.lnk"), win.home.join(r"Desktop\Lumen.lnk")];
+        (registry(win), record, files.map(|file| file.is_file()))
+    }
+
+    /// The key Inno Setup writes for Lumen's installer.
+    fn register_installer(win: &Windows, uninstaller: &Path) {
+        let key = format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_KEY}", win.software);
+        write_value(&key, "UninstallString", REG_SZ, &format!("\"{}\"", uninstaller.display())).unwrap();
     }
 
     #[test]
-    fn a_script_string_keeps_every_quote_and_sign() {
-        let dir = fresh_fixture("setup-windows-script-quotes");
-        let out = dir.join("it's [here]").join("out.txt");
-        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
-        let text = "it's \u{2018}a\u{2019} \"b\" $c `d %1 \u{201a}e\u{201b}\nnext line\n";
-        // Pasted into the console, a string over several lines gets extra line breaks.
-        assert!(!ps(text).contains('\n'), "{}", ps(text));
-        run_script("setup-windows-script-quotes-run", &format!("[IO.File]::WriteAllText({}, {})", ps(&out.to_string_lossy()), ps(text)));
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
-    }
-
-    #[test]
-    fn the_switch_script_writes_what_modify_writes_and_only_what_changes() {
-        let win = installed("setup-windows-script-switches");
-        write_value(&win.environment, "Path", REG_EXPAND_SZ, r"%USERPROFILE%\bin;;C:\Tools\;").unwrap();
-        let some = Switches { default: true, desktop_shortcut: true, ..Switches::default() };
-        let other = Switches { right_click: true, path: true, ..Switches::default() };
-        for (from, to) in [(Switches::default(), all()), (all(), Switches::default()), (some, other), (other, some)] {
-            win.apply(from).unwrap();
-            win.apply(to).unwrap();
-            let modified = (registry(&win), files(&win));
-            win.apply(from).unwrap();
-            let script = win.apply_script(to).unwrap();
-            assert_eq!(win.read(), from, "making the script changes nothing");
-            run_setup_script("setup-windows-script-switches-run", &script);
-            assert_eq!(win.read(), to, "{from:?} -> {to:?}");
-            assert_eq!((registry(&win), files(&win)), modified, "{from:?} -> {to:?}\n{script}");
-        }
-        // One switch changed: the script names it alone.
-        win.apply(Switches::default()).unwrap();
-        let script = win.apply_script(Switches { path: true, ..Switches::default() }).unwrap();
-        let steps: Vec<&str> = script.lines().filter(|line| line.starts_with("    # ")).collect();
-        assert_eq!(steps, ["    # Add to PATH: on"], "{script}");
-    }
-
-    #[test]
-    fn the_install_script_installs_as_install_does() {
-        let win = system("setup-windows-script-install", r"Downloads\lumen.exe");
-        // A quote PowerShell must keep, in the folder's name.
-        let dir = win.home.join(r"Lumen's apps\Lumen");
-        let script = win.install_script(&dir, all()).unwrap();
-        assert!(script.lines().any(|line| line.contains("Write-Record") && line.contains("version=")), "the record on one line, to paste: {script}");
-        assert_eq!(win.origin(), Origin::NotInstalled { default_dir: win.default_dir.clone() }, "making the script installs nothing");
-        run_setup_script("setup-windows-script-install-run", &script);
-        let record = Record { dir: dir.clone(), version: env!("CARGO_PKG_VERSION").into() };
-        assert_eq!(win.origin(), Origin::Installed { record, running_it: false });
-        assert_eq!(win.read(), all(), "Setup reads the machine as installed");
-        let scripted = (registry(&win), files(&win));
+    fn with_the_installers_uninstaller_uninstall_only_starts_it() {
+        let win = installed("setup-windows-uninstaller");
+        win.apply(all()).unwrap();
+        // A program that only prints a name and ends.
+        let harmless = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\hostname.exe");
+        let uninstaller = win.default_dir.join("unins000.exe");
+        std::fs::copy(harmless, &uninstaller).unwrap();
+        assert!(!win.has_uninstaller(), "another program's: Lumen's installer did not register it");
+        register_installer(&win, &uninstaller);
+        assert!(win.has_uninstaller());
+        let before = install_state(&win);
+        assert_eq!(before.2, [true; 3]);
         win.uninstall().unwrap();
-        win.install(&dir, all()).unwrap();
-        assert_eq!((registry(&win), files(&win)), scripted, "{script}");
+        assert_eq!(install_state(&win), before);
+        assert_eq!(win.read(), all());
     }
 
     #[test]
-    fn scripts_refuse_what_install_and_modify_refuse() {
-        let win = system("setup-windows-script-refuse", r"Downloads\lumen.exe");
-        assert_eq!(win.apply_script(all()), Err("Lumen is not installed".into()));
-        assert_eq!(win.install_script(Path::new(r"Apps\Lumen"), all()), Err(r"Choose a full path, not Apps\Lumen".into()));
-        let quoted = win.home.join("say \"hi\"");
-        assert_eq!(win.install_script(&quoted, all()), Err(format!("Lumen cannot start from a path holding \": {}", quoted.join("lumen.exe").display())));
-        let semicolon = win.home.join("a;b");
-        assert_eq!(
-            win.install_script(&semicolon, Switches { path: true, ..Switches::default() }),
-            Err(format!("A folder with a ; in its name cannot be on the PATH: {}", semicolon.display()))
-        );
-        assert!(win.install_script(&semicolon, Switches::default()).is_ok(), "off the PATH it may");
+    fn an_uninstaller_that_cannot_start_removes_nothing() {
+        let win = installed("setup-windows-uninstaller-broken");
+        win.apply(all()).unwrap();
+        let uninstaller = win.default_dir.join("unins000.exe");
+        std::fs::write(&uninstaller, "MZ").unwrap();
+        register_installer(&win, &uninstaller);
+        let before = install_state(&win);
+        let err = win.uninstall().unwrap_err();
+        assert!(err.starts_with(&format!("Cannot open {}: ", uninstaller.display())), "{err}");
+        assert_eq!(install_state(&win), before);
+    }
+
+    #[test]
+    fn a_script_install_has_no_uninstaller_of_its_own() {
+        let win = installed("setup-windows-no-uninstaller");
+        assert!(!win.has_uninstaller());
+        // The installer's own, but of a Lumen in another folder.
+        let elsewhere = win.home.join("unins000.exe");
+        std::fs::write(&elsewhere, "MZ").unwrap();
+        register_installer(&win, &elsewhere);
+        assert!(!win.has_uninstaller());
+        assert!(!system("setup-windows-no-uninstaller-download", r"Downloads\lumen.exe").has_uninstaller(), "not installed");
     }
 
     #[test]

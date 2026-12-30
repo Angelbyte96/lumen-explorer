@@ -122,10 +122,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("The download does not match its SHA-256: nothing was installed", "La descarga no coincide con su SHA-256: no se instaló nada"),
     ("The download is larger than {0} MB: nothing was installed", "La descarga supera los {0} MB: no se instaló nada"),
     ("The download does not hold a Lumen binary: nothing was installed", "La descarga no contiene un binario de Lumen: no se instaló nada"),
-    // setup/mod.rs
-    ("Lumen installs itself here", "Aquí Lumen se instala por sí mismo"),
-    ("Lumen changes the switches itself here", "Aquí Lumen cambia los interruptores por sí mismo"),
     // setup/linux.rs, setup/windows.rs
+    ("On Windows, Lumen is installed with its installer", "En Windows, Lumen se instala con su instalador"),
     ("This desktop has no desktop folder", "Este escritorio no tiene carpeta de escritorio"),
     ("This PC has no Desktop folder", "Este equipo no tiene carpeta Escritorio"),
     ("Cannot remove {0}: {1}", "No se puede quitar {0}: {1}"),
