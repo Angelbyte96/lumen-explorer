@@ -104,7 +104,7 @@ flowchart TB
 
 - La fila **Show System Files** solo se lista en Windows (`listed(..., windows)`, `src/ui/options.rs`), y la fila «System Files» del menú ⋮ también (`groups(state, windows)`, `src/ui/folder_menu.rs`). La clave `show_system_files` se lee y se escribe en cualquier plataforma (`Config::parse`), pero solo en Windows hay atributos de sistema que filtrar (`src/fs/entry.rs`, ver [Navegación](../navigation/README.md)).
 - Las familias que la lista de fuentes ofrece primero cambian por plataforma (`UI_FAMILIES` con `cfg(windows)` y `cfg(not(windows))`, `src/fonts.rs`).
-- La fila **Check for updates on startup** no se lista en Windows. Con ella activada, `LumenApp::check_at_start` pregunta una vez al arrancar, solo en la copia instalada o la del `.deb`, y avisa si hay una versión más nueva ([Lumen Setup](../setup/README.md)).
+- Con **Check for updates on startup** activada, `LumenApp::check_at_start` pregunta una vez al arrancar, solo en la copia instalada (en Windows, la del instalador) o la del `.deb`, y avisa si hay una versión más nueva ([Lumen Setup](../setup/README.md)).
 - **New Tab Show ▸ Root** es `/` en Linux y la vista This PC en Windows (`new_tab_folder`, `src/app/tabs.rs`).
 - El idioma «Sistema» se lee de `GetUserDefaultUILanguage` en Windows y de `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG` (regla de gettext) en el resto (`system_tags`, `src/i18n/mod.rs`).
 

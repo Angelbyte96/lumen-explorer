@@ -114,7 +114,7 @@ Los números se leen con `parse_range`: un entero fuera de rango se recorta al e
 | Reverse Scroll Direction | `reverse_scroll` | `bool` | `false` | `true`/`false` | `Options` |
 | Character Key Action | `character_key_action` | `CharKey` | `type_in_filter` | `trigger_hotkey`, `type_in_filter`, `select_typed_item` (`CharKey::from_key`) | `Options` |
 | Load On Startup | `load_on_startup` | `Startup` | `last_session` (no se escribe) | `last_session`, `home`, `folder <ruta>` (`Startup::parse`) | `Options` |
-| Check for updates on startup | `check_updates` | `bool` | `false` | `true`/`false` | `Options` (solo Linux) |
+| Check for updates on startup | `check_updates` | `bool` | `false` | `true`/`false` | `Options` |
 | New Tab Show | `new_tab_show` | `NewTab` | `current` | `root`, `home`, `current` (`NewTab::from_key`) | `Options` |
 | Show File Extension | `show_file_extension` | `bool` | `true` | `true`/`false` | `Options` y el menú ⋮ (`FolderMenuEvent::ToggleExtensions`) |
 | Show System Files | `show_system_files` | `bool` | `false` | `true`/`false` | `Options` (solo Windows) y el menú ⋮ (`ToggleSystem`) |

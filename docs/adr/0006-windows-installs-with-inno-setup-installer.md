@@ -50,4 +50,4 @@ La prueba en un PC real con Windows (2026-12-30) fue **inconclusa**. Con el inst
 
 - **Good:** instalar es ejecutar un instalador; no hay que pegar nada en PowerShell. Lumen ya no se copia a sí mismo a AppData ni crea accesos (los ajustes siguen en `%APPDATA%\lumen`).
 - **Bad:** el instalador no está firmado y SmartScreen puede avisar. Para cambiar los interruptores hay que volver a ejecutar el instalador. No está comprobado que Defender no lo marque. Las mismas claves y archivos los escriben el instalador (Pascal) y los lee y deshace Lumen (Rust): deben mantenerse equivalentes. Del verbo `open` que otra aplicación tuviera, el instalador guarda solo el comando y `DelegateExecute`.
-- **Follow-ups:** botón de actualizar en Windows; volver a presentar la solicitud de firma: TBD (owner: Angelbyte96).
+- **Follow-ups:** el botón de actualizar llegó con el [ADR 0007](0007-windows-self-update-renames-the-running-exe.md); volver a presentar la solicitud de firma: TBD (owner: Angelbyte96).

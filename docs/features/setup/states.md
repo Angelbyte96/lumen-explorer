@@ -110,7 +110,7 @@ stateDiagram-v2
 
 Las etiquetas del botón son «Installing…» y «Installed: reopen Lumen», y el ancho del botón lo fija la más ancha (`update_button`).
 
-## Actualización (`update::Status`, Linux)
+## Actualización (`update::Status`)
 
 Vive en `Updater`, dentro de `LumenApp`, no en la pantalla: sobrevive a salir de Setup y volver.
 

@@ -44,7 +44,8 @@ Cada funcionalidad tiene su README (componentes, C4 nivel 3) y, cuando hay mater
 | [0003](adr/0003-windows-setup-emits-powershell-script.md) | superseded by [0006](adr/0006-windows-installs-with-inno-setup-installer.md) | Mientras el `.exe` no esté firmado, Setup en Windows copia un script de PowerShell en lugar de instalar, porque Defender pone en cuarentena un binario sin firmar que se copia a AppData |
 | [0004](adr/0004-keymap-as-action-lines.md) | accepted | Guardar los atajos en un archivo `keymap` propio, una línea por acción, en lugar de JSON o de claves en `config` |
 | [0005](adr/0005-linux-self-update-from-github-releases.md) | accepted | En Linux, Lumen se actualiza desde los Releases de GitHub solo a pedido, verificando el SHA-256 que da la API, sin firma |
-| [0006](adr/0006-windows-installs-with-inno-setup-installer.md) | accepted | En Windows, instalar, cambiar los interruptores y actualizar se hace con un instalador de Inno Setup por usuario; Lumen Setup solo muestra, abre la descarga y desinstala |
+| [0006](adr/0006-windows-installs-with-inno-setup-installer.md) | accepted | En Windows, instalar, cambiar los interruptores y actualizar se hace con un instalador de Inno Setup por usuario; Lumen Setup solo muestra, abre la descarga y desinstala (desde el 0007, también actualiza) |
+| [0007](adr/0007-windows-self-update-renames-the-running-exe.md) | accepted | En Windows, la copia del instalador se actualiza a pedido con las reglas del 0005: baja el `.exe` suelto, renombra el que está en marcha a `.old` y arranca el nuevo directamente |
 
 ## Lo que no existe en `docs/` y por qué
 
