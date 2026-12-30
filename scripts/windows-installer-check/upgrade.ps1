@@ -54,6 +54,11 @@ Link-Make $copy $oldExe '' "$oldExe,0"
 Link-Make $own $oldExe '"C:\Windows"' 'C:\Windows\System32\shell32.dll,4'
 Link-Make $foreign 'C:\Windows\notepad.exe' '' 'C:\Windows\notepad.exe,0'
 $foreignHash = (Get-FileHash $foreign).Hash
+# A junction, which a folder of OneDrive looks like.
+New-Item -Force -ItemType Directory C:\t\linked | Out-Null
+New-Item -ItemType Junction -Path "$(Split-Path $copies)\Linked" -Target C:\t\linked | Out-Null
+$linked = 'C:\t\linked\Lumen.lnk'
+Link-Make $linked $oldExe '' "$oldExe,0"
 $other = '"C:\Windows\notepad.exe" "%1"'
 foreach ($kind in @('Directory', 'Drive')) {
   Reg-Write "$classes\$kind\shell" '' 'open'
@@ -94,7 +99,7 @@ Check "The user's file is untouched ($(Get-Content -Raw "$legacy\mine.txt"))" ((
 $start = Link-Get $startLink
 Check "The Start menu shortcut starts the new exe ($($start.TargetPath))" ($start -and $start.TargetPath -eq $exe)
 Check 'The desktop shortcut stays off, as the old install had it' (-not (Test-Path $deskLink))
-foreach ($link in @($pin, $copy)) {
+foreach ($link in @($pin, $copy, $linked)) {
   $l = Link-Get $link
   Check "$link starts the new exe ($($l.TargetPath))" ($l.TargetPath -eq $exe)
   Check "It works in the new folder and has the new icon ($($l.WorkingDirectory) $($l.IconLocation))" (($l.WorkingDirectory -eq $app) -and ($l.IconLocation -eq "$exe,0"))

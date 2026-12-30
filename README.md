@@ -255,7 +255,8 @@ git push origin v0.1.0
 ```
 
 The "Release" workflow tests on Windows and Ubuntu, builds
-`lumen-v0.1.0-windows-x86_64.exe`, `lumen_0.1.0_amd64.deb` and `lumen-v0.1.0-linux-x86_64.tar.gz`, and creates the
+`lumen-v0.1.0-windows-x86_64-setup.exe`, `lumen-v0.1.0-windows-x86_64.exe`,
+`lumen_0.1.0_amd64.deb` and `lumen-v0.1.0-linux-x86_64.tar.gz`, and creates the
 GitHub Release with them, a link to the code signing policy and notes generated
 from the commits.
 A tag that does not match `Cargo.toml`, or that is not annotated, fails without

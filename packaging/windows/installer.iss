@@ -1,6 +1,7 @@
 ﻿; Windows installer for Lumen (Inno Setup 6). Per-user: no admin rights, and it
 ; installs into %LOCALAPPDATA%\Programs\Lumen (S5), so the folder is the user's
-; own and the update button can swap the exe there. Built by hand for now:
+; own and the update button can swap the exe there.
+; scripts/build-windows-installer.ps1 builds it, for the releases too, with:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<full path to lumen.exe>
 ;        /DOutputDir=<dir> /DIconFile=<full path to assets\lumen.ico> installer.iss
 ; SourceExe and IconFile are full paths: a relative one is read from this folder.
@@ -142,7 +143,6 @@ const
   WRITE_ALONE = $0011;
   // A OneDrive file that is not on this PC: reading it would download it.
   NOT_HERE = $00401000;
-  JUNCTION = $00000400;
   // How many folders deep a copied shortcut is looked for.
   LINK_DEPTH = 3;
   // How long Lumen gets to close after it starts the uninstaller, in tenths.
@@ -199,7 +199,8 @@ begin
   Text := Trim(Entry);
   while (Length(Text) > 0) and ((Copy(Text, Length(Text), 1) = '\') or (Copy(Text, Length(Text), 1) = '/')) do
     Text := Copy(Text, 1, Length(Text) - 1);
-  Result := Uppercase(Text);
+  // Uppercase would leave accents as they are.
+  Result := AnsiUppercase(Text);
 end;
 
 function SamePlain(const A, B: String): Boolean;
@@ -491,23 +492,6 @@ begin
     Result := False;
 end;
 
-function InitializeSetup: Boolean;
-var Path: String;
-begin
-  Result := True;
-  WasDir := RecordedDir;
-  WasInstalled := FileExists(NewDir + '\' + BINARY) or FileExists(LegacyDir + '\' + BINARY);
-  if WasDir <> '' then
-    WasInstalled := WasInstalled or FileExists(WasDir + '\' + BINARY);
-  WasDesktop := FileExists(DesktopLink);
-  WasDefault := LumenDefault('Directory') or LumenDefault('Drive');
-  WasRightClick := RegKeyExists(HKEY_CURRENT_USER, CLASSES + '\Directory\shell\' + VERB);
-  ReadUserPath(Path);
-  WasPath := PathHas(Path, LegacyDir) or PathHas(Path, NewDir);
-  if WasDir <> '' then
-    WasPath := WasPath or PathHas(Path, WasDir);
-end;
-
 // Whether Dir is one Lumen was installed in: the record's, this installer's
 // last one, or one of the two it goes to by default.
 function KnownDir(const Dir: String): Boolean;
@@ -518,6 +502,42 @@ begin
     Result := SamePlain(Dir, WasDir);
   if (not Result) and RegQueryStringValue(HKEY_CURRENT_USER, OWN_ENTRY, 'Inno Setup: App Path', Last) then
     Result := SamePlain(Dir, Last);
+end;
+
+// Whether the shortcut File starts a Lumen that an install put there.
+function StartsInstalled(const File: String): Boolean;
+var Shell, Link: Variant; Target: String;
+begin
+  Result := False;
+  if not FileExists(File) then
+    Exit;
+  try
+    Shell := CreateOleObject('Shell.Application');
+    Link := Shell.NameSpace(ExtractFileDir(File)).ParseName(ExtractFileName(File)).GetLink;
+    Target := Link.Path;
+    Result := (CompareText(ExtractFileName(Target), BINARY) = 0) and KnownDir(ExtractFileDir(Target));
+  except
+    // One that cannot be read is not known to be Lumen's: it stays.
+    Log('Shortcut not read: ' + File + ': ' + GetExceptionMessage);
+  end;
+end;
+
+function InitializeSetup: Boolean;
+var Path: String;
+begin
+  Result := True;
+  WasDir := RecordedDir;
+  WasInstalled := FileExists(NewDir + '\' + BINARY) or FileExists(LegacyDir + '\' + BINARY);
+  if WasDir <> '' then
+    WasInstalled := WasInstalled or FileExists(WasDir + '\' + BINARY);
+  // A Lumen.lnk of the user's own, for a portable copy, is not the switch.
+  WasDesktop := StartsInstalled(DesktopLink);
+  WasDefault := LumenDefault('Directory') or LumenDefault('Drive');
+  WasRightClick := RegKeyExists(HKEY_CURRENT_USER, CLASSES + '\Directory\shell\' + VERB);
+  ReadUserPath(Path);
+  WasPath := PathHas(Path, LegacyDir) or PathHas(Path, NewDir);
+  if WasDir <> '' then
+    WasPath := WasPath or PathHas(Path, WasDir);
 end;
 
 // Why Lumen cannot go to Dir, or nothing when it can.
@@ -599,9 +619,9 @@ begin
     repeat
       if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
       begin
-        // Not through a junction: it may lead anywhere, even back here.
-        if (Depth > 0) and (Found.Name <> '.') and (Found.Name <> '..')
-          and (Found.Attributes and JUNCTION = 0) then
+        // Junctions are followed too, as OneDrive's own folders look like one:
+        // Depth ends a loop.
+        if (Depth > 0) and (Found.Name <> '.') and (Found.Name <> '..') then
           RepointLinksIn(Shell, Script, Dir + '\' + Found.Name, Depth - 1);
       end
       else if (CompareText(ExtractFileExt(Found.Name), '.lnk') = 0) and (Found.Attributes and NOT_HERE = 0) then
@@ -767,7 +787,8 @@ begin
   // settings next to it (config, tabs, bookmarks) stay.
   DeleteFile(RecordFile);
   if RegQueryStringValue(HKEY_CURRENT_USER, SCRIPT_ENTRY, 'UninstallString', Text) then
-    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, SCRIPT_ENTRY);
+    if Pos('LUMEN.EXE', Uppercase(Text)) > 0 then
+      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, SCRIPT_ENTRY);
 end;
 
 // Whether a Lumen runs from the install folder.

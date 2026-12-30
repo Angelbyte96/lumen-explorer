@@ -59,19 +59,32 @@ Check "The English wizard ($title)" ($title -like 'Setup - Lumen*')
 $title = Title-Of @('/NORESTART', '/LANG=es') 'g3-spanish'
 Check "The Spanish wizard ($title)" ($title -like 'Instalar - Lumen*')
 
-# Installed in Spanish into the same folder a second time: Lumen's own exe is no
-# other program's, wherever it is.
-$chosen = 'C:\t\chosen\Lumen'
+# A Lumen.lnk of the user's own on the desktop, for a portable copy.
+$l = $wscript.CreateShortcut($deskLink); $l.TargetPath = 'C:\t\new\lumen.exe'; $l.Save()
+$hash = (Get-FileHash $deskLink).Hash
+
+# Installed into the same folder a second time: Lumen's own exe is no other
+# program's, wherever it is and however its letters are written.
+$chosen = 'C:\t\Canción\Lumen'
 Check 'It installs in a folder the user chose' ((Try-Setup 'guards-chosen.log' @("/DIR=$chosen")) -eq 0)
 Remove-Item -Force $record
-Check 'It installs over itself there, even with its record lost' ((Try-Setup 'guards-chosen-again.log' @("/DIR=$chosen")) -eq 0)
+Check 'It installs over itself there, even with its record lost' ((Try-Setup 'guards-chosen-again.log' @('/DIR=C:\t\CANCIÓN\Lumen')) -eq 0)
 $p = Start-Process "$chosen\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
 Start-Sleep 2
 Check 'That one uninstalls whole' (-not (Test-Path $chosen))
+Check "The user's own Lumen.lnk is untouched" ((Test-Path $deskLink) -and ((Get-FileHash $deskLink).Hash -eq $hash))
+Remove-Item -Force $deskLink
 Set-User-Path $seed 'ExpandString'
 
 # Two Lumens open, as when Uninstall is pressed in one: nothing may go while any runs.
 if ((Try-Setup 'guards-install.log' @('/LANG=es')) -ne 0) { throw 'The Spanish install failed: see guards-install.log' }
+
+# Already installed, the folder page is skipped: the last check must refuse.
+$path = User-Path
+$code = Try-Setup 'guards-semicolon-again.log' @("/DIR=`"$split`"")
+Check "A folder with a ; is refused over an install too (exit code $code)" (($code -ne 0) -and -not (Test-Path -LiteralPath "$split\lumen.exe"))
+Check 'And that install stays' ((Test-Path $exe) -and (Get-Content -Raw $record).Contains("dir=$app") -and ((User-Path) -eq $path))
+
 Add-Mesa
 $first = Open-Exe $exe $s ''
 $second = Start-Process $exe -ArgumentList $s -PassThru
@@ -95,9 +108,10 @@ $asking = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/NORES
 Start-Sleep 8
 Shot g5-close-lumen
 Check 'It waits for an answer' (-not $asking.HasExited)
+Keys '{ESC}'
+Check 'Cancel ends it' ($asking.WaitForExit(10000))
 Get-Process unins000, _unins* -ErrorAction Ignore | Stop-Process -Force
-Start-Sleep 1
-Check 'Nothing went while it asked' ((Test-Path $exe) -and (Test-Path $record))
+Check 'After Cancel everything stays' (((Get-ChildItem $app).Name -join ';') -eq $files -and (Test-Path $record) -and (Test-Path $startLink) -and ((User-Path) -eq $before) -and ((@(Apps-Entries)).Count -eq 1))
 
 # One Lumen that closes a moment later, as the one that starts the uninstaller does.
 Stop-Process $second; $second.WaitForExit()
