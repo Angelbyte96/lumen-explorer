@@ -10892,11 +10892,30 @@ mod update {
         // Shared with nobody: starting it is a sharing violation.
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&binary).unwrap();
         let let_go = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            // Longer than the swap waits: the window is gone and cannot ask again.
+            std::thread::sleep(Duration::from_millis(1500));
             drop(held);
         });
         start_updated(&binary).expect("started once it was let go");
         let_go.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_update_opened_by_hand_still_refreshes_its_version() {
+        let (_, mut app, dir) = app_in("app-updated-by-hand");
+        let mut start = |origin| {
+            let system = Updatable::new(origin);
+            let asked = system.refreshed.clone();
+            app.system = Some(Box::new(system));
+            app.refresh_version();
+            assert_eq!((app.notice.take(), app.tab.error_after_load.take()), (None, None));
+            asked.lock().unwrap().clone()
+        };
+        assert!(start(installed_in(&dir)).is_empty(), "another copy");
+        assert_eq!(start(installed_copy(&dir)), std::slice::from_ref(&dir));
+        let record = crate::setup::Record { dir: dir.clone(), version: env!("CARGO_PKG_VERSION").into() };
+        assert!(start(crate::setup::Origin::Installed { record, running_it: true }).is_empty(), "already this version");
     }
 
     #[cfg(windows)]

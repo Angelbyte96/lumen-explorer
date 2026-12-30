@@ -30,7 +30,7 @@ Linux tiene un botón que actualiza y reinicia Lumen ([ADR 0005](0005-linux-self
 - Se descarga el `.exe` suelto del Release, no el instalador.
 - El `.exe` en marcha pasa a `lumen.exe.old` y el nuevo ocupa su sitio; si no puede, se deshace. Si otra ventana aún ejecuta ese `.old`, se usa `lumen.exe.1.old` … `lumen.exe.9.old`. Cada arranque borra los que nadie ejecuta.
 - Lumen arranca el `.exe` nuevo directamente, con `--updated`: sin PowerShell, sin consola y sin proceso auxiliar.
-- El Lumen nuevo escribe solo su versión: en el registro `install` y en `DisplayVersion` de la entrada del instalador.
+- El Lumen nuevo escribe solo su versión: en el registro `install` y en `DisplayVersion` de la entrada del instalador. También si se abre a mano y lo anotado es otra versión.
 - El desinstalador cuenta como abierto un Lumen que corre desde un `.old`.
 - El TLS es el de Windows (Schannel, por la feature `native-tls-no-default` de `ureq`).
 

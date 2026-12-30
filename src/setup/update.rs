@@ -183,18 +183,22 @@ fn old_names() -> impl Iterator<Item = String> {
 #[cfg(windows)]
 fn replace_by(new: &Path, installed: &Path, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
     let failed = |err: std::io::Error| tr!("Cannot replace {0}: {1}", installed.display(), err);
-    let mut aside = Err(std::io::ErrorKind::Other.into());
-    // Another window may still run one set aside before.
-    for name in old_names() {
-        let old = installed.with_file_name(name);
-        aside = rename(installed, &old).map(|()| old);
-        if aside.is_ok() {
-            break;
+    let set_aside = || {
+        let mut aside = Err(std::io::ErrorKind::Other.into());
+        // Another window may still run one set aside before.
+        for name in old_names() {
+            let old = installed.with_file_name(name);
+            aside = rename(installed, &old).map(|()| old);
+            if aside.is_ok() {
+                break;
+            }
         }
-    }
-    let old = aside.map_err(failed)?;
-    if let Err(err) = patiently(|| rename(new, installed)) {
-        return Err(match patiently(|| rename(&old, installed)) {
+        aside
+    };
+    let second = Duration::from_secs(1);
+    let old = patiently(second, set_aside).map_err(failed)?;
+    if let Err(err) = patiently(second, || rename(new, installed)) {
+        return Err(match patiently(second, || rename(&old, installed)) {
             Ok(()) => failed(err),
             Err(_) => tr!("Cannot replace {0}: {1}. The previous Lumen is in {2}", installed.display(), err, old.display()),
         });
@@ -202,14 +206,14 @@ fn replace_by(new: &Path, installed: &Path, rename: impl Fn(&Path, &Path) -> std
     Ok(())
 }
 
-/// Runs `rename` again for about a second while something holds a file, as an
+/// Runs `run` again for about `patience` while something holds a file, as an
 /// antivirus does a new one.
 #[cfg(windows)]
-fn patiently(rename: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+pub fn patiently<T>(patience: Duration, mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
-    let end = std::time::Instant::now() + Duration::from_secs(1);
+    let end = std::time::Instant::now() + patience;
     loop {
-        let result = rename();
+        let result = run();
         let held = result.as_ref().err().and_then(std::io::Error::raw_os_error).is_some_and(|code| [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION].contains(&(code as u32)));
         if !held || std::time::Instant::now() >= end {
             return result;
@@ -1393,6 +1397,18 @@ pub(crate) mod tests {
         assert_eq!(staged.swap(), Ok(dir.join("lumen.exe")));
         let_go.join().unwrap();
         assert_eq!(std::fs::read(dir.join("lumen.exe")).unwrap(), b"new binary");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installed_binary_held_for_a_moment_is_tried_again() {
+        let dir = install_dir("update-installed-held");
+        let staged = staged(&dir);
+        let let_go = held_for(&dir.join(BINARY), Duration::from_millis(300));
+        assert_eq!(staged.swap(), Ok(dir.join(BINARY)));
+        let_go.join().unwrap();
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"new binary");
+        assert_eq!(entries(&dir), ["lumen.exe", "lumen.exe.old"]);
     }
 
     #[cfg(windows)]

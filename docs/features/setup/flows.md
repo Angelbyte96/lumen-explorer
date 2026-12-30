@@ -121,7 +121,7 @@ sequenceDiagram
     N->>N: after_update: install con los interruptores actuales; en Windows, solo la version anotada
 ```
 
-En Windows, si el `.exe` nuevo no puede ocupar su sitio, el anterior vuelve a su nombre; si ni eso se puede, el error dice dónde quedó. Cada arranque de la copia instalada borra los `.old` que ya nadie ejecuta.
+En Windows, si el `.exe` nuevo no puede ocupar su sitio, el anterior vuelve a su nombre; si ni eso se puede, el error dice dónde quedó. Cada arranque de la copia instalada borra los `.old` que ya nadie ejecuta. Si un antivirus retiene el `.exe` nuevo, Lumen intenta arrancarlo durante unos 10 s; si no puede, lo dice en un cuadro de Windows, y abrirlo a mano anota igual la versión nueva.
 
 Cualquier fallo de la actualización deja el binario como estaba, borra lo descargado, se muestra como nota en Setup y el botón vuelve a poder pulsarse.
 

@@ -937,6 +937,10 @@ impl LumenApp {
             if updated {
                 app.after_update();
             }
+            #[cfg(windows)]
+            if !updated {
+                app.refresh_version();
+            }
             app.check_at_start();
         }
         #[cfg(windows)]
@@ -2768,6 +2772,19 @@ impl LumenApp {
         Some(std::thread::spawn(move || crate::setup::update::remove_old(&record.dir, Duration::from_secs(10))))
     }
 
+    /// Lumen may have been opened by hand after an update that could not start
+    /// it again: the version its install shows is still the old one.
+    #[cfg(windows)]
+    fn refresh_version(&mut self) {
+        let Some(system) = self.system.as_deref() else { return };
+        let crate::setup::Origin::Installed { record, running_it: true } = system.origin() else { return };
+        if record.version != env!("CARGO_PKG_VERSION")
+            && let Err(err) = system.after_update(&record.dir)
+        {
+            self.tab.error_after_load = Some(err);
+        }
+    }
+
     /// "Check for updates on startup".
     #[cfg(any(windows, target_os = "linux"))]
     fn check_at_start(&mut self) {
@@ -4078,6 +4095,8 @@ impl eframe::App for LumenApp {
                 && let Err(err) = start_updated(&binary)
             {
                 eprintln!("[lumen] cannot start {}: {err}", binary.display());
+                #[cfg(windows)]
+                tell_not_started(&err);
             }
         }
     }
@@ -4094,18 +4113,41 @@ fn start_updated(binary: &Path) -> std::io::Result<()> {
     // No console of its own for a child that writes nowhere.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    let mut tries = 0;
-    loop {
-        match command.spawn() {
-            // Just written: a program starting meanwhile, or on Windows an
-            // antivirus (a sharing violation, 32), may still hold it open.
-            Err(err) if (err.kind() == std::io::ErrorKind::ExecutableFileBusy || cfg!(windows) && err.raw_os_error() == Some(32)) && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(10));
+    // An antivirus may hold a new exe for a while, and the window is already gone.
+    #[cfg(windows)]
+    return crate::setup::update::patiently(Duration::from_secs(10), || command.spawn()).map(drop);
+    #[cfg(target_os = "linux")]
+    {
+        let mut tries = 0;
+        loop {
+            match command.spawn() {
+                // Just written: a program starting meanwhile may still hold it open.
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result.map(drop),
             }
-            result => return result.map(drop),
         }
     }
+}
+
+/// Says that the update is in but Lumen did not open again. The window is gone
+/// and nobody sees a Windows app's stderr, so in a box of the system's.
+#[cfg(windows)]
+fn tell_not_started(err: &std::io::Error) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use windows::core::{HSTRING, w};
+    if cfg!(test) {
+        return;
+    }
+    let text = HSTRING::from(tr!("Lumen was updated, but it could not open again: {0}. Open it from the Start menu.", err));
+    // On its own thread: a quit message left in this one's queue would close it.
+    let shown = std::thread::spawn(move || {
+        // SAFETY: both texts are NUL-terminated and outlive the call; there is no owner window.
+        unsafe { MessageBoxW(None, &text, w!("Lumen"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+    });
+    let _ = shown.join();
 }
 
 /// Frames drawn without the closed menu before what was under it takes a click:
