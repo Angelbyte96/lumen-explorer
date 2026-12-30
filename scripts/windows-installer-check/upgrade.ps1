@@ -59,11 +59,15 @@ $deep = "$copies\1\2\3"; New-Item -Force -ItemType Directory $deep | Out-Null
 Link-Make "$deep\Lumen.lnk" $oldExe '' "$oldExe,0"
 $stuck = "$copies\Stuck.lnk"
 Link-Make $stuck $oldExe '' "$oldExe,0"
-icacls $stuck /deny "${env:USERNAME}:(W)" | Out-Null
+icacls $stuck /deny "${env:USERNAME}:(WD,AD)" | Out-Null
 # Neither does it this one, of a portable Lumen: not one to tell of.
 $portable = "$copies\Lumen portable.lnk"
 Link-Make $portable 'C:\t\new\lumen.exe' '' 'C:\t\new\lumen.exe,0'
-icacls $portable /deny "${env:USERNAME}:(W)" | Out-Null
+icacls $portable /deny "${env:USERNAME}:(WD,AD)" | Out-Null
+# Nor can this one be read: its name is enough.
+$unread = "$copies\Lumen unread.lnk"
+Link-Make $unread $oldExe '' "$oldExe,0"
+icacls $unread /deny "${env:USERNAME}:(R,W)" | Out-Null
 $readOnly = "$copies\ReadOnly.lnk"
 Link-Make $readOnly $oldExe '' "$oldExe,0"
 Set-ItemProperty $readOnly IsReadOnly $true
@@ -121,7 +125,7 @@ $l = Link-Get $own
 Check "A shortcut of the user's keeps its arguments and icon ($($l.TargetPath) $($l.Arguments) $($l.IconLocation))" (($l.TargetPath -eq $exe) -and ($l.Arguments -eq '"C:\Windows"') -and ($l.IconLocation -like '*shell32.dll,4'))
 Check 'The read-only one still is' (Get-ItemProperty $readOnly).IsReadOnly
 $told = (Get-Content -Raw "$out\upgrade-install.log") -match '(?s)These shortcuts could not be changed.*?Deinitializing'
-Check 'The user is told of the one that could not be changed, and only of it' ($told -and $Matches[0].Contains($stuck) -and -not $Matches[0].Contains('Lumen ñ.lnk') -and -not $Matches[0].Contains('Other.lnk') -and -not $Matches[0].Contains($portable))
+Check 'The user is told of the two that could not be changed, and only of them' ($told -and $Matches[0].Contains($stuck) -and $Matches[0].Contains($unread) -and -not $Matches[0].Contains('Lumen ñ.lnk') -and -not $Matches[0].Contains('Other.lnk') -and -not $Matches[0].Contains($portable))
 Check "Another program's shortcut is untouched" ((Get-FileHash $foreign).Hash -eq $foreignHash)
 Check "The right-click entry starts the new exe ($(Reg-Text "$classes\Drive\shell\OpenInLumen\command"))" ((Reg-Text "$classes\Drive\shell\OpenInLumen\command") -eq (Lumen-Command '%1'))
 Check 'Folders open in the new exe' ((Reg-Text "$classes\Directory\shell\open\command") -eq (Lumen-Command '%1'))

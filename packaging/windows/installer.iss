@@ -612,7 +612,7 @@ begin
     Shown := Script.CreateShortcut(Dir + '\' + Name);
     Icon := Shown.IconLocation;
     Target := Shown.TargetPath;
-    Ours := IsOldExe(Target) or (Ours and (Pos('?', Target) > 0));
+    Ours := IsOldExe(Target) or (Ours and ((Target = '') or (Pos('?', Target) > 0)));
   except
     Icon := '';
   end;
