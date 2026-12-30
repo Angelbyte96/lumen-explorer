@@ -13,9 +13,6 @@ name: Windows installer check
 
 on:
   workflow_dispatch:
-  # GitHub only offers "Run workflow" once this file is on main: until then, a push.
-  push:
-    branches: [feat/windows-installer, ci/installer-scratch]
 
 permissions:
   contents: read

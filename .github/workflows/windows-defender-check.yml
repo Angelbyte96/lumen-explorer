@@ -13,9 +13,6 @@ on:
         description: Minutes to wait for Defender after installing
         type: number
         default: 20
-  # GitHub only offers "Run workflow" once this file is on main: until then, a push.
-  push:
-    branches: [ci/windows-defender-check]
 
 permissions:
   contents: read
