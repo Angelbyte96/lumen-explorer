@@ -41,7 +41,7 @@ Check "PATH names $app once ($(Path-Count $path $app))" ((Path-Count $path $app)
 
 # The registry: the right-click entries, the folder default and Win+E, as
 # src/setup/windows.rs writes them.
-Check 'The right-click entry of folders is there' ((Reg-Text "$classes\Directory\shell\OpenInLumen") -eq 'Open in Lumen')
+Check 'The right-click entry of folders is there' ((Reg-Value "$classes\Directory\shell\OpenInLumen" 'MUIVerb') -eq 'Open in Lumen')
 Check 'Its icon is the installed exe' ((Reg-Value "$classes\Directory\shell\OpenInLumen" 'Icon') -eq $exe)
 Check "Its command passes the folder ($(Reg-Text "$classes\Directory\shell\OpenInLumen\command"))" ((Reg-Text "$classes\Directory\shell\OpenInLumen\command") -eq (Lumen-Command '%1'))
 Check 'Its command on a folder background passes the view' ((Reg-Text "$classes\Directory\Background\shell\OpenInLumen\command") -eq (Lumen-Command '%V'))
