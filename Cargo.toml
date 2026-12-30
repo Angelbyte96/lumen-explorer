@@ -109,8 +109,15 @@ x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
 # read the files of a drag out through it (src/portal.rs). Blocking API on
 # zbus's own thread (async-io, the default), no async runtime of ours.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-# Reads what `tailscale status --json` answers (src/tailscale.rs).
+# Reads what `tailscale status --json` answers (src/tailscale.rs) and GitHub's
+# latest release (src/setup/update.rs).
 serde_json = "1"
+# The update button (src/setup/update.rs): HTTPS to GitHub, and the SHA-256 of
+# what it downloads. rustls, so no system OpenSSL, with ring as its crypto
+# (ureq's own `rustls` feature builds aws-lc, much larger).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = { version = "0.11", default-features = false }
 
 [profile.release]
 opt-level = "z"     # optimize for size

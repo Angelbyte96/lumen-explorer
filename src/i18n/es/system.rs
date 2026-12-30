@@ -110,6 +110,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Cannot move {0}: {1}", "No se puede mover {0}: {1}"),
     ("Cannot copy {0}: {1}", "No se puede copiar {0}: {1}"),
     ("Cannot copy {0}: not a regular file, folder or link", "No se puede copiar {0}: no es un archivo normal, una carpeta ni un vínculo"),
+    // setup/update.rs
+    ("Cannot check for updates: {0}", "No se pueden buscar actualizaciones: {0}"),
+    ("Cannot download the update: {0}", "No se puede descargar la actualización: {0}"),
+    ("Cannot unpack the download: {0}", "No se puede descomprimir la descarga: {0}"),
+    ("Cannot replace {0}: {1}", "No se puede reemplazar {0}: {1}"),
+    ("Lumen was changed since this window opened: reopen Lumen to update", "Lumen cambió desde que se abrió esta ventana: vuelve a abrir Lumen para actualizar"),
+    ("The release has no download for this system", "La versión publicada no tiene descarga para este sistema"),
+    ("The download is not from Lumen's releases: nothing was installed", "La descarga no es de las versiones publicadas de Lumen: no se instaló nada"),
+    ("The release gives no SHA-256 for its download: nothing was installed", "La versión publicada no da el SHA-256 de su descarga: no se instaló nada"),
+    ("The download does not match its SHA-256: nothing was installed", "La descarga no coincide con su SHA-256: no se instaló nada"),
+    ("The download is larger than {0} MB: nothing was installed", "La descarga supera los {0} MB: no se instaló nada"),
+    ("The download does not hold a Lumen binary: nothing was installed", "La descarga no contiene un binario de Lumen: no se instaló nada"),
     // setup/mod.rs
     ("Lumen installs itself here", "Aquí Lumen se instala por sí mismo"),
     ("Lumen changes the switches itself here", "Aquí Lumen cambia los interruptores por sí mismo"),

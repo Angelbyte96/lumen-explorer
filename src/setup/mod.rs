@@ -5,6 +5,8 @@
 
 #[cfg(not(windows))]
 pub mod linux;
+#[cfg(target_os = "linux")]
+pub mod update;
 #[cfg(windows)]
 pub mod windows;
 
