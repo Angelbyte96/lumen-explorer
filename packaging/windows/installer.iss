@@ -601,11 +601,18 @@ end;
 procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String);
 var Folder, Item, Link, Shown: Variant; Target, Icon: String; Ours: Boolean;
 begin
-  // Until its target is read, its name is all there is to go by.
+  // WScript.Shell also reads a shortcut that cannot be written, but it loses the
+  // letters outside the PC's own code page: then its name is all there is.
   Ours := NamesLumen(Name);
   try
-    // Shell.Application and not WScript.Shell, which loses the letters outside
-    // the PC's own code page. It is only asked for the icon.
+    Shown := Script.CreateShortcut(Dir + '\' + Name);
+    Icon := Shown.IconLocation;
+    Target := Shown.TargetPath;
+    Ours := Ours or IsOldExe(Target);
+  except
+    Icon := '';
+  end;
+  try
     Folder := Shell.NameSpace(Dir);
     Item := Folder.ParseName(Name);
     Link := Item.GetLink;
@@ -613,13 +620,6 @@ begin
     Ours := IsOldExe(Target);
     if not Ours then
       Exit;
-    try
-      Shown := Script.CreateShortcut(Dir + '\' + Name);
-      Icon := Shown.IconLocation;
-    except
-      // Its icon stays; what matters is what it starts.
-      Icon := '';
-    end;
     Link.Path := AppExe;
     Link.WorkingDirectory := ExpandConstant('{app}');
     if Pos('\' + BINARY + ',', Lowercase(Icon)) > 0 then
