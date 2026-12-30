@@ -55,9 +55,9 @@ sequenceDiagram
 
 Cómo se compara y se ordena (`src/fs/search.rs`):
 
-- La consulta se pliega (`fold`): minúsculas y sin acentos, así que «videos» encuentra «Vídeos» y «musica» encuentra «Música»; los espacios se ignoran. Un nombre coincide si contiene las letras en orden, no necesariamente juntas («down» encuentra «Windows NT»; `has_letters`).
+- La consulta se pliega (`fold`): minúsculas y sin acentos, así que «videos» encuentra «Vídeos» y «musica» encuentra «Música»; los espacios se ignoran. Un nombre coincide si contiene las letras en orden, no necesariamente juntas («down» encuentra «Windows NT»; `spread`).
 - Marcas: las letras juntas, si las hay, o cada letra en su primer lugar posible tras la anterior (`letters`).
-- Orden: carpetas visitadas, luego calidad, luego puntuación, luego menor profundidad: ver el diccionario en [Datos](data.md).
+- Orden: carpetas visitadas, luego calidad, luego puntuación, luego las letras más cercanas entre sí, luego menor profundidad: ver el diccionario en [Datos](data.md).
 - Una consulta que empieza con punto pide los ocultos; los protegidos de Windows nunca salen por eso, hacen falta «Mostrar archivos del sistema» y Ctrl+H (`search_unless`).
 - Una palabra con `/`, `\`, `~`, una unidad de Windows (`C:`), `.` o `..`, o el nombre de un marcador, no es una palabra suelta: filtra la carpeta indicada, como [Navegación](../navigation/README.md) documenta para el cuadro de ruta.
 - Medidas que anota el código (versión de publicación, un millón de nombres de 35 letras): 25–40 ms por consulta y 76 ms con una sola letra, que coincide con casi todo (comentario de módulo de `src/fs/search.rs`). No son un compromiso de rendimiento: TBD (owner: Angelbyte96).
@@ -202,7 +202,7 @@ sequenceDiagram
     A->>T: toggle(active)
     loop cada fotograma con el cuadro abierto
         A->>T: show(tab_entries(ahora))
-        T->>T: listed: pestañas cuyo nombre o ruta contiene todas las palabras
+        T->>T: listed: pestañas cuyo nombre o ruta contiene todas las palabras, primero las que las tienen en el nombre
         T->>T: Arriba y Abajo mueven la fila elegida (con vuelta)
     end
     alt Enter o clic en una fila

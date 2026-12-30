@@ -125,8 +125,9 @@ La búsqueda recorre todo el índice y se queda con los mejores `limit` (el cuad
 | 1 | Primero las carpetas visitadas (puntuación > 0) | `Visits::scores` (`frecent`) |
 | 2 | Mejor calidad: 3 el nombre entero, 2 su comienzo, 1 las letras juntas, 0 las letras separadas | `search::quality` |
 | 3 | Mayor puntuación de visitas | `frecent` |
-| 4 | La más superficial (menor `depth`) | `Index::depth` |
-| 5 | El id menor (el primero que halló el rastreo) | `Found.id` |
+| 4 | Con las letras separadas, las más cercanas entre sí: menos letras entre la primera y la última marcadas (0 si están juntas) | `search::spread` |
+| 5 | La más superficial (menor `depth`) | `Index::depth` |
+| 6 | El id menor (el primero que halló el rastreo) | `Found.id` |
 
 Después de los mejores, si alguno es carpeta, se añaden (hasta completar `limit`) las entradas que contiene la primera carpeta hallada, carpetas primero y luego por nombre, sin marcar letras. Los ocultos solo se incluyen con Ctrl+H activo o si la consulta empieza con punto; los protegidos exigen además «Mostrar archivos del sistema» (`Filters`). Las raíces del rastreo (`/`, `C:\`) no son resultados.
 
@@ -184,7 +185,7 @@ Código: `src/fs/flat.rs`, `src/app/view.rs:View`, `src/app/tabs.rs:Tab`. `flat_
 | `Entry.path` | `String` | Carpeta abreviada (carpeta personal como `~`); vacía para un marcador | `tab_search::compact` |
 | `Entry.idle` | `Option<Duration>` | Desde cuándo no se ve; `None` para la activa | `LumenApp::tab_entries` (`Tab.used`) |
 
-`tab_search::ago` convierte `idle` en texto: «Now» para la activa y para menos de un minuto, luego minutos hasta 59, horas hasta 23 y días. Solo en memoria. Código: `src/ui/tab_search.rs`.
+`tab_search::ago` convierte `idle` en texto: «Now» para la activa y para menos de un minuto, luego minutos hasta 59, horas hasta 23 y días. `tab_search::listed` ordena lo hallado: primero las pestañas con más palabras escritas en su nombre y no solo en su ruta; entre iguales, el orden de la barra. Solo en memoria. Código: `src/ui/tab_search.rs`.
 
 ## Reglas de dinero
 

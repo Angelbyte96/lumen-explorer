@@ -2,8 +2,8 @@
 //! name as letters in order, not necessarily together ("down" finds
 //! "Windows NT"), ignoring case and spaces. Folders visited often come
 //! first; then better matches: the whole name, then its
-//! start, then the letters together, then apart; among equal ones, the
-//! shallowest. After them, what is in the first folder found.
+//! start, then the letters together, then apart, the closest first; among
+//! equal ones, the shallowest. After them, what is in the first folder found.
 //! Measured (release, a million 35-letter names): 25-40 ms a query, 76 ms
 //! for one letter, which matches nearly all.
 
@@ -98,31 +98,39 @@ pub fn fold(c: char) -> char {
     }
 }
 
-/// Whether `name` holds the letters in order: the quick test every entry
-/// goes through. An ASCII query compares bytes.
-fn has_letters(name: &str, query: &[char], ascii: Option<&[u8]>) -> bool {
+/// Whether `name` holds the letters in order, each at its first place after
+/// the one before, and then how many letters apart the first and the last
+/// are: the quick test every entry goes through. An ASCII query compares bytes.
+fn spread(name: &str, query: &[char], ascii: Option<&[u8]>) -> Option<usize> {
     let mut next = 0;
+    let mut first = 0;
     // A name with accents goes letter by letter: "í" has to fold to "i".
     if let Some(query) = ascii.filter(|_| name.is_ascii()) {
-        for byte in name.bytes() {
+        for (at, byte) in name.bytes().enumerate() {
             if byte.to_ascii_lowercase() == query[next] {
+                if next == 0 {
+                    first = at;
+                }
                 next += 1;
                 if next == query.len() {
-                    return true;
+                    return Some(at - first);
                 }
             }
         }
-        return false;
+        return None;
     }
-    for c in name.chars() {
+    for (at, c) in name.chars().enumerate() {
         if fold(c) == query[next] {
+            if next == 0 {
+                first = at;
+            }
             next += 1;
             if next == query.len() {
-                return true;
+                return Some(at - first);
             }
         }
     }
-    false
+    None
 }
 
 /// How well `name` matches: 3 the whole name, 2 its start, 1 the letters
@@ -150,6 +158,8 @@ struct Found {
     id: u32,
     visits: f64,
     quality: u8,
+    /// See [`spread`]; 0 unless the letters are apart (`quality` 0).
+    spread: usize,
     depth: usize,
 }
 
@@ -159,6 +169,7 @@ fn rank(a: &Found, b: &Found) -> Ordering {
         .cmp(&(a.visits > 0.0))
         .then(b.quality.cmp(&a.quality))
         .then(b.visits.total_cmp(&a.visits))
+        .then(a.spread.cmp(&b.spread))
         .then(a.depth.cmp(&b.depth))
         .then(a.id.cmp(&b.id))
 }
@@ -228,16 +239,17 @@ fn search_unless(index: &Index, query: &str, filters: Filters, frecent: &[(PathB
             continue;
         }
         let name = index.name(id);
-        if !has_letters(name, &letters_typed, ascii) {
+        let Some(spread) = spread(name, &letters_typed, ascii) else {
             continue;
-        }
+        };
         let visits = if !frecent_names.is_empty() && frecent_names.contains(name) {
             let path = index.path(id);
             frecent.iter().find(|(p, _)| *p == path).map_or(0.0, |(_, score)| *score)
         } else {
             0.0
         };
-        let found = Found { id, visits, quality: quality(name, &typed, &compact, &mut lower), depth: index.depth(id) };
+        let quality = quality(name, &typed, &compact, &mut lower);
+        let found = Found { id, visits, quality, spread: if quality == 0 { spread } else { 0 }, depth: index.depth(id) };
         if best.len() == limit {
             if best.peek().is_some_and(|worst| rank(&found, &worst.0).is_ge()) {
                 continue;
@@ -388,6 +400,39 @@ mod tests {
         assert_eq!(hits[1].path, PathBuf::from("/r/Downloads"));
         assert!(hits[1].is_dir);
         assert_eq!(hits[3].ranges, [3..6, 8..9]);
+    }
+
+    #[test]
+    fn among_letters_apart_the_closest_come_first_whatever_their_depth() {
+        // The loose match is shallower and listed before.
+        let index = index(&["data of my own.txt", "x/", "x/y/", "x/y/d-own.txt", "z/", "z/d-o-w-n.txt"]);
+        let hits = search(&index, "down", Filters::default(), &[], 10);
+        assert_eq!(names(&index, &hits)[..3], ["d-own.txt", "d-o-w-n.txt", "data of my own.txt"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &[], 1)), ["d-own.txt"], "and is the one kept");
+    }
+
+    #[test]
+    fn letters_apart_are_measured_by_letter_not_by_byte() {
+        let index = index(&["dxxxown", "x/", "x/déown"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &[], 10))[..2], ["déown", "dxxxown"]);
+        let index = self::index(&["dxxown", "déééown"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &[], 10)), ["dxxown", "déééown"]);
+        let index = self::index(&["dxxxown", "dééown"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &[], 10)), ["dééown", "dxxxown"], "four bytes, two letters");
+    }
+
+    #[test]
+    fn letters_together_stay_by_depth_even_after_the_first_letter_alone() {
+        // The first "d" is far from "down", which is together all the same.
+        let index = index(&["data to download", "x/", "x/my-down"]);
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &[], 10)), ["data to download", "my-down"]);
+    }
+
+    #[test]
+    fn a_more_visited_folder_comes_before_closer_letters() {
+        let index = index(&["d-own/", "data own/"]);
+        let frecent = [(PathBuf::from("/r/d-own"), 1.0), (PathBuf::from("/r/data own"), 5.0)];
+        assert_eq!(names(&index, &search(&index, "down", Filters::default(), &frecent, 10)), ["data own", "d-own"]);
     }
 
     #[test]

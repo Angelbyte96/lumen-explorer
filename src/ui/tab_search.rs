@@ -43,11 +43,17 @@ pub fn compact(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// The indexes of the tabs whose name or path holds every word of `search`, in any case.
+/// The indexes of the tabs whose name or path holds every word of `search`, in
+/// any case: first those with more of the words in their name, then in tab order.
 fn listed(entries: &[Entry], search: &str) -> Vec<usize> {
     let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
     let holds = |entry: &Entry, word: &str| entry.label.to_lowercase().contains(word) || entry.path.to_lowercase().contains(word);
-    (0..entries.len()).filter(|&i| words.iter().all(|w| holds(&entries[i], w))).collect()
+    let mut rows: Vec<usize> = (0..entries.len()).filter(|&i| words.iter().all(|w| holds(&entries[i], w))).collect();
+    rows.sort_by_cached_key(|&i| {
+        let label = entries[i].label.to_lowercase();
+        words.iter().filter(|w| !label.contains(w.as_str())).count()
+    });
+    rows
 }
 
 /// Keys the box reads itself, before its search field sees them.
@@ -362,6 +368,23 @@ mod tests {
         assert_eq!(shown("media pict"), [false, false, true], "every word, in name or path");
         assert_eq!(shown("media docu"), [false, false, false], "a word nowhere hides the row");
         assert_eq!(shown(""), [true, true, true]);
+    }
+
+    #[test]
+    fn tabs_found_by_name_come_before_those_found_by_path_each_in_tab_order() {
+        let entries = [
+            entry("src", "~/code/lumen/src", None),
+            entry("docs", "~/code/lumen/docs", Some(1)),
+            entry("lumen", "~/code/lumen", Some(2)),
+            entry("Lumen notes", "~/Documents/Lumen notes", Some(3)),
+        ];
+        assert_eq!(listed(&entries, "lumen"), [2, 3, 0, 1]);
+        assert_eq!(listed(&entries, "code docs"), [1], "still every word");
+        assert_eq!(listed(&entries, "code lumen"), [2, 0, 1], "more words in the name first");
+        assert_eq!(listed(&entries, ""), [0, 1, 2, 3], "nothing typed: tab order");
+        let (ctx, mut search) = opened(&entries);
+        step(&ctx, &mut search, &entries, vec![Event::Text("lumen".into())]);
+        assert_eq!(step(&ctx, &mut search, &entries, key(Key::Enter)).0, Some(2), "Enter takes the best one");
     }
 
     #[test]
