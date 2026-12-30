@@ -1456,6 +1456,32 @@ pub(crate) mod tests {
         assert_eq!(entries(&dir), ["lumen.exe"]);
     }
 
+    /// Two windows of the same exe: the second must not touch what the first put there.
+    #[cfg(windows)]
+    #[test]
+    fn of_two_windows_running_the_same_exe_only_the_first_swaps() {
+        let dir = install_dir("updater-two-windows");
+        let exe = dir.join(BINARY);
+        let _window = Process::start(&exe);
+        let old = std::fs::read(&exe).unwrap();
+        let ready = || {
+            let (mut updater, _) = updater(offering(b"new binary", Some(&digest(b"new binary"))));
+            updater.set_running(&exe);
+            updater.check(false);
+            settle(&mut updater);
+            updater.download(&dir);
+            settle(&mut updater);
+            updater
+        };
+        let (mut first, mut second) = (ready(), ready());
+        assert_eq!(first.swap(), Some(exe.clone()));
+        assert_eq!(second.swap(), None);
+        assert_eq!(second.take_error().as_deref(), Some("Lumen was changed since this window opened: reopen Lumen to update"));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        remove_old(&dir, Duration::ZERO);
+        assert_eq!(std::fs::read(dir.join("lumen.exe.old")).unwrap(), old, "still running");
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_process_is_alive_until_it_ends() {
