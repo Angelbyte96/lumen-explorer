@@ -296,15 +296,15 @@ end;
 // Whether folders of Kind open in a Lumen: through `open`, through the verb of
 // the right-click entry, or through the hidden verb of an older Lumen.
 function LumenDefault(const Kind: String): Boolean;
-var Verb: String;
+var Current: String;
 begin
   Result := False;
-  if not RegQueryStringValue(HKEY_CURRENT_USER, ShellKey(Kind), '', Verb) then
+  if not RegQueryStringValue(HKEY_CURRENT_USER, ShellKey(Kind), '', Current) then
     Exit;
-  Verb := Uppercase(Verb);
-  if (Verb = 'LUMEN') or (Verb = 'OPENINLUMEN') then
+  Current := Uppercase(Current);
+  if (Current = 'LUMEN') or (Current = 'OPENINLUMEN') then
     Result := True
-  else if Verb = 'OPEN' then
+  else if Current = 'OPEN' then
     Result := OpensLumen(Kind);
 end;
 

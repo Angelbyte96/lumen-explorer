@@ -23,7 +23,7 @@ $script:report = "$out\results.txt"
 # The results file of this script, emptied: a rerun overwrites the last one.
 function Start-Report($name) {
   $script:report = "$out\$name.txt"
-  Set-Content -Path $script:report -Value "# $name: what each case found" -Encoding utf8
+  Set-Content -Path $script:report -Value "# ${name}: what each case found" -Encoding utf8
 }
 function Note($l) { $l; $l >> $script:report }
 function Check($name, $ok) {
