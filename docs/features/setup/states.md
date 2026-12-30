@@ -89,7 +89,7 @@ El texto de la nota (`Note::Done` o `Note::Failed`) se conserva entre lecturas: 
 
 ## Botón de actualizar (`Update`)
 
-El botón «Install this copy (v{0}) over v{1}» solo existe en Linux, con `Origin::Installed { running_it: false }`. Con `BY_INSTALLER` (Windows) no existe: se actualiza ejecutando el instalador.
+El botón «Install this copy (v{0}) over v{1}» solo existe en Linux, con `Origin::Installed { running_it: false }`. Con `BY_INSTALLER` (Windows) no existe: se actualiza con el botón de buscar actualizaciones de la copia instalada o ejecutando el instalador.
 
 ```mermaid
 stateDiagram-v2

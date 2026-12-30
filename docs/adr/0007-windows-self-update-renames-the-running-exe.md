@@ -44,6 +44,6 @@ Linux tiene un botón que actualiza y reinicia Lumen ([ADR 0005](0005-linux-self
 
 ## Consequences
 
-- **Good:** actualizar es un botón también en Windows, y un fallo deja el `.exe` anterior en su sitio.
+- **Good:** actualizar es un botón también en Windows, y un fallo devuelve el `.exe` anterior a su sitio; si ni eso se puede, el error dice dónde quedó.
 - **Bad:** los Releases no están firmados: el SHA-256 viene del mismo sitio que la descarga. Un corte justo entre los dos renombrados deja el binario como `lumen.exe.old`; volver a ejecutar el instalador lo arregla. El nombre `lumen-vX.Y.Z-windows-x86_64.exe` pasa a ser un contrato.
 - **Follow-ups:** que Defender no lo marque no se puede demostrar en CI: TBD (owner: Angelbyte96).
