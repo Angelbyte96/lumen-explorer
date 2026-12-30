@@ -30,10 +30,12 @@ function Mem($p, $n) {
 # Opens C:\t\<build>\lumen.exe on a folder, always at the same place and size and
 # in English, and returns once the window is in front: before that, clicks and
 # keys would go elsewhere. The settings are written first: without them Lumen Setup opens.
-function Open($build, $folder, $config) {
+function Open($build, $folder, $config) { Open-Exe "C:\t\$build\lumen.exe" $folder $config }
+# The same for a Lumen anywhere, with one argument: a folder or an option.
+function Open-Exe($exe, $argument, $config) {
   New-Item -Force -ItemType Directory (Split-Path $cfg) | Out-Null
   Set-Content $cfg ("window = 960x640`nlanguage = en`n" + $config)
-  $p = Start-Process "C:\t\$build\lumen.exe" -ArgumentList "`"$folder`"" -PassThru
+  $p = Start-Process $exe -ArgumentList "`"$argument`"" -PassThru
   $h = [IntPtr]::Zero; $limit = (Get-Date).AddSeconds(30)
   while ($h -eq 0 -or [U.W]::GetForegroundWindow() -ne $h) {
     if ($p.HasExited) { throw "Lumen exited: $($p.ExitCode)" }

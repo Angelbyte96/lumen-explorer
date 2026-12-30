@@ -1,0 +1,61 @@
+# Ask Microsoft Defender about Lumen on a GitHub runner: turn it on as on a home PC,
+# then install Lumen and wait for what it says (scripts/windows-defender-check/).
+# Only by hand: Actions tab -> "Windows Defender check" -> Run workflow, on any branch.
+# Then open the run -> Artifacts -> windows-defender-*, and read defender.txt.
+# The control job installs an old Lumen known to be flagged: when it fails, this
+# runner cannot tell, and only a real PC can.
+name: Windows Defender check
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes to wait for Defender after installing
+        type: number
+        default: 20
+  # GitHub only offers "Run workflow" once this file is on main: until then, a push.
+  push:
+    branches: [ci/windows-defender-check]
+
+permissions:
+  contents: read
+
+env:
+  # As in windows-ui-check.yml: change both together.
+  MESA: "26.3.3"
+  MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+
+jobs:
+  control:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Get Mesa and Lumen v0.7.0
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          mkdir C:\t\control, C:\t\mesa, C:\t\out | Out-Null
+          gh release download v0.7.0 -p '*windows*.exe' -O C:\t\control\lumen.exe
+          $hash = (Get-FileHash C:\t\control\lumen.exe).Hash
+          if ($hash -ne '34505c75b0ef7e9b7ea90f663df6a58eb4ecc88c4feddd81b57eefda1e197c2a') { throw "v0.7.0 has another hash: $hash" }
+          $file = "mesa3d-$env:MESA-release-msvc.7z"
+          gh release download $env:MESA -R pal1000/mesa-dist-win -p $file -D C:\t\mesa
+          $hash = (Get-FileHash "C:\t\mesa\$file").Hash
+          if ($hash -ne $env:MESA_SHA256) { throw "$file has another hash: $hash" }
+          7z x "C:\t\mesa\$file" -oC:\t\mesa\x | Out-Null
+      - name: Install v0.7.0 with Defender on
+        shell: pwsh
+        env:
+          MINUTES: ${{ inputs.minutes || 20 }}
+        run: scripts\windows-defender-check\control.ps1 -Minutes $env:MINUTES
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-defender-control
+          path: C:\t\out
