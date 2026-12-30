@@ -1,6 +1,10 @@
 //! The main window (src/app.rs): its menus, dialogs, notices and errors.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("Lumen was updated to {0}", "Lumen se actualizó a la versión {0}"),
+    ("The update waits in Lumen Setup.", "La actualización espera en Instalación de Lumen."),
+    ("Lumen is restarting to finish the update", "Lumen se está reiniciando para terminar la actualización"),
+    ("Lumen {0} is available. Update it from Lumen Setup.", "Lumen {0} está disponible. Actualízalo desde Instalación de Lumen."),
     // app.rs: the confirmation dialogs.
     ("Move to Trash", "Mover a la papelera"),
     ("Delete Permanently", "Eliminar permanentemente"),

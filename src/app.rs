@@ -379,6 +379,20 @@ impl Batch {
     }
 }
 
+/// Who decides the restart into a staged update.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RestartBy {
+    /// Lumen, as soon as nothing runs.
+    #[default]
+    Itself,
+    /// The user: a file operation failed, and restarting would close over its
+    /// error. `told` once the notice said the update waits.
+    User { told: bool },
+    /// The user pressed "Restart to update": as soon as nothing runs.
+    Asked,
+}
+
 /// A paste in progress and where it lands.
 struct Running {
     job: Job,
@@ -420,6 +434,14 @@ pub struct LumenApp {
     right_click_again: Option<(egui::Pos2, u8)>,
     /// The open menu is a row's (not the folder's): its commands act on the selection.
     context_on_entry: bool,
+    /// The check for a newer release and its download.
+    #[cfg(target_os = "linux")]
+    updater: crate::setup::update::Updater,
+    /// The installed binary to start once this window has closed.
+    #[cfg(target_os = "linux")]
+    restart: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    restart_by: RestartBy,
     /// The devices "Send with Tailscale" offers, and the sends under way.
     #[cfg(target_os = "linux")]
     tailscale: crate::tailscale::Tailscale,
@@ -681,6 +703,15 @@ impl LumenApp {
             right_click_again: None,
             context_on_entry: false,
             #[cfg(target_os = "linux")]
+            updater: crate::setup::update::Updater::new({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            #[cfg(target_os = "linux")]
+            restart: None,
+            #[cfg(target_os = "linux")]
+            restart_by: RestartBy::default(),
+            #[cfg(target_os = "linux")]
             tailscale: crate::tailscale::Tailscale::new({
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
@@ -868,8 +899,11 @@ impl LumenApp {
     /// Load On Startup says (the last session's tabs, home, or a chosen
     /// folder); `home` stands in for folders that are gone.
     pub fn start(ctx: &egui::Context, start: Start, home: &Path, log: bool, settings: Settings) -> Self {
+        #[cfg(target_os = "linux")]
+        let updated = start == Start::Updated;
         let (tabs, active) = match start {
             Start::Folder(path) => (vec![path], 0),
+            Start::Updated => restore_tabs(&settings.config.tabs, settings.config.active_tab, home),
             Start::Restore => match &settings.config.behavior.startup {
                 Startup::LastSession => restore_tabs(&settings.config.tabs, settings.config.active_tab, home),
                 Startup::Home => (vec![home.to_path_buf()], 0),
@@ -898,6 +932,13 @@ impl LumenApp {
             .map(|(i, path)| (i != active).then(|| Tab::new(path.clone(), Some(&app.tab), log)))
             .collect();
         app.active = active;
+        #[cfg(target_os = "linux")]
+        {
+            if updated {
+                app.after_update();
+            }
+            app.check_at_start();
+        }
         app
     }
 
@@ -934,14 +975,14 @@ impl LumenApp {
 
     /// Writes the settings when they differ from the file.
     /// Another Lumen window may have saved meanwhile: the file is read again
-    /// and only what changed here is written over it.
-    fn save_settings(&mut self, with_window: bool) {
+    /// and only what changed here is written over it. Returns why it failed.
+    fn save_settings(&mut self, with_window: bool) -> Option<String> {
         self.keep_rule();
-        let Some(path) = self.config_path.clone() else { return };
+        let path = self.config_path.clone()?;
         let settings = self.settings(with_window);
         // Closing always writes: the last window closed leaves its session.
         if settings == self.saved && !with_window {
-            return;
+            return None;
         }
         let merged = Config::load(&path).and_then(|disk| {
             let mut merged = Config::merge(&disk, &self.saved, &settings);
@@ -958,11 +999,14 @@ impl LumenApp {
                 self.saved = Config { bookmarks: merged.bookmarks, ..settings };
             }
             Err(err) => {
-                self.tab.view.error = Some(tr!("Cannot save settings: {0}", err));
+                let why = tr!("Cannot save settings: {0}", err);
+                self.tab.view.error = Some(why.clone());
                 // The next change tries again, not every frame.
                 self.saved = settings;
+                return Some(why);
             }
         }
+        None
     }
 
     /// Fits This PC's columns to `width` while none was dragged by hand.
@@ -1896,6 +1940,7 @@ impl LumenApp {
         let touched = paths.clone();
         for path in paths {
             if let Err(err) = remove(&path) {
+                self.hold_restart();
                 self.tab.error_after_load = Some(err);
                 self.reload_changed(ctx, Some(path), &touched, &[]);
                 return;
@@ -1921,7 +1966,10 @@ impl LumenApp {
                 self.tab.rename_after_load = Some(path.clone());
                 self.reload_changed(ctx, Some(path.clone()), &[], &[path]);
             }
-            Err(err) => self.tab.view.error = Some(err),
+            Err(err) => {
+                self.hold_restart();
+                self.tab.view.error = Some(err);
+            }
         }
     }
 
@@ -1935,7 +1983,10 @@ impl LumenApp {
                 self.tab.rename_after_load = Some(path.clone());
                 self.reload_changed(ctx, Some(path.clone()), &[], &[path]);
             }
-            Err(err) => self.tab.view.error = Some(err),
+            Err(err) => {
+                self.hold_restart();
+                self.tab.view.error = Some(err);
+            }
         }
     }
 
@@ -1952,6 +2003,7 @@ impl LumenApp {
             Err(err) => {
                 // A replace may have trashed the target before failing: reload.
                 let keep = self.tab.view.selected_entry().map(|e| e.path.clone());
+                self.hold_restart();
                 self.tab.error_after_load = Some(err);
                 edit.focus = true;
                 let touched = [edit.path.clone()];
@@ -2103,12 +2155,24 @@ impl LumenApp {
     /// how long until then, or `None` when there is none left.
     fn expire_notice(&mut self, now: Instant) -> Option<Duration> {
         let notice = expire(&mut self.notice, &mut self.notice_shown, now);
+        // Setup covers the error that called the restart off: its time starts once it shows.
+        #[cfg(target_os = "linux")]
+        if self.setup.is_some() && matches!(self.restart_by, RestartBy::User { .. }) {
+            self.error_shown = None;
+            return notice;
+        }
         let error = expire(&mut self.tab.view.error, &mut self.error_shown, now);
         notice.into_iter().chain(error).min()
     }
 
-    /// A copy or move is already running: says so in the error line.
+    /// A copy or move is already running, or Lumen is about to close into its
+    /// new version: says so in the error line.
     fn refuse_when_busy(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.restart.is_some() {
+            self.tab.view.error = Some(tr!("Lumen is restarting to finish the update").into());
+            return true;
+        }
         let busy = self.job.is_some() || self.batch.is_some();
         if busy {
             self.tab.view.error = Some(tr!("Another operation is still running").into());
@@ -2157,6 +2221,7 @@ impl LumenApp {
                 Err(err) => {
                     batch.queue.clear();
                     self.tab.error_after_load = Some(err);
+                    self.hold_restart();
                 }
             }
         }
@@ -2278,6 +2343,7 @@ impl LumenApp {
                 true
             }
             Err(err) => {
+                self.hold_restart();
                 self.tab.error_after_load = Some(err);
                 true
             }
@@ -2313,6 +2379,9 @@ impl LumenApp {
             Dialog::EmptyTrash { bin: TrashBin::Recycled(items), .. } => self.purge_recycled(&items),
             Dialog::EmptyTrash { bin: TrashBin::Trash(files), .. } => {
                 self.tab.error_after_load = fs::ops::empty_trash(&files).error;
+                if self.tab.error_after_load.is_some() {
+                    self.hold_restart();
+                }
                 self.path_popup.mark_stale();
                 self.reload(ctx, None);
             }
@@ -2549,18 +2618,143 @@ impl LumenApp {
 
     /// The Setup screen alone in the window, and what it asks for.
     fn show_setup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        #[cfg(target_os = "linux")]
+        let working = self.working();
         let Some(screen) = self.setup.as_mut() else { return };
+        #[cfg(target_os = "linux")]
+        {
+            screen.check = ui::setup_view::UpdateCheck { status: self.updater.status().clone(), working, installs: self.updater.installs, held: matches!(self.restart_by, RestartBy::User { .. }) };
+            if let Some(why) = self.updater.take_error() {
+                screen.fail(why);
+            }
+        }
         // No tab row here: a bare strip stands in for the title bar, so the window still moves.
         egui::Panel::top("setup_caption").frame(ui::caption::frame(ui.style())).show_separator_line(false).show(ui, |ui| ui::caption::show(ui, |ui| ui.add_space(24.0)));
         let event = egui::CentralPanel::default_margins().show(ui, |ui| screen.show(ui)).inner;
-        let outcome = match (event, self.system.as_deref()) {
-            (Some(event), Some(system)) => screen.handle(system, event),
-            (Some(_), None) => Some(ui::setup_view::Outcome::Back),
-            (None, _) => None,
+        if let Some(event) = event {
+            self.setup_event(ctx, event);
+        }
+    }
+
+    /// What a button of the Setup screen asks for.
+    fn setup_event(&mut self, ctx: &egui::Context, event: ui::setup_view::SetupEvent) {
+        let Some(screen) = self.setup.as_mut() else { return };
+        #[cfg(target_os = "linux")]
+        {
+            use ui::setup_view::SetupEvent;
+            match event {
+                SetupEvent::CheckForUpdates => self.updater.check(false),
+                SetupEvent::Update => {
+                    self.restart_by = RestartBy::Itself;
+                    if let Some(dir) = screen.installed_dir() {
+                        self.updater.download(&dir);
+                    }
+                }
+                SetupEvent::OpenDownloadPage => self.updater.open_page(),
+                SetupEvent::Restart => self.restart_by = RestartBy::Asked,
+                // A download left in the folder would keep it from going.
+                SetupEvent::Uninstall => self.updater.cancel(),
+                _ => {}
+            }
+            // What the button says changed.
+            ctx.request_repaint();
+        }
+        let outcome = match self.system.as_deref() {
+            Some(system) => screen.handle(system, event),
+            None => Some(ui::setup_view::Outcome::Back),
         };
         if let Some(outcome) = outcome {
             self.finish_setup(ctx, outcome);
         }
+    }
+
+    /// A copy or a move is running, waits for an answer, or for another app's
+    /// list to be pasted. Delete and Trash run within the frame that asks for them.
+    #[cfg(target_os = "linux")]
+    fn working(&self) -> bool {
+        self.job.is_some() || self.batch.is_some() || self.waiting_paste.is_some()
+    }
+
+    /// A file operation failed: an update under way no longer restarts by
+    /// itself, which would close the window over the error.
+    fn hold_restart(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            use crate::setup::update::Status;
+            let under_way = matches!(self.updater.status(), Status::Downloading { .. } | Status::Installing | Status::Ready);
+            if under_way && !matches!(self.restart_by, RestartBy::User { .. }) {
+                self.restart_by = RestartBy::User { told: false };
+            }
+        }
+    }
+
+    /// Once a new version is staged and nothing runs: puts it in place and
+    /// closes, to start it on the way out ([`eframe::App::on_exit`]).
+    #[cfg(target_os = "linux")]
+    fn restart_when_free(&mut self, ctx: &egui::Context) {
+        // Swapped already: asked again until the window goes.
+        if self.restart.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if *self.updater.status() != crate::setup::update::Status::Ready {
+            return;
+        }
+        // An error still waiting for its listing would never be seen.
+        if self.restart_by == RestartBy::Itself && std::iter::once(&self.tab).chain(self.tabs.iter().flatten()).any(|tab| tab.error_after_load.is_some()) {
+            self.restart_by = RestartBy::User { told: false };
+        }
+        if let RestartBy::User { told } = self.restart_by {
+            if !told {
+                self.notice = Some(tr!("The update waits in Lumen Setup.").into());
+                self.restart_by = RestartBy::User { told: true };
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if self.working() {
+            return;
+        }
+        match self.updater.swap() {
+            Some(binary) => {
+                self.restart = Some(binary);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            // Setup says why; so does the error line while Setup is closed.
+            None => {
+                if self.setup.is_none()
+                    && let Some(why) = self.updater.error()
+                {
+                    self.tab.view.error = Some(why.to_owned());
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// "Check for updates on startup".
+    #[cfg(target_os = "linux")]
+    fn check_at_start(&mut self) {
+        use crate::setup::Origin;
+        if !self.behavior.check_updates {
+            return;
+        }
+        // Only where Setup offers the update the notice would point to.
+        if let Some(Origin::Installed { running_it: true, .. } | Origin::Package { .. }) = self.system.as_deref().map(|system| system.origin()) {
+            self.updater.check(true);
+        }
+    }
+
+    /// Started again after an update: the new version refreshes its install
+    /// (menu entry, icons, the record's version), the switches as they are.
+    #[cfg(target_os = "linux")]
+    fn after_update(&mut self) {
+        let Some(system) = self.system.as_deref() else { return };
+        let crate::setup::Origin::Installed { record, running_it: true } = system.origin() else { return };
+        if let Err(err) = system.install(&record.dir, system.read()) {
+            self.tab.error_after_load = Some(err);
+        }
+        self.notice = Some(tr!("Lumen was updated to {0}", env!("CARGO_PKG_VERSION")));
     }
 
     fn finish_setup(&mut self, ctx: &egui::Context, outcome: ui::setup_view::Outcome) {
@@ -2580,6 +2774,9 @@ impl LumenApp {
     /// Ends every frame: remembers whether the window is maximized and its
     /// size (the restored one while maximized), then saves the settings if they changed.
     fn end_frame(&mut self, ctx: &egui::Context) {
+        // After everything this frame may have started.
+        #[cfg(target_os = "linux")]
+        self.restart_when_free(ctx);
         // The size is kept unzoomed: the window opens before the Font Size's
         // zoom applies, so a zoomed size would grow (or shrink) it on every start.
         let (inner, maximized, scale) = ctx.input(|i| {
@@ -3459,6 +3656,10 @@ impl eframe::App for LumenApp {
         self.poll_count();
         #[cfg(target_os = "linux")]
         self.poll_tailscale();
+        #[cfg(target_os = "linux")]
+        if let Some(version) = self.updater.poll() {
+            self.notice = Some(tr!("Lumen {0} is available. Update it from Lumen Setup.", version));
+        }
         #[cfg(windows)]
         self.read_pending_menu(&ctx);
 
@@ -3824,7 +4025,43 @@ impl eframe::App for LumenApp {
             self.windows_clipboard.stop();
             self.windows_drop.stop();
         }
-        self.save_settings(true);
+        let unsaved = self.save_settings(true);
+        // Nowhere else to say it: the window is gone. An update restarts anyway.
+        if cfg!(target_os = "linux")
+            && let Some(why) = unsaved
+        {
+            eprintln!("[lumen] {why}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.updater.cancel();
+            // Only now: the new window reads the session just saved.
+            if let Some(binary) = self.restart.take()
+                && let Err(err) = start_updated(&binary)
+            {
+                eprintln!("[lumen] cannot start {}: {err}", binary.display());
+            }
+        }
+    }
+}
+
+/// Starts the updated `binary`, apart from this window and its terminal.
+#[cfg(target_os = "linux")]
+fn start_updated(binary: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(binary);
+    command.arg(UPDATED).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            // Just written: a program starting meanwhile may still hold it open.
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.map(drop),
+        }
     }
 }
 
@@ -3869,6 +4106,8 @@ pub enum Start {
     Folder(PathBuf),
     /// The tabs of the last window closed.
     Restore,
+    /// The restart after an update: those tabs, whatever Load On Startup says.
+    Updated,
 }
 
 /// From the command line (without the program name): a folder argument
@@ -3882,6 +4121,10 @@ pub fn start(args: &[String]) -> Start {
 }
 
 fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, windows: bool, terminal: bool) -> Start {
+    // Only the Linux update button passes it.
+    if !windows && args.iter().any(|a| a == UPDATED) {
+        return Start::Updated;
+    }
     let mut folder = args.iter().find(|a| *a != RESTORE && *a != SETUP && !a.starts_with(SELECT)).cloned();
     // The shell runs `lumen.exe "C:\"` for a drive, and \" is read as a quote,
     // not the end of the argument. No Windows name holds one: it was the \.
@@ -3895,6 +4138,9 @@ fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, wind
     // (often C:\Windows\System32), not one the user chose.
     Start::Folder(start_dir_from(folder, cwd, home, !windows))
 }
+
+/// The flag Lumen starts itself again with after an update.
+const UPDATED: &str = "--updated";
 
 /// The flag the desktop entry passes.
 const RESTORE: &str = "--restore";
