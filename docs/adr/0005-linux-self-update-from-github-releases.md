@@ -19,11 +19,11 @@ status: current
 
 ## Context
 
-Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «Install this copy over». Se quería un botón que lo hiciera todo y reiniciara Lumen, sin romper la política de privacidad del `README.md`, en la que se apoya la solicitud de firma: el programa no transfiere información salvo que la persona lo pida.
+Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «Install this copy over». Se quería un botón que lo hiciera todo y reiniciara Lumen, sin romper la política de privacidad del `README.md`, en la que se apoyaba la solicitud de firma (SignPath la rechazó el 2026-10-28): el programa no transfiere información salvo que la persona lo pida.
 
 ## Decision
 
-- Solo Linux. En Windows no cambia nada (ver [ADR 0003](0003-windows-setup-emits-powershell-script.md)).
+- Solo Linux. En Windows no cambia nada (la instalación allí la decide hoy el [ADR 0006](0006-windows-installs-with-inno-setup-installer.md)).
 - Lumen pregunta a `https://api.github.com/repos/Angelbyte96/lumen-explorer/releases/latest` únicamente al pulsar «Check for updates», o una vez al arrancar si la persona activa «Check for updates on startup», apagada por defecto (`check_updates`). Es un GET sin identificadores, con `User-Agent: lumen/<versión>`.
 - Solo cuenta una versión estable mayor (comparación numérica `x.y.z`).
 - La descarga debe venir de la dirección del propio repositorio, por HTTPS también tras redirecciones, pesar como máximo 64 MiB y coincidir con el SHA-256 (`digest`) que da la API. Sin `digest` no se instala nada.

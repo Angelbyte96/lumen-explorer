@@ -7,9 +7,11 @@ A fast, lightweight, keyboard-first file explorer written in Rust with eframe/eg
 Lumen is free and open source (MIT). Download it from
 [GitHub Releases](https://github.com/Angelbyte96/lumen-explorer/releases):
 
-- `lumen-<version>-windows-x86_64.exe`: Windows 10/11, portable: run it from
-  any folder (until the `.exe` is signed, Install is a PowerShell script Setup
-  copies for you, see [Lumen Setup](#lumen-setup)).
+- `lumen-<version>-windows-x86_64-setup.exe`: the Windows 10/11 installer,
+  from the release after v0.31.0 on. Run it; it needs no admin rights (see
+  [Lumen Setup](#lumen-setup)).
+- `lumen-<version>-windows-x86_64.exe`: Windows 10/11, a portable copy: run it
+  from any folder.
 - `lumen_<version>_amd64.deb`: Ubuntu 24.04 or later, Debian 13.
 - `lumen-<version>-linux-x86_64.tar.gz`: any x86_64 Linux.
 
@@ -45,9 +47,12 @@ leaves no entry.
 
 ## Lumen Setup
 
-Lumen installs itself for your user only: no admin rights on
-Windows, no sudo on Linux. ☰ (F10) ▸ Lumen Setup shows the installed version
-and folder and four switches; Modify applies them:
+Lumen is installed for your user only: no admin rights on Windows, no sudo on
+Linux. On Windows the installer does it (`lumen-<version>-windows-x86_64-setup.exe`);
+on Linux Lumen installs itself. ☰ (F10) ▸ Lumen Setup shows the installed version
+and folder and four switches. On Linux, Modify applies them. On Windows they
+show what the machine has and are disabled: run the installer again to change
+them, where they are its tasks.
 
 | Switch | Windows | Linux |
 |---|---|---|
@@ -57,11 +62,13 @@ and folder and four switches; Modify applies them:
 | Add to PATH | the install folder in your user `Path` | the link `~/.local/bin/lumen` |
 
 Uninstall removes Lumen, its menu entry and every switch; your settings
-(bookmarks, tabs) stay. Turning Set as default off gives folders back to the
-desktop's own file manager, or on Windows to the app that opened them before.
-If Set as default was turned on with Lumen 0.23.2 or older on Windows, install
-the new version over it from Lumen Setup: the Run dialog (Win+R) could open
-folders in another app until then.
+(bookmarks, tabs) stay. On Windows, uninstall from Settings ▸ Apps or from Lumen
+Setup, which starts the same uninstaller (or, for an install made by the old
+PowerShell script, removes it itself). Turning Set as default off gives
+folders back to the desktop's own file manager, or on Windows to the app that
+opened them before. If Set as default was turned on with Lumen 0.23.2 or older
+on Windows, run the installer: until then the Run dialog (Win+R) could open
+folders in another app.
 
 On Linux, "Show in folder" in browsers and editors (a download's folder icon
 in Firefox, Zen or Chrome) does not use `inode/directory`: it calls
@@ -72,42 +79,35 @@ folder in a Lumen window with the file selected (`lumen <folder>
 running keeps the name until it quits: if Dolphin's daemon holds it, run
 `systemctl --user stop plasma-dolphin.service` once, or log out and in.
 
-On Windows, until the release `.exe` is code-signed, Setup does not install or
-change anything itself: Microsoft Defender flags an unsigned program that
-copies itself into `%LOCALAPPDATA%` and adds shortcuts
-(`Trojan:Win32/Bearfoos.A!ml`), and quarantines it. Instead, **Copy install
-script** (Lumen not installed) and **Copy script** (Lumen installed, in
-Modify's place; it holds only the switches you changed, on or off) put a
-PowerShell script on the clipboard. Paste it into PowerShell: it needs no admin
-rights and touches only your user's registry (HKCU) and folders. It does what
-Install or Modify would do, with the same keys and files, and Add to PATH keeps
-the `%VARIABLES%` already in your `Path` (it never uses `setx`). Reopen Setup
-afterwards to see the switches as the machine has them. Uninstall still works
-from Lumen itself. Windows SmartScreen may warn before the first run: More
-info ▸ Run anyway.
+On Windows, Setup does not install or change anything itself. When Lumen is not
+installed it says to download the file ending in `-setup.exe` and run it, and
+**Open the download page** opens the latest release in your browser. When Lumen
+is installed it shows the folder and the switches, with the same button and
+**Uninstall**. The installer puts Lumen in `%LOCALAPPDATA%\Programs\Lumen`
+(you can choose another folder), with a Start menu entry and an entry in
+Settings ▸ Apps.
 
-Defender may still quarantine Lumen a few minutes after the script runs; a
-quarantined Lumen closes and its pinned or Start menu shortcuts say the program
-is missing. To prevent it, right after running the script add the install
-folder (`%LOCALAPPDATA%\Lumen` unless you typed another) as an exclusion
-yourself: Windows Security ▸ Virus & threat protection ▸ Manage settings ▸
-Exclusions ▸ Add an exclusion ▸ Folder. A folder exclusion keeps covering later
-versions; allowing the detection in Protection history covers only that copy.
+If you installed Lumen with the PowerShell script that older versions copied,
+just run the installer: it moves that install to the new folder, repoints its
+shortcuts, `PATH`, folder default and right-click entries, removes the old
+`.exe` and its Settings ▸ Apps entry, and keeps your settings and tabs. The
+switches that install had off stay unchecked.
 
-If it was quarantined already, allow or restore it there, add the exclusion,
-and run the script again if the shortcuts or the Settings ▸ Apps entry are
-gone (Defender's cleanup can remove them).
+The releases are not code-signed, so Windows SmartScreen may warn: More info ▸
+Run anyway. Microsoft Defender has quarantined an unsigned Lumen that installed
+itself (`Trojan:Win32/Bearfoos.A!ml`), which is why the installer does it now.
+One try of the installer on a real Windows PC saw no detection in 25 minutes,
+but it was inconclusive: the build expected to be flagged was not flagged
+either. If Defender or SmartScreen blocks Lumen,
+[report it](https://github.com/Angelbyte96/lumen-explorer/issues).
 
-Setup shows this advice but never adds the exclusion itself: a program that
-edits the antivirus is what Defender looks for, and it would need admin rights.
-Set as default (folders and Win+E) is the switch
-Defender is most likely to notice.
+Updating on Windows: download the newer `-setup.exe` and run it; it updates the
+installed Lumen, closing it if it is open.
 
-Updating: started from a newer copy while another Lumen is installed, Setup
-offers **Install this copy (vX) over vY**. On Linux the button spins while it
-installs and turns into a check, "Installed: reopen Lumen": close Lumen and
-open it again. On Windows the same button has a copy icon, puts the install
-script on the clipboard and says "Script copied" for a moment.
+Updating on Linux: started from a newer copy while another Lumen is installed,
+Setup offers **Install this copy (vX) over vY**. The button spins while it
+installs and turns into a check, "Installed: reopen Lumen": close Lumen and open
+it again.
 
 On Linux the installed copy updates itself: in its Setup, **Check for updates**
 asks GitHub for the latest release, and only when you press it. When there is
@@ -140,11 +140,10 @@ any settings) when it is not installed; any other time, open it with ☰ (F10)
 
 To install a release:
 
-- Windows: double-click `lumen-<version>-windows-x86_64.exe`; it runs from
-  where it is, and the first start opens Setup. Copy install script and paste
-  it into PowerShell: it copies the `.exe` to `%LOCALAPPDATA%\Lumen` and adds
-  it to the Start menu and to Settings ▸ Apps, where Uninstall opens Setup
-  again.
+- Windows: download `lumen-<version>-windows-x86_64-setup.exe` from the
+  [releases page](https://github.com/Angelbyte96/lumen-explorer/releases) and
+  run it; no admin rights. The plain `.exe` is a portable copy: it runs from
+  where it is, and its first start opens Setup, which points to the installer.
 - Linux: a downloaded program cannot be started with a double click, so the
   first start is from a terminal, once:
 
@@ -155,9 +154,9 @@ To install a release:
 
   From then on Lumen is in the app menu.
 
-Install never replaces another `lumen` (`lumen.exe` on Windows) already in the
-chosen folder: it asks for another folder instead. Only Lumen's own install
-there is replaced, by a newer one.
+On Linux, Install never replaces another `lumen` already in the chosen folder:
+it asks for another folder instead. Only Lumen's own install there is replaced,
+by a newer one.
 
 With the `.deb` (below) apt owns Lumen: Setup changes the switches but neither
 installs nor uninstalls; it shows `sudo apt remove lumen` instead, and Add to
@@ -254,9 +253,9 @@ git push origin v0.1.0
 ```
 
 The "Release" workflow tests on Windows and Ubuntu, builds
-`lumen-v0.1.0-windows-x86_64.exe`, `lumen_0.1.0_amd64.deb` and
-`lumen-v0.1.0-linux-x86_64.tar.gz`, and creates the GitHub Release with them,
-a link to the code signing policy and notes generated from the commits.
+`lumen-v0.1.0-windows-x86_64.exe`, `lumen_0.1.0_amd64.deb` and `lumen-v0.1.0-linux-x86_64.tar.gz`, and creates the
+GitHub Release with them, a link to the code signing policy and notes generated
+from the commits.
 A tag that does not match `Cargo.toml`, or that is not annotated, fails without
 publishing anything (`scripts/check-release-tag.sh` and
 `scripts/check-annotated-tag.sh`, tested by `scripts/test-release-tag.sh`).
@@ -266,18 +265,12 @@ publish the next patch version (`v0.1.1`) instead of redoing `v0.1.0`.
 
 ## Code signing policy
 
-Windows releases will be signed through the SignPath Foundation program
-(application pending; until then the `.exe` is unsigned and Windows may warn
-before running it). Once approved:
+Lumen's releases are not code-signed. SignPath Foundation declined the
+application for free signing; Lumen may apply again. Until then Windows may warn
+before running the installer or the `.exe`.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
-
-- What is signed: the Windows `.exe` published on GitHub Releases. Only files
-  built by the "Release" workflow from this repository are submitted for
-  signing; nothing built on a personal machine is signed. The private key is
-  held by SignPath, never by this project.
-- Linux files (`.deb`, `.tar.gz`) are not signed; get them only from
+- Every release file is built from this repository by the "Release" workflow.
+- Get them only from
   [GitHub Releases](https://github.com/Angelbyte96/lumen-explorer/releases).
 
 Team roles (single-maintainer project):
@@ -286,8 +279,6 @@ Team roles (single-maintainer project):
   Every change reaches `main` through a pull request that must pass the
   Windows tests; pull requests from other people are reviewed by the
   maintainer before merging.
-- Approvers: [Angelbyte96](https://github.com/Angelbyte96). Each signing
-  request is approved by hand.
 
 Privacy policy: this program will not transfer any information to other
 networked systems unless specifically requested by the user or the person

@@ -50,7 +50,7 @@ flowchart LR
     lumen -->|"Sirve FileManager1, abre transferencias"| bus
     lumen -->|"Arrastra y recibe archivos"| win
     lumen -->|"Procesos hijo"| tools
-    lumen -->|"Setup escribe interruptores"| reg
+    lumen -->|"Setup y el instalador escriben interruptores"| reg
     usuario -->|"Descarga e instala"| gh
     lumen -->|"Busca y descarga una version (Linux, a pedido)"| gh
 ```

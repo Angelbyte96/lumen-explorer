@@ -8,6 +8,7 @@ sources:
   - src/ui/setup_view.rs
   - src/file_manager1.rs
   - src/open_here.rs
+  - packaging/windows/installer.iss
   - src/app.rs
   - src/app/**
   - src/main.rs
@@ -40,7 +41,7 @@ sequenceDiagram
         P->>A: AppMenuEvent::Setup
         A->>A: open_setup
     end
-    A->>V: SetupScreen::open(system).held(INSTALL_HELD)
+    A->>V: SetupScreen::open(system), con BY_INSTALLER en Windows
     V->>S: origin() y read()
     V-->>P: pantalla completa sin barra de pestanas
 ```
@@ -48,6 +49,7 @@ sequenceDiagram
 - **Sin `System` no hay Setup.** `Linux::from_env` y `Windows::from_env` devuelven `None` si falta la carpeta personal (o `APPDATA`/`LOCALAPPDATA` en Windows) o `current_exe` falla; entonces `open_setup` no hace nada y la fila del menú se apaga con «Lumen Setup cannot find this user's folders» (`src/ui/app_menu.rs`).
 - **Primer arranque**: se decide *antes* de que nada guarde ajustes, porque el archivo de ajustes aún no existe (`first_start`). Una compilación de depuración no abre Setup sola (`!cfg!(debug_assertions)`): es la del desarrollador.
 - **Qué muestra según el origen** (`SetupScreen::open`): `NotInstalled` → carpeta por defecto editable (`Install Path:`) y los interruptores de `Switches::INSTALL`; `Installed` → su carpeta y lo que la máquina tiene; `Package` → la carpeta del ejecutable y lo que tiene.
+- **Qué muestra con `BY_INSTALLER` (Windows)**: sin instalar → el texto «On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it.», **Open the download page** y Back, sin ruta ni interruptores. Instalado (se ejecute o no esa copia) → la ruta y su botón de carpeta, los cuatro interruptores con lo que la máquina tiene pero deshabilitados, el texto «To update Lumen or change these switches, run its installer again.», **Open the download page**, Uninstall y Back. No hay Install, Modify, «Install this copy over» ni nada en el portapapeles.
 - **Atrás**: Escape (sin foco en un control) o el botón Back cierran la pantalla y devuelven a la lista (`Outcome::Back`).
 
 ## Instalar en Linux
@@ -123,7 +125,9 @@ Cualquier fallo de la actualización deja el binario como estaba, borra lo desca
 
 Si lo que falla es una operación con archivos mientras la actualización está en marcha, el reinicio automático se anula (`LumenApp::hold_restart`): el error se muestra como siempre, un aviso dice que la actualización espera en Lumen Setup y el botón pasa a «Restart to update», que sigue esperando a que no quede trabajo. Una pegada que espera la lista de otra aplicación también cuenta como trabajo.
 
-## Modificar los interruptores
+## Modificar los interruptores (Linux)
+
+En Windows los interruptores están deshabilitados: se cambian ejecutando de nuevo el instalador.
 
 ```mermaid
 sequenceDiagram
@@ -151,41 +155,36 @@ sequenceDiagram
 - **Linux, valor por defecto.** `apply` llama siempre a `set_default`, porque cada mitad (`mimeapps.list` y el servicio D-Bus) solo escribe si difiere: así una instalación anterior al archivo de servicio lo recibe en el siguiente Modify que mantenga el valor por defecto activo (comentario en `Linux::apply`).
 - **Linux, desactivar «Set as default»**: quita solo `lumen.desktop` de `inode/directory` (otros gestores de la lista se quedan) y borra el `.service` solo si empieza por la marca `# Added by Lumen Setup…`; así vuelve el gestor del sistema.
 - **Linux, «Add to PATH»**: solo toca el enlace `~/.local/bin/lumen` si es de Lumen; si ya hay otro archivo o enlace, falla con «{0} is another file (scripts/install-desktop.sh puts one there): remove it to add Lumen to the PATH». Con `apt`, `path` se ignora (`!self.packaged()`) y el interruptor está desactivado.
-- **Windows, valor por defecto**: al activar, guarda en `HKCU\Software\LumenSetup` el valor predeterminado y el verbo `open` que otra app tuviera en `Directory\shell`/`Drive\shell`, y pone los de Lumen (`set_folders`); al desactivar los devuelve, solo donde los actuales siguen siendo de Lumen (`unset_folder`), y borra la clave `CLSID` de Win+E solo si su comando es el de Lumen; si otra app tomó el valor por defecto, `default_leftovers` detecta los restos y limpia igualmente (`apply`). Si el valor por defecto sigue activo pero escrito por una versión anterior (verbo oculto `lumen`) o para otra carpeta, `default_outdated` hace que el siguiente Modify o la actualización lo reescriban, sin tocar Win+E ni la clase (`Directory` o `Drive`) que ya tenga otra app. El valor `Moving` en la copia guardada marca un cambio cortado a la mitad: el siguiente intento conserva esa copia.
-- **Windows, `Path`**: conserva el tipo (`REG_SZ` o `REG_EXPAND_SZ`) y las `%VARIABLES%`; una carpeta con `;` en el nombre se rechaza; si Lumen era la única entrada, el valor se borra en vez de dejarlo vacío.
 
-## Windows: copiar el script (retención)
+## Windows: instalar, cambiar interruptores y actualizar con el instalador
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor P as Persona
-    participant V as SetupScreen (held)
-    participant W as Windows
-    participant CB as Portapapeles
-    participant PS as PowerShell
-    P->>V: Copy install script (o Copy script)
-    V->>W: install_script(dir, want) o apply_script(want)
-    W->>W: valida (ruta absoluta, sin comillas, carpeta libre)
-    W->>W: switch_steps(read(), want, dir): solo lo que cambia
-    W-->>V: texto del script
-    V->>CB: copy_text en el fotograma siguiente
-    V-->>P: "Script copied. Paste it into PowerShell ..."
-    P->>PS: pega el script
-    PS->>PS: un solo bloque: copia, accesos, registro HKCU y Path
-    alt todo bien
-        PS-->>P: "Lumen: done. Reopen Lumen Setup to see the switches."
-    else un paso falla
-        PS-->>P: "Lumen: stopped: ..." en rojo, los pasos siguientes no corren
-    end
-    P->>V: cierra y vuelve a abrir Setup
+    participant V as SetupScreen
+    participant N as Navegador
+    participant I as Instalador (setup.exe)
+    participant M as Archivos y registro
+    P->>V: Open the download page
+    V->>N: releases/latest (ShellExecuteExW)
+    N-->>P: lumen-vX.Y.Z-windows-x86_64-setup.exe
+    P->>I: ejecuta el instalador
+    I->>M: lee el registro install y lo que la maquina tiene
+    I-->>P: tareas, sobre una instalacion ya hecha parten de la maquina
+    I->>M: cierra Lumen si esta abierto, copia lumen.exe y LICENSE, crea accesos
+    I->>M: quita la instalacion del antiguo script
+    I->>M: escribe install, PATH, valor por defecto y clic derecho
+    P->>V: abre Lumen Setup
+    V->>M: origin() y read()
 ```
 
-- El script no necesita administrador, solo toca HKCU y carpetas del usuario, y no usa `setx`. Usa el registro por .NET (`CreateSubKey`) porque `New-Item -Force` vaciaría una clave existente (comentario de `SCRIPT_HELPERS`). Ver [ADR 0003](../../adr/0003-windows-setup-emits-powershell-script.md).
-- Cada paso va precedido de un comentario («# Desktop shortcut: on», etc.) y todo es un bloque `& { … try { … } catch { … } }`: lo que falla detiene lo que sigue.
-- `install_script` además copia el `.exe` (`[IO.File]::Copy`) si no es ya el instalado, crea el acceso del Menú Inicio y la entrada de desinstalación y escribe el `Record`.
-- Los textos se pasan por `ps()`, que los encierra entre comillas simples y duplica las comillas (incluidas las tipográficas) para que PowerShell los tome literalmente; un salto de línea se escribe `` `n `` porque un texto de varias líneas pegado en la consola recibe saltos de más.
-- **Setup no vuelve a leer tras copiar.** La nota dice «reopen Lumen Setup»: solo en ese momento la pantalla ve la instalación hecha. Mientras tanto, para el botón de actualizar, `Update::Done` vale «Script copied» durante `COPIED_FOR`.
+- El instalador no pide administrador (`PrivilegesRequired=lowest`) y solo escribe en HKCU y en carpetas de la persona.
+- **Actualizar y cambiar interruptores es volver a ejecutarlo.** En una instalación silenciosa, lo que estaba desactivado sigue desactivado (`SwitchOn`, `WantDesktopIcon`).
+- **Instalación del antiguo script**: borra el `lumen.exe` de la carpeta anterior (y la carpeta solo si queda vacía), la línea de `PATH` y la entrada `Uninstall\Lumen`, y apunta accesos, valor por defecto y clic derecho al binario nuevo (`RemoveOldInstall`, `FinishInstall`). Los ajustes y las pestañas se conservan.
+- **Valor por defecto**: guarda el valor predeterminado y el comando de `open` (con `DelegateExecute`) que otra app tuviera en `Directory\shell`/`Drive\shell`, y al desactivar o desinstalar los devuelve solo donde los actuales siguen siendo de Lumen (`SaveDefault`, `RemoveFolderDefault`).
+- **`Path`**: conserva el tipo del valor y las demás entradas; si no se puede leer como texto, no lo toca (`ReadUserPath`); si Lumen era la única entrada, el valor se borra (`SaveUserPath`).
+- Si el botón **Open the download page** falla, la causa aparece en la nota de la pantalla.
 
 ## Desinstalar
 
@@ -195,27 +194,41 @@ sequenceDiagram
     actor P as Persona
     participant V as SetupScreen
     participant S as System
+    participant U as unins000.exe
     participant FS as Archivos y registro
     P->>V: Uninstall (icono de papelera)
-    V-->>P: "Uninstall Lumen and remove its shortcuts? Your settings stay."
+    V-->>P: pregunta segun la instalacion
     P->>V: Uninstall
     V->>S: uninstall()
-    S->>S: apply(Switches::default()) apaga todos los interruptores
-    S->>FS: borra entrada de menu o acceso, iconos, clave de desinstalacion, archivo install
-    alt Windows y es la copia en marcha
-        S->>FS: park_running: mueve lumen.exe a %TEMP%\lumen-uninstalled-PID.exe
-    else otra copia, o Linux
-        S->>FS: borra el binario
+    alt Windows, instalado por el instalador (unins000.exe en la carpeta)
+        S->>U: lo inicia con %TEMP% como carpeta de trabajo
+        U->>FS: deshace accesos, registro, PATH y archivos, borra install
+        V-->>P: cierra Lumen, o deja la nota si no es la copia en marcha
+    else Linux, o instalado por el antiguo script
+        S->>S: apply(Switches::default()) apaga todos los interruptores
+        S->>FS: borra entrada de menu o acceso, iconos, clave de desinstalacion, archivo install
+        alt Windows y es la copia en marcha
+            S->>FS: park_running: mueve lumen.exe a %TEMP%
+        else otra copia, o Linux
+            S->>FS: borra el binario
+        end
+        S->>FS: remove_dir de la carpeta solo si queda vacia
+        V-->>P: "Lumen was uninstalled#59; your settings stay. Close Lumen to finish."
     end
-    S->>FS: remove_dir de la carpeta solo si queda vacia
-    S-->>V: Ok
-    V-->>P: "Lumen was uninstalled; your settings stay. Close Lumen to finish." y Close Lumen
 ```
 
-- **Los ajustes (marcadores, pestañas) se conservan**; también el archivo de ajustes, que no está bajo la carpeta de instalación.
-- **Por qué se mueve el `.exe` en Windows**: no se puede borrar el `.exe` que corre, pero sí moverlo en la misma unidad; `%TEMP%` lo limpia Windows y no queda ningún proceso auxiliar (un PowerShell oculto que borraba el `.exe` hizo que Defender lo llamara troyano, comentario de `park_running` y [ADR 0003](../../adr/0003-windows-setup-emits-powershell-script.md)). Si el movimiento falla: «Cannot move {0} out of its folder: {1}. Delete it after closing Lumen.»
+| Instalación (Windows) | Pregunta | Después |
+|---|---|---|
+| Del instalador, ejecutando esa copia | «Lumen will close and its uninstaller will open. Your settings stay.» | Lumen se cierra (`Outcome::Close`) |
+| Del instalador, desde otra copia | «Lumen's uninstaller will open. Your settings stay.» | Lumen sigue abierto con la nota «Lumen's uninstaller is open.» |
+| Del antiguo script | «Uninstall Lumen and remove its shortcuts? Your settings stay.» | como en Linux |
+
+- **Con el instalador, Lumen no borra nada**: ni claves, ni archivos, ni el registro `install`. La carpeta de trabajo del desinstalador es `%TEMP%` porque, si fuera la de instalación, no se podría borrar. Si no arranca: «Cannot open {0}: {1}», no se borra nada y Lumen sigue abierto.
+- **Antiguo script**: la entrada de «Aplicaciones y características» de esa instalación ejecuta `lumen --setup`.
+- **Los ajustes (marcadores, pestañas) se conservan** en todos los casos.
+- **Por qué se mueve el `.exe` en Windows** (antiguo script): no se puede borrar el `.exe` que corre, pero sí moverlo en la misma unidad; `%TEMP%` lo limpia Windows y no queda ningún proceso auxiliar (un PowerShell oculto que borraba el `.exe` hizo que Defender lo llamara troyano, comentario de `park_running`). Si el movimiento falla: «Cannot move {0} out of its folder: {1}. Delete it after closing Lumen.»
 - **Con `apt`** no hay botón: se muestra «Lumen was installed with apt. To uninstall it, run:» y `sudo apt remove lumen`.
-- Si `apply` falla, Uninstall se detiene antes de borrar archivos y la pantalla vuelve a leer la máquina (ver [Estados](states.md), Hallazgos).
+- En Linux y con el antiguo script, si `apply` falla, Uninstall se detiene antes de borrar archivos y la pantalla vuelve a leer la máquina (ver [Estados](states.md), Hallazgos).
 
 ## «Mostrar en carpeta» desde un navegador o editor (Linux)
 

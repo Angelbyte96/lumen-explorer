@@ -14,6 +14,7 @@ sources:
   - src/fs/mod.rs
   - src/places.rs
   - src/setup/**
+  - packaging/windows/installer.iss
   - src/ui/file_icons.rs
   - scripts/install-desktop.sh
   - scripts/ui-sandbox.sh
@@ -32,7 +33,7 @@ Lumen no usa servidor ni secretos. Se configura con tres cosas: banderas de lín
 | `<carpeta>` | Abre esa carpeta sola, sin restaurar pestañas. Se resuelve contra el directorio actual | `src/app.rs:start`, `start_from` |
 | `--restore` | Reabre las pestañas de la última ventana cerrada; es la bandera de la entrada de menú (`Exec=lumen --restore %f`) | `src/app.rs:RESTORE`, `assets/lumen.desktop` |
 | `--select=NOMBRE` | Abre la carpeta indicada con esa entrada seleccionada; la usa el servicio FileManager1 | `src/app.rs:SELECT`, `selected_at_start` |
-| `--setup` | Abre la pantalla de Lumen Setup; es lo que ejecuta el botón "Desinstalar" de Windows | `src/app.rs:wants_setup` |
+| `--setup` | Abre la pantalla de Lumen Setup; es lo que ejecuta el botón "Desinstalar" de Windows en una instalación del antiguo script (la del instalador ejecuta su `unins000.exe`) | `src/app.rs:wants_setup` |
 | `--version` | Escribe `lumen <versión>` y sale. La actualización se lo pregunta al binario descargado antes de instalarlo: su salida no puede cambiar | `src/main.rs:VERSION_FLAG`, `src/setup/update.rs:starts` |
 | `--updated` | Solo Linux: la pone Lumen al reiniciarse tras actualizarse. Reabre todas las pestañas sea cual sea «Load On Startup», rehace la entrada de menú, los iconos y el registro `install`, y avisa de la versión | `src/app.rs:UPDATED`, `after_update` |
 | `--file-manager1` (solo Linux) | Arranca sin ventana propia como servicio D-Bus `org.freedesktop.FileManager1`; sale tras 10 s sin llamadas | `src/main.rs:main`, `src/file_manager1.rs:FLAG`, `serve` |
@@ -54,7 +55,7 @@ Sin carpeta ni bandera, Lumen restaura la sesión en Windows y en Linux sin term
 | `TERMINAL` | — | Terminal que se prueba primero en "Abrir terminal aquí"; luego una lista fija | no | no | `src/apps.rs:terminals`, `open_terminal` |
 | `XDG_CURRENT_DESKTOP` | vacío | Ayuda a elegir el tema de iconos del escritorio | no | no | `src/ui/file_icons.rs` (hilo `lumen-file-icons`) |
 | `APPDATA` | — | Windows: carpeta de ajustes (`%APPDATA%\lumen\config`) y Menú Inicio | sí en Windows | no | `src/main.rs:main`, `src/setup/windows.rs:Windows::from_env` |
-| `LOCALAPPDATA` | — | Windows: carpeta de instalación por defecto (`%LOCALAPPDATA%\Lumen`) y ubicación de `wt.exe` | sí en Windows | no | `src/setup/windows.rs:Windows::from_env`, `src/open_here.rs:open_console` |
+| `LOCALAPPDATA` | — | Windows: base de la carpeta de instalación del instalador (`%LOCALAPPDATA%\Programs\Lumen`) y ubicación de `wt.exe` | sí en Windows | no | `src/setup/windows.rs:Windows::from_env`, `src/open_here.rs:open_console` |
 | `SystemRoot` | — | Windows: ubicación de `powershell.exe` para "Abrir consola" | no | no | `src/open_here.rs:open_console` |
 | `SystemDrive` | `C:\` | Solo la leen pruebas de Windows (`#[cfg(windows)]`), no el programa; las pruebas de `src/ui/file_icons.rs` también leen `SystemRoot` | no | no | `src/places.rs` (pruebas), `src/recycle_bin.rs` (pruebas) |
 | `LUMEN_BIN_DIR` | `~/.local/bin` | Solo `scripts/install-desktop.sh`: carpeta del binario; no puede contener `"`, `` ` ``, `$` ni `\` | no | no | `scripts/install-desktop.sh` |
@@ -70,13 +71,13 @@ Lumen también *escribe* `DESKTOP_STARTUP_ID` y `XDG_ACTIVATION_TOKEN` en el pri
 - **Escritura**: por archivo temporal `config.<pid>.tmp` y renombrado, de modo que un fallo a medias deja el archivo anterior entero; si dos ventanas guardan, se fusionan los cambios de cada una sobre lo que haya en disco (`Config::save`, `Config::merge`).
 - **Claves reconocidas** (`src/config.rs:Config::parse`): `sort`, `show_hidden`, `sidebar`, `preview`, `window`, `maximized`, `view`, `bookmark` (repetible), `tab` (repetible), `active_tab`, `columns`, `hidden_columns`, `column_order`, `check_updates` (solo Linux; `false` por defecto, [opciones](../features/options/data.md)), `visited` (repetible), `folder_view` (repetible), `color_scheme`, `system_scheme`, `light_scheme`, `dark_scheme`, `overscroll`, `reverse_scroll`, `character_key_action`, `load_on_startup`, `new_tab_show`, `language`, `show_file_extension`, `show_system_files`, `compact_paths`, `path_breadcrumbs`, `font_size`, `spacing`, `round_corners`, `animations`, `show_tooltips`, `font`, `inspector_font`, `custom_font` (repetible), `custom_inspector_font` (repetible), `inspector_font_size`, `inspector_layout`, `animated_backdrop`, `backdrop_motion`. El significado y los valores válidos de las opciones están en [features/options](../features/options/README.md); los de los lugares guardados (`bookmark`, `visited`), en [features/places](../features/places/README.md).
 - **Archivo `layouts`**: junto al de ajustes (`<carpeta de ajustes>/layouts`), con los diseños guardados (formato en [Navegación, datos](../features/navigation/data.md#archivo-de-diseños)). Se escribe como `config` (temporal y renombrado) y cada cambio vuelve a leerlo antes, así que dos ventanas no se pisan los diseños; si no se puede leer o no es UTF-8, se muestra el error y no se escribe. Antes de reescribir un archivo que tenía algo que Lumen no conserva, lo copia a `layouts.bak` (`src/layouts.rs:load`, `save`, `delete`, `write`). Sin carpeta de ajustes no hay diseños.
-- **Archivo `install`**: junto al de ajustes (`<carpeta de ajustes>/install`), con las líneas `dir=` y `version=`; lo escribe Setup al instalar y lo borra al desinstalar. Los ajustes sobreviven a la desinstalación (`src/setup/mod.rs:Record`, `record_path`).
+- **Archivo `install`**: junto al de ajustes (`<carpeta de ajustes>/install`), con las líneas `dir=` y `version=`; lo escribe Setup (Linux) o el instalador (Windows) al instalar, y se borra al desinstalar. Los ajustes sobreviven a la desinstalación (`src/setup/mod.rs:Record`, `record_path`).
 - **Carpeta `themes`**: junto al archivo de ajustes (`<carpeta de ajustes>/themes`), con los [temas de usuario](../features/options/user-themes.md), uno por archivo `.txt`. Lumen la crea al usar **Create a theme…** u **Open themes folder** en Opciones, no reescribe los archivos y la relee cuando cambia (`src/ui/user_themes.rs`). Sin carpeta de ajustes no hay temas de usuario.
 - **Archivo `crash.log`**: junto al de ajustes (`<carpeta de ajustes>/crash.log`). Cada panic añade una entrada con la fecha (UTC), la versión, el hilo, el lugar del código y el mensaje, y después sigue su curso normal. Al pasar de 512 KiB se renombra a `crash.old.log`, en lugar del anterior. No lleva backtrace, porque el binario publicado no tiene nombres de función. No registra los fallos fuera de Rust (un controlador gráfico, una señal) ni los del proceso auxiliar que dibuja SVG (`src/crash.rs`). Sin carpeta de ajustes no hay registro.
 
 ## Sin banderas de funcionalidad
 
-El repositorio no contiene feature flags ni archivos `.env`. Las únicas conmutaciones en tiempo de compilación son `cfg(windows)`, `cfg(target_os = "linux")` y `cfg(not(windows))`; `src/setup/mod.rs:INSTALL_HELD` vale `cfg!(windows)` (ver [ADR 0003](../adr/0003-windows-setup-emits-powershell-script.md)).
+El repositorio no contiene feature flags ni archivos `.env`. Las únicas conmutaciones en tiempo de compilación son `cfg(windows)`, `cfg(target_os = "linux")` y `cfg(not(windows))`; `src/setup/mod.rs:BY_INSTALLER` vale `cfg!(windows)` (ver [ADR 0006](../adr/0006-windows-installs-with-inno-setup-installer.md)).
 
 ## Open questions
 

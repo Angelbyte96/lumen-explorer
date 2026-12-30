@@ -4,6 +4,7 @@ owner: Angelbyte96
 sources:
   - .github/workflows/**
   - scripts/**
+  - packaging/**
   - Cargo.toml
   - deny.toml
   - build.rs
@@ -51,6 +52,7 @@ flowchart TB
 | Linux tests | `ubuntu-24.04` (`.github/workflows/linux.yml`) | push a `main`, `pull_request`, ejecución manual | Nada: corre `cargo test` y clippy (código de Linux y de Windows) | ninguno |
 | Dependencies | `ubuntu-latest` (`.github/workflows/dependencies.yml`) | cambios en las dependencias, cada lunes, ejecución manual | Nada: `cargo-deny` busca vulnerabilidades conocidas (`deny.toml`) | ninguno |
 | Windows UI check | `windows-latest` (`.github/workflows/windows-ui-check.yml`) | solo ejecución manual | Artefacto `windows-ui-check` (capturas y memoria); ver [local-setup.md](../operations/local-setup.md) | ninguno |
+| Windows installer check | `windows-latest` (`.github/workflows/windows-installer-check.yml`) | ejecución manual (y, mientras dura la rama, push a `feat/windows-installer`) | Construye el instalador con ISCC y lo prueba; artefactos `windows-installer-check`, `lumen-windows-setup` y `lumen-defender-control`; no publica nada | ninguno |
 | Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
 | Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los tres archivos | ninguno |
 | Equipo de quien compila | máquina local | `cargo run`, `scripts/install-desktop.sh` | binario local; ver [local-setup.md](../operations/local-setup.md) | — |
@@ -60,12 +62,13 @@ flowchart TB
 | Archivo | Plataforma | Cómo se construye |
 |---|---|---|
 | `lumen-<tag>-windows-x86_64.exe` | Windows 10/11, portátil | `cargo build --release --locked` y copia en `dist/` (job `windows`); `build.rs` incrusta `assets/lumen.ico` solo con la cadena MSVC |
+| `lumen-<tag>-windows-x86_64-setup.exe` | Windows 10/11, instalador por usuario | ISCC (Inno Setup 6) con `packaging/windows/installer.iss`; **añadirlo a `release.yml` está pendiente** |
 | `lumen_<versión>_amd64.deb` | Ubuntu 24.04 o posterior, Debian 13 | `scripts/build-deb.sh target/release/lumen dist`; sin scripts de mantenedor |
 | `lumen-<tag>-linux-x86_64.tar.gz` | Linux x86_64 | `tar -czf` del binario dentro de `lumen/` |
 
 El perfil de release optimiza tamaño: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` (`Cargo.toml:[profile.release]`). Para el motivo del backend gráfico ver [ADR 0001](../adr/0001-glow-opengl-backend-instead-of-wgpu.md).
 
-Los binarios de Linux no se firman; el `.exe` de Windows está sin firmar hasta que se apruebe SignPath (`README.md`: "Code signing policy"). Ver [ADR 0003](../adr/0003-windows-setup-emits-powershell-script.md).
+Ningún archivo se firma: SignPath Foundation rechazó la solicitud para Windows, que se puede volver a presentar (`README.md`: "Code signing policy"). Ver [ADR 0006](../adr/0006-windows-installs-with-inno-setup-installer.md).
 
 ## Flujo de despliegue
 
