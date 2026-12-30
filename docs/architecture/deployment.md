@@ -27,7 +27,7 @@ flowchart TB
         direction TB
         t0["Comprueba tag = Cargo.toml<br/>y tag anotado"]
         subgraph jw["Job windows"]
-            rw["test + build release"] --> rw2["lumen-TAG-windows-x86_64.exe"]
+            rw["test + build release"] --> rw2["lumen-TAG-windows-x86_64.exe"] --> rw3["build-windows-installer.ps1<br/>setup.exe"]
         end
         subgraph jl["Job linux ubuntu-24.04"]
             rl["test + build release"] --> rl2["test-deb.sh, build-deb.sh"] --> rl3[".deb y .tar.gz"]
@@ -52,9 +52,9 @@ flowchart TB
 | Linux tests | `ubuntu-24.04` (`.github/workflows/linux.yml`) | push a `main`, `pull_request`, ejecución manual | Nada: corre `cargo test` y clippy (código de Linux y de Windows) | ninguno |
 | Dependencies | `ubuntu-latest` (`.github/workflows/dependencies.yml`) | cambios en las dependencias, cada lunes, ejecución manual | Nada: `cargo-deny` busca vulnerabilidades conocidas (`deny.toml`) | ninguno |
 | Windows UI check | `windows-latest` (`.github/workflows/windows-ui-check.yml`) | solo ejecución manual | Artefacto `windows-ui-check` (capturas y memoria); ver [local-setup.md](../operations/local-setup.md) | ninguno |
-| Windows installer check | `windows-latest` (`.github/workflows/windows-installer-check.yml`) | ejecución manual (y, mientras dura la rama, push a `feat/windows-installer`) | Construye el instalador con ISCC y lo prueba; artefactos `windows-installer-check`, `lumen-windows-setup` y `lumen-defender-control`; no publica nada | ninguno |
+| Windows installer check | `windows-latest` (`.github/workflows/windows-installer-check.yml`) | solo ejecución manual | Construye el instalador con ISCC y lo prueba; artefactos `windows-installer-check`, `lumen-windows-setup` y `lumen-defender-control`; no publica nada | ninguno |
 | Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
-| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los tres archivos | ninguno |
+| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los cuatro archivos | ninguno |
 | Equipo de quien compila | máquina local | `cargo run`, `scripts/install-desktop.sh` | binario local; ver [local-setup.md](../operations/local-setup.md) | — |
 
 ## Artefactos de distribución
@@ -62,7 +62,7 @@ flowchart TB
 | Archivo | Plataforma | Cómo se construye |
 |---|---|---|
 | `lumen-<tag>-windows-x86_64.exe` | Windows 10/11, portátil | `cargo build --release --locked` y copia en `dist/` (job `windows`); `build.rs` incrusta `assets/lumen.ico` solo con la cadena MSVC |
-| `lumen-<tag>-windows-x86_64-setup.exe` | Windows 10/11, instalador por usuario | ISCC (Inno Setup 6) con `packaging/windows/installer.iss`; **añadirlo a `release.yml` está pendiente** |
+| `lumen-<tag>-windows-x86_64-setup.exe` | Windows 10/11, instalador por usuario | `scripts/build-windows-installer.ps1 dist`: ISCC (Inno Setup 6, ya en el runner) con `packaging/windows/installer.iss`; comprueba nombre y versión del archivo |
 | `lumen_<versión>_amd64.deb` | Ubuntu 24.04 o posterior, Debian 13 | `scripts/build-deb.sh target/release/lumen dist`; sin scripts de mantenedor |
 | `lumen-<tag>-linux-x86_64.tar.gz` | Linux x86_64 | `tar -czf` del binario dentro de `lumen/` |
 

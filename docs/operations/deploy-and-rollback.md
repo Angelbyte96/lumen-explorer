@@ -28,7 +28,7 @@ status: current
    git push origin v0.1.0
    ```
 
-3. El workflow "Release" valida el tag con `scripts/check-release-tag.sh` y `scripts/check-annotated-tag.sh`, prueba y compila en Windows y en Ubuntu 24.04, construye `.exe`, `.deb` y `.tar.gz`, y solo si ambos jobs terminan crea el Release con notas generadas y un enlace a la política de firma (`publish` en `release.yml`). El instalador de Windows (`lumen-vX.Y.Z-windows-x86_64-setup.exe`) se construye con ISCC (`packaging/windows/installer.iss`); añadirlo a `release.yml` está pendiente.
+3. El workflow "Release" valida el tag con `scripts/check-release-tag.sh` y `scripts/check-annotated-tag.sh`, prueba y compila en Windows y en Ubuntu 24.04, construye el instalador de Windows, `.exe`, `.deb` y `.tar.gz`, y solo si ambos jobs terminan crea el Release con notas generadas y un enlace a la política de firma (`publish` en `release.yml`). El instalador de Windows (`lumen-vX.Y.Z-windows-x86_64-setup.exe`) lo construye `scripts/build-windows-installer.ps1` con ISCC (`packaging/windows/installer.iss`).
 4. Para ensayar sin publicar, lanza "Release" a mano desde la pestaña Actions: construye los archivos como artefactos y no publica nada, ni siquiera sobre un tag (`if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')`).
 
 ## Lo que la actualización de Lumen espera del Release
@@ -37,7 +37,7 @@ Las copias instaladas en Linux se actualizan solas desde el último Release ([AD
 
 ## Verificar
 
-- El Release aparece en GitHub con tres archivos (serán cuatro cuando `release.yml` construya el instalador de Windows): `lumen-<tag>-windows-x86_64.exe`, `lumen_<versión>_amd64.deb` y `lumen-<tag>-linux-x86_64.tar.gz` (nótese que el `.deb` lleva la versión sin `v`, los otros dos el tag con `v`: `release.yml`, pasos "Name the .exe", "Build the .deb" y "Pack the binary").
+- El Release aparece en GitHub con cuatro archivos: `lumen-<tag>-windows-x86_64-setup.exe`, `lumen-<tag>-windows-x86_64.exe`, `lumen_<versión>_amd64.deb` y `lumen-<tag>-linux-x86_64.tar.gz` (nótese que el `.deb` lleva la versión sin `v`, los demás el tag con `v`: `release.yml`, pasos "Name the .exe", "Build the installer", "Build the .deb" y "Pack the binary").
 - Si falta algo, el job `publish` no corrió: revisa el job `windows` o `linux` que falló. Un fallo de plataforma no publica nada (`needs: [windows, linux]`).
 - `.deb`: `scripts/test-deb.sh "$(mktemp -d)"` lo comprueba sin root (`release.yml` ya lo ejecuta antes de construir el definitivo).
 - Prueba manual recomendada: abrir el binario descargado, que en su primer arranque (sin ajustes guardados), si no está instalado y es una compilación release, abre Lumen Setup (`src/app.rs:opens_setup_at_start`). No hay prueba automática de humo sobre los archivos publicados: TBD (owner: Angelbyte96).

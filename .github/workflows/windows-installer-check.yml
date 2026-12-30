@@ -1,11 +1,11 @@
 # Build Lumen's Windows installer (packaging/windows/installer.iss) and prove that
 # it works on a Windows runner: silent install, shortcuts, PATH, registry, the
 # record Lumen Setup reads, a folder opening in it, a reinstall, an upgrade from
-# the old PowerShell script's install, and the uninstall
+# the old PowerShell script's install, the uninstall, and what both must refuse
 # (scripts/windows-installer-check/).
 # Only by hand: Actions tab -> "Windows installer check" -> Run workflow, on any branch.
-# Then open the run -> Artifacts -> windows-installer-check and read install.txt
-# and upgrade.txt; a green run says every case passed, not that Defender accepts
+# Then open the run -> Artifacts -> windows-installer-check and read install.txt,
+# upgrade.txt and guards.txt; a green run says every case passed, not that Defender accepts
 # the installer (that needs a real PC: S8, S11).
 # The control job builds the Lumen that was quarantined on 2026-10-27 and uploads
 # it: it is the known-flagged file to try on a real PC next to the setup.exe.
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
   # GitHub only offers "Run workflow" once this file is on main: until then, a push.
   push:
-    branches: [feat/windows-installer]
+    branches: [feat/windows-installer, ci/installer-scratch]
 
 permissions:
   contents: read
@@ -57,35 +57,7 @@ jobs:
           7z x "C:\t\mesa\$file" -oC:\t\mesa\x | Out-Null
       - name: Compile the installer
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-          "LUMEN_VERSION=$version" >> $env:GITHUB_ENV
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (!(Test-Path $iscc)) {
-            # The runner has no Inno Setup: chocolatey installs it, as release.yml will.
-            choco install innosetup -y --no-progress
-            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          }
-          if (!(Test-Path $iscc)) { throw 'No ISCC.exe: where is Inno Setup?' }
-          # Absolute paths: a [Files] Source and the setup icon resolve from the
-          # script's own folder, not from where ISCC runs.
-          $root = (Get-Location).Path
-          & $iscc "/DAppVersion=$version" "/DSourceExe=$root\target\release\lumen.exe" '/DOutputDir=C:\t\dist' "/DIconFile=$root\assets\lumen.ico" 'packaging\windows\installer.iss'
-          if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
-      - name: Check the setup.exe says what it installs
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $wanted = "lumen-v$env:LUMEN_VERSION-windows-x86_64-setup.exe"
-          $file = "C:\t\dist\$wanted"
-          if (!(Test-Path $file)) { throw "No $wanted in C:\t\dist: $(Get-ChildItem C:\t\dist | Select-Object -ExpandProperty Name)" }
-          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-          # Inno fills both with spaces.
-          if ($info.ProductName.Trim() -ne 'Lumen') { throw "The setup.exe says '$($info.ProductName)', not Lumen" }
-          # An installer another version was compiled with would upgrade nothing.
-          if ($info.ProductVersion.Trim() -ne $env:LUMEN_VERSION) { throw "The setup.exe says '$($info.ProductVersion)', not $env:LUMEN_VERSION" }
+        run: scripts\build-windows-installer.ps1 C:\t\dist
       - name: Install, check, reinstall and uninstall
         shell: pwsh
         run: scripts\windows-installer-check\install.ps1

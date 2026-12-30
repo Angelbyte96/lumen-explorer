@@ -1,10 +1,10 @@
-# Publish a GitHub Release with the Windows .exe and the Linux .deb when a
-# version tag is pushed:
+# Publish a GitHub Release with the Windows installer and .exe and the Linux
+# .deb and .tar.gz when a version tag is pushed:
 #   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 # The tag must be annotated and match the version in Cargo.toml. A tag is never
 # moved: if a release fails, fix it and push the next patch tag. Releases are
 # public.
-# Run by hand (Actions tab, "Release", Run workflow) it builds both files as
+# Run by hand (Actions tab, "Release", Run workflow) it builds the same files as
 # artifacts of the run and publishes nothing.
 name: Release
 
@@ -45,6 +45,9 @@ jobs:
           mkdir dist
           # A branch run by hand may hold a slash (feat/x): no subfolder in the name.
           cp target/release/lumen.exe "dist/lumen-${GITHUB_REF_NAME//\//-}-windows-x86_64.exe"
+      - name: Build the installer
+        shell: pwsh
+        run: scripts\build-windows-installer.ps1 dist
       - uses: actions/upload-artifact@v7
         with:
           name: release-windows
