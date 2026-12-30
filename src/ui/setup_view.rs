@@ -458,13 +458,16 @@ impl SetupScreen {
             version_row(ui, &version);
             return;
         }
-        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), SMALL_LOGO), egui::Sense::hover());
+        let row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), SMALL_LOGO));
         let mut lines = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::top_down(egui::Align::Center)));
         lines.spacing_mut().item_spacing.y = 0.0;
         let name = lines.label(name).rect;
         let version = version_row(&mut lines, &version);
+        // A font with tall lines takes more room than the logo.
+        let height = SMALL_LOGO.max(version.bottom() - row.top());
+        let (row, _) = ui.allocate_exact_size(egui::vec2(row.width(), height), egui::Sense::hover());
         let left = name.left().min(version.left()) - LOGO_GAP - SMALL_LOGO;
-        let rect = egui::Rect::from_min_size(egui::pos2(left, row.top()), egui::vec2(SMALL_LOGO, SMALL_LOGO));
+        let rect = egui::Rect::from_min_size(egui::pos2(left, row.center().y - SMALL_LOGO / 2.0), egui::vec2(SMALL_LOGO, SMALL_LOGO));
         logo.paint_at(ui, rect);
     }
 
@@ -527,9 +530,11 @@ impl SetupScreen {
         let package = matches!(self.origin, Origin::Package { .. });
         let [left, right] = switch_columns(ui);
         let width = switches_width(ui);
+        // Set before the row is filled: one that grows as names are added centres each lower than the last.
+        let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(SWITCH_TEXT))).max(crate::ui::options::SWITCH.y).ceil();
         // `name` (English) keeps the switch's id, `shown` is what it says.
         let pair = |ui: &mut egui::Ui, column: f32, name: &str, shown: &str, on: &mut bool, enabled: bool| {
-            let cell = egui::vec2(column, crate::ui::options::SWITCH.y);
+            let cell = egui::vec2(column, height);
             ui.allocate_ui_with_layout(cell, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_min_size(cell);
                 ui.add(egui::Label::new(egui::RichText::new(shown).size(SWITCH_TEXT)).wrap_mode(egui::TextWrapMode::Extend));
@@ -538,7 +543,8 @@ impl SetupScreen {
             ui.add_enabled(enabled, Toggle(on, name, shown));
         };
         let row = |ui: &mut egui::Ui, f: &mut dyn FnMut(&mut egui::Ui)| {
-            ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_height(height);
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
                 f(ui);
@@ -2450,6 +2456,68 @@ mod tests {
                 assert!(path.top() < label.bottom() && path.left() > label.right(), "one row: {label:?} {path:?}");
             }
         }
+    }
+
+    /// The bundled fonts, `scale` times as big: some families have much taller lines.
+    fn tall_font(ctx: &egui::Context, scale: f32) {
+        let mut fonts = egui::FontDefinitions::default();
+        for data in fonts.font_data.values_mut() {
+            std::sync::Arc::make_mut(data).tweak.scale *= scale;
+        }
+        ctx.set_fonts(fonts);
+    }
+
+    /// The compact header ends above the separator, the version's badge included,
+    /// however tall the user's font is.
+    #[test]
+    fn the_version_badge_stays_above_the_separator() {
+        for scale in [1.0, 1.3] {
+            let mut screen = SetupScreen::open(&installed(true, Switches::INSTALL));
+            let ctx = app_context();
+            tall_font(&ctx, scale);
+            let (_, shapes) = window(&ctx, &mut screen, WINDOWS[0], Vec::new());
+            let number = text_rect(&shapes, "0.6.0");
+            let badge = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::Rect(r) if r.rect.contains_rect(number) && r.rect.height() < number.height() + 10.0 => Some(r.rect),
+                    _ => None,
+                })
+                .next()
+                .expect("the badge was drawn");
+            let line = shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::epaint::Shape::LineSegment { points, .. } if points[0].y == points[1].y && points[0].y > number.top() => Some(points[0].y),
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min);
+            assert!(line.is_finite(), "a separator was drawn");
+            assert!(badge.bottom() < line, "the badge {badge:?} over the separator at {line}");
+        }
+    }
+
+    /// The two switches of a row, and their names, sit on one line.
+    #[test]
+    fn both_columns_of_switches_share_their_line() {
+        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Es] {
+            crate::i18n::set(lang);
+            for (size, scale) in [(WINDOWS[0], 1.0), (WINDOWS[0], 1.3), (egui::vec2(960.0, 900.0), 1.0)] {
+                let mut screen = SetupScreen::open(&installed(true, Switches::INSTALL));
+                let ctx = app_context();
+                tall_font(&ctx, scale);
+                let (_, shapes) = window(&ctx, &mut screen, size, Vec::new());
+                for (left, left_name, right, right_name) in [
+                    ("Desktop shortcut:", tr!("Desktop shortcut:"), "Set as default:", tr!("Set as default:")),
+                    ("Right-click entries:", tr!("Right-click entries:"), "Add to PATH:", tr!("Add to PATH:")),
+                ] {
+                    let switch = |name| ctx.read_response(toggle_id(name)).expect("the switch was drawn").rect.center().y;
+                    let ys = [text_rect(&shapes, left_name).center().y, switch(left), text_rect(&shapes, right_name).center().y, switch(right)];
+                    assert!(ys.iter().all(|y| (y - ys[0]).abs() < 0.6), "{lang:?} {size:?} font x{scale} {left} / {right}: {ys:?}");
+                }
+            }
+        }
+        crate::i18n::set(crate::i18n::Lang::En);
     }
 
     /// Side by side in the compact layout, Modify and the update button are
