@@ -147,6 +147,17 @@ function Uninstall-Silent($log) {
   Start-Sleep 2
 }
 
+# The same two, for the cases where they must refuse: their exit code.
+function Try-Setup($log, $more) {
+  $p = Start-Process (Setup-File) -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$out\$log") + $more) -PassThru -Wait
+  $p.ExitCode
+}
+function Try-Uninstall($log) {
+  $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$out\$log" -PassThru
+  if (!$p.WaitForExit(60000)) { throw "The uninstaller did not end: see $log" }
+  $p.ExitCode
+}
+
 # The runner has no graphics card: Mesa's DLLs go next to the exe that runs,
 # as windows-defender-check/control.ps1 does.
 function Add-Mesa { Copy-Item C:\t\mesa\x\x64\*.dll $app -Force }

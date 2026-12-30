@@ -85,11 +85,13 @@ installed it says to download the file ending in `-setup.exe` and run it, and
 is installed it shows the folder and the switches, with the same button and
 **Uninstall**. The installer puts Lumen in `%LOCALAPPDATA%\Programs\Lumen`
 (you can choose another folder), with a Start menu entry and an entry in
-Settings ▸ Apps.
+Settings ▸ Apps. Its first window asks for the language, Spanish or English.
+Uninstalling asks you to close Lumen first if it is still open.
 
 If you installed Lumen with the PowerShell script that older versions copied,
 just run the installer: it moves that install to the new folder, repoints its
-shortcuts, `PATH`, folder default and right-click entries, removes the old
+shortcuts (the taskbar pin and your copies too), `PATH`, folder default and
+right-click entries, removes the old
 `.exe` and its Settings ▸ Apps entry, and keeps your settings and tabs. The
 switches that install had off stay unchecked.
 

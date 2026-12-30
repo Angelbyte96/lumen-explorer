@@ -1,4 +1,4 @@
-; Windows installer for Lumen (Inno Setup 6). Per-user: no admin rights, and it
+﻿; Windows installer for Lumen (Inno Setup 6). Per-user: no admin rights, and it
 ; installs into %LOCALAPPDATA%\Programs\Lumen (S5), so the folder is the user's
 ; own and the update button can swap the exe there. Built by hand for now:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<full path to lumen.exe>
@@ -56,6 +56,10 @@ UninstallDisplayName=Lumen
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; The first window asks for the language. The one chosen there follows Windows:
+; any Spanish picks Spanish, and what is not in [Languages] picks its first line.
+ShowLanguageDialog=yes
+LanguageDetectionMethod=uilanguage
 Compression=lzma2/max
 SolidCompression=yes
 AllowNoIcons=yes
@@ -67,13 +71,32 @@ RestartApplications=yes
 ChangesEnvironment=yes
 ChangesAssociations=yes
 
+[Languages]
+; English first: it is what Windows in any other language gets.
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[CustomMessages]
+en.OpenFolders=Open folders in Lumen (double-click and Win+E), keeping what another program had
+es.OpenFolders=Abrir las carpetas en Lumen (doble clic y Win+E), guardando lo que tuviera otro programa
+en.RightClick=Add "Open in Lumen" to the right-click menu of folders and drives
+es.RightClick=Añadir «Open in Lumen» al menú del clic derecho de carpetas y unidades
+en.AddToPath=Add Lumen to the PATH (open it from a terminal)
+es.AddToPath=Añadir Lumen al PATH (para abrirlo desde una terminal)
+en.SemicolonFolder=Lumen cannot be installed in a folder with a ; in its path, as it breaks the PATH:%n%n%1%n%nChoose another folder.
+es.SemicolonFolder=Lumen no se puede instalar en una carpeta con un ; en su ruta, porque rompe el PATH:%n%n%1%n%nElige otra carpeta.
+en.ForeignExe=This file is not from a Lumen installation, and installing here would replace it:%n%n%1%n%nChoose another folder.
+es.ForeignExe=Este archivo no es de una instalación de Lumen, y al instalar aquí se reemplazaría:%n%n%1%n%nElige otra carpeta.
+en.StillOpen=Lumen is still open. Close all its windows and press Retry.%n%nNothing has been removed yet.
+es.StillOpen=Lumen sigue abierto. Cierra todas sus ventanas y pulsa Reintentar.%n%nTodavía no se ha quitado nada.
+
 [Tasks]
 ; What Lumen Setup's switch list wrote: Install starts with everything but the
 ; desktop shortcut (Switches::INSTALL in src/setup/mod.rs).
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "defaultfolders"; Description: "Open folders in Lumen (double-click and Win+E), keeping what another program had"; GroupDescription: "Explorer:"
-Name: "rightclick"; Description: "Add ""Open in Lumen"" to the right-click menu of folders and drives"; GroupDescription: "Explorer:"
-Name: "addtopath"; Description: "Add Lumen to the PATH (open it from a terminal)"; GroupDescription: "Explorer:"
+Name: "defaultfolders"; Description: "{cm:OpenFolders}"; GroupDescription: "Explorer:"
+Name: "rightclick"; Description: "{cm:RightClick}"; GroupDescription: "Explorer:"
+Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "Explorer:"
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -113,6 +136,17 @@ const
   VERB_LABEL = 'Open in Lumen';
   // The default verb up to 0.23.2, hidden with ProgrammaticAccessOnly.
   OLD_VERB = 'lumen';
+  // Where Windows keeps this installer's own entry: AppId and _is1.
+  OWN_ENTRY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{3C1D9E52-8A47-4E2B-9F16-5B7C2D4A8E31}_is1';
+  // For writing, shared with nobody: Windows refuses it on a running exe.
+  WRITE_ALONE = $0011;
+  // A OneDrive file that is not on this PC: reading it would download it.
+  NOT_HERE = $00401000;
+  JUNCTION = $00000400;
+  // How many folders deep a copied shortcut is looked for.
+  LINK_DEPTH = 3;
+  // How long Lumen gets to close after it starts the uninstaller, in tenths.
+  CLOSING_TIME = 30;
 
 var
   // What the machine had before this run, read once: the tasks start from it.
@@ -474,6 +508,128 @@ begin
     WasPath := WasPath or PathHas(Path, WasDir);
 end;
 
+// Whether Dir is one Lumen was installed in: the record's, this installer's
+// last one, or one of the two it goes to by default.
+function KnownDir(const Dir: String): Boolean;
+var Last: String;
+begin
+  Result := SamePlain(Dir, NewDir) or SamePlain(Dir, LegacyDir);
+  if (not Result) and (WasDir <> '') then
+    Result := SamePlain(Dir, WasDir);
+  if (not Result) and RegQueryStringValue(HKEY_CURRENT_USER, OWN_ENTRY, 'Inno Setup: App Path', Last) then
+    Result := SamePlain(Dir, Last);
+end;
+
+// Why Lumen cannot go to Dir, or nothing when it can.
+function FolderProblem(const Dir: String): String;
+begin
+  Result := '';
+  if Pos(';', Dir) > 0 then
+    Result := FmtMessage(CustomMessage('SemicolonFolder'), [Dir])
+  else if FileExists(AddBackslash(Dir) + BINARY) and not KnownDir(Dir) then
+    Result := FmtMessage(CustomMessage('ForeignExe'), [AddBackslash(Dir) + BINARY]);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var Problem: String;
+begin
+  Result := True;
+  if CurPageID <> wpSelectDir then
+    Exit;
+  Problem := FolderProblem(WizardDirValue);
+  if Problem <> '' then
+  begin
+    SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
+// Asked again right before anything is written: the folder page is skipped
+// when Lumen is already installed.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := FolderProblem(ExpandConstant('{app}'));
+end;
+
+// Whether Target is the exe of the old install, the one that goes away.
+function IsOldExe(const Target: String): Boolean;
+begin
+  Result := SamePlain(Target, LegacyDir + '\' + BINARY);
+  if (not Result) and (WasDir <> '') then
+    Result := SamePlain(Target, WasDir + '\' + BINARY);
+  // Installed over itself: there is no old one.
+  if SamePlain(Target, AppExe) then
+    Result := False;
+end;
+
+// Makes the shortcut Name of Dir start the new exe if it started the old one.
+// Its arguments stay, and so does an icon that is not the old exe's.
+procedure RepointLink(const Shell, Script: Variant; const Dir, Name: String);
+var Folder, Item, Link, Shown: Variant; Target, Icon: String;
+begin
+  try
+    // Shell.Application and not WScript.Shell, which loses the letters outside
+    // the PC's own code page. It is only asked for the icon.
+    Folder := Shell.NameSpace(Dir);
+    Item := Folder.ParseName(Name);
+    Link := Item.GetLink;
+    Target := Link.Path;
+    if not IsOldExe(Target) then
+      Exit;
+    Shown := Script.CreateShortcut(Dir + '\' + Name);
+    Icon := Shown.IconLocation;
+    Link.Path := AppExe;
+    Link.WorkingDirectory := ExpandConstant('{app}');
+    if Pos('\' + BINARY + ',', Lowercase(Icon)) > 0 then
+      Link.SetIconLocation(AppExe, 0);
+    Link.Save();
+    Log('Shortcut moved to the new Lumen: ' + Dir + '\' + Name);
+  except
+    // One that cannot be read or written stays as it is.
+    Log('Shortcut left as it was: ' + Dir + '\' + Name + ': ' + GetExceptionMessage);
+  end;
+end;
+
+procedure RepointLinksIn(const Shell, Script: Variant; const Dir: String; const Depth: Integer);
+var Found: TFindRec;
+begin
+  if not FindFirst(Dir + '\*', Found) then
+    Exit;
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+      begin
+        // Not through a junction: it may lead anywhere, even back here.
+        if (Depth > 0) and (Found.Name <> '.') and (Found.Name <> '..')
+          and (Found.Attributes and JUNCTION = 0) then
+          RepointLinksIn(Shell, Script, Dir + '\' + Found.Name, Depth - 1);
+      end
+      else if (CompareText(ExtractFileExt(Found.Name), '.lnk') = 0) and (Found.Attributes and NOT_HERE = 0) then
+        RepointLink(Shell, Script, Dir, Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// The taskbar pins and the shortcuts the user copied elsewhere on the desktop
+// or in the Start menu still start the old exe: they would break without it.
+procedure RepointLinks;
+var Shell, Script: Variant; Pinned: String;
+begin
+  try
+    Shell := CreateOleObject('Shell.Application');
+    Script := CreateOleObject('WScript.Shell');
+  except
+    Log('No shortcuts moved: ' + GetExceptionMessage);
+    Exit;
+  end;
+  Pinned := ExpandConstant('{userappdata}\Microsoft\Internet Explorer\Quick Launch');
+  RepointLinksIn(Shell, Script, Pinned, LINK_DEPTH);
+  RepointLinksIn(Shell, Script, ExpandConstant('{userdesktop}'), LINK_DEPTH);
+  RepointLinksIn(Shell, Script, ExpandConstant('{userprograms}'), LINK_DEPTH);
+end;
+
 // One install is left: the old script's exe, folder (only when empty), PATH
 // line and Apps & features entry go, its shortcuts and verbs point at the new exe.
 procedure RemoveOldInstall;
@@ -501,6 +657,8 @@ end;
 procedure FinishInstall;
 var Path, Before: String;
 begin
+  if WasInstalled then
+    RepointLinks;
   RemoveOldInstall;
   WriteRecord;
 
@@ -612,8 +770,46 @@ begin
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, SCRIPT_ENTRY);
 end;
 
+// Whether a Lumen runs from the install folder.
+function LumenRuns: Boolean;
+var Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(AppExe) then
+    Exit;
+  try
+    Stream := TFileStream.Create(AppExe, WRITE_ALONE);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// Waits for Lumen to close, and asks for it when it does not. Windows does not
+// delete a running exe: going on would leave it with nothing to remove it.
+procedure WaitForLumen;
+var Tenths: Integer;
+begin
+  while True do
+  begin
+    Tenths := 0;
+    while LumenRuns and (Tenths < CLOSING_TIME) do
+    begin
+      Sleep(100);
+      Tenths := Tenths + 1;
+    end;
+    if not LumenRuns then
+      Exit;
+    if SuppressibleMsgBox(CustomMessage('StillOpen'), mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      Abort;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  // After the user said yes and before anything goes: Abort here leaves it all.
+  if CurUninstallStep = usAppMutexCheck then
+    WaitForLumen;
   if CurUninstallStep = usUninstall then
     RemoveEverything;
 end;

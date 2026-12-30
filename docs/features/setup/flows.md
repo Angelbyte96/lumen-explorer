@@ -180,8 +180,10 @@ sequenceDiagram
 ```
 
 - El instalador no pide administrador (`PrivilegesRequired=lowest`) y solo escribe en HKCU y en carpetas de la persona.
+- **Idioma**: la primera ventana lo pregunta. Propone español si Windows está en cualquier variante de español e inglés en los demás casos; sobre una instalación ya hecha, el que se eligió entonces. El desinstalador habla el idioma elegido (`[Languages]`, `ShowLanguageDialog`).
+- **Carpeta**: rechaza una con `;` en la ruta y una con un `lumen.exe` que no sea de una instalación de Lumen, también en silencio, sin escribir nada (`FolderProblem`).
 - **Actualizar y cambiar interruptores es volver a ejecutarlo.** En una instalación silenciosa, lo que estaba desactivado sigue desactivado (`SwitchOn`, `WantDesktopIcon`).
-- **Instalación del antiguo script**: borra el `lumen.exe` de la carpeta anterior (y la carpeta solo si queda vacía), la línea de `PATH` y la entrada `Uninstall\Lumen`, y apunta accesos, valor por defecto y clic derecho al binario nuevo (`RemoveOldInstall`, `FinishInstall`). Los ajustes y las pestañas se conservan.
+- **Instalación del antiguo script**: borra el `lumen.exe` de la carpeta anterior (y la carpeta solo si queda vacía), la línea de `PATH` y la entrada `Uninstall\Lumen`, y apunta accesos, anclados, copias de los accesos, valor por defecto y clic derecho al binario nuevo (`RepointLinks`, `RemoveOldInstall`, `FinishInstall`). Los ajustes y las pestañas se conservan.
 - **Valor por defecto**: guarda el valor predeterminado y el comando de `open` (con `DelegateExecute`) que otra app tuviera en `Directory\shell`/`Drive\shell`, y al desactivar o desinstalar los devuelve solo donde los actuales siguen siendo de Lumen (`SaveDefault`, `RemoveFolderDefault`).
 - **`Path`**: conserva el tipo del valor y las demás entradas; si no se puede leer como texto, no lo toca (`ReadUserPath`); si Lumen era la única entrada, el valor se borra (`SaveUserPath`).
 - Si el botón **Open the download page** falla, la causa aparece en la nota de la pantalla.
@@ -202,6 +204,7 @@ sequenceDiagram
     V->>S: uninstall()
     alt Windows, instalado por el instalador (unins000.exe en la carpeta)
         S->>U: lo inicia con %TEMP% como carpeta de trabajo
+        U-->>P: pide confirmar y, si queda un Lumen abierto, cerrarlo
         U->>FS: deshace accesos, registro, PATH y archivos, borra install
         V-->>P: cierra Lumen, o deja la nota si no es la copia en marcha
     else Linux, o instalado por el antiguo script

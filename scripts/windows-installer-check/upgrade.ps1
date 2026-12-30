@@ -36,6 +36,24 @@ Reg-WriteDword $entry 'NoModify' 1
 Reg-WriteDword $entry 'NoRepair' 1
 Reg-WriteDword $entry 'EstimatedSize' 4096
 Set-User-Path "$seed;$legacy" 'ExpandString'
+# What the user made of that shortcut: a taskbar pin and a copy in a folder of the
+# desktop, one with its own arguments and icon, and one of another program's.
+$pins = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+$copies = "$([Environment]::GetFolderPath('Desktop'))\Programas\Más"
+New-Item -Force -ItemType Directory $pins, $copies | Out-Null
+$pin = "$pins\Lumen.lnk"; $copy = "$copies\Lumen ñ.lnk"; $own = "$copies\Mine.lnk"; $foreign = "$copies\Other.lnk"
+function Link-Make($file, $target, $arguments, $icon) {
+  # Made with a plain name and then renamed: WScript.Shell cannot save every name.
+  $made = "$env:TEMP\made.lnk"
+  $l = $wscript.CreateShortcut($made)
+  $l.TargetPath = $target; $l.WorkingDirectory = Split-Path $target; $l.Arguments = $arguments; $l.IconLocation = $icon; $l.Save()
+  Move-Item -Force $made $file
+}
+Link-Make $pin $oldExe '' "$oldExe,0"
+Link-Make $copy $oldExe '' "$oldExe,0"
+Link-Make $own $oldExe '"C:\Windows"' 'C:\Windows\System32\shell32.dll,4'
+Link-Make $foreign 'C:\Windows\notepad.exe' '' 'C:\Windows\notepad.exe,0'
+$foreignHash = (Get-FileHash $foreign).Hash
 $other = '"C:\Windows\notepad.exe" "%1"'
 foreach ($kind in @('Directory', 'Drive')) {
   Reg-Write "$classes\$kind\shell" '' 'open'
@@ -76,6 +94,14 @@ Check "The user's file is untouched ($(Get-Content -Raw "$legacy\mine.txt"))" ((
 $start = Link-Get $startLink
 Check "The Start menu shortcut starts the new exe ($($start.TargetPath))" ($start -and $start.TargetPath -eq $exe)
 Check 'The desktop shortcut stays off, as the old install had it' (-not (Test-Path $deskLink))
+foreach ($link in @($pin, $copy)) {
+  $l = Link-Get $link
+  Check "$link starts the new exe ($($l.TargetPath))" ($l.TargetPath -eq $exe)
+  Check "It works in the new folder and has the new icon ($($l.WorkingDirectory) $($l.IconLocation))" (($l.WorkingDirectory -eq $app) -and ($l.IconLocation -eq "$exe,0"))
+}
+$l = Link-Get $own
+Check "A shortcut of the user's keeps its arguments and icon ($($l.TargetPath) $($l.Arguments) $($l.IconLocation))" (($l.TargetPath -eq $exe) -and ($l.Arguments -eq '"C:\Windows"') -and ($l.IconLocation -like '*shell32.dll,4'))
+Check "Another program's shortcut is untouched" ((Get-FileHash $foreign).Hash -eq $foreignHash)
 Check "The right-click entry starts the new exe ($(Reg-Text "$classes\Drive\shell\OpenInLumen\command"))" ((Reg-Text "$classes\Drive\shell\OpenInLumen\command") -eq (Lumen-Command '%1'))
 Check 'Folders open in the new exe' ((Reg-Text "$classes\Directory\shell\open\command") -eq (Lumen-Command '%1'))
 Check 'Drives open in the new exe' ((Reg-Text "$classes\Drive\shell\open\command") -eq (Lumen-Command '%1'))

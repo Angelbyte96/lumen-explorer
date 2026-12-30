@@ -65,6 +65,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: scripts\windows-installer-check\upgrade.ps1
+      - name: Refusals, an open Lumen and the languages
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts\windows-installer-check\guards.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
