@@ -115,7 +115,8 @@ a newer stable version the button becomes **Update to vX**: pressing it
 downloads the release's `.tar.gz` (with its percent), checks it against the
 SHA-256 GitHub gives for it, checks that it starts, puts the new binary in place and starts Lumen
 again with every tab, saying "Lumen was updated to X". A copy or move still
-running is finished first; the button says it is waiting. If a file operation
+running is finished first; the button says it is waiting. Lumen does not
+restart either while a name is being typed or a question or a box is open. If a file operation
 fails meanwhile, Lumen does not restart by itself: the error shows as usual, a
 notice says the update waits in Lumen Setup, and the button there reads
 **Restart to update**. If the update itself fails, the screen says why, the

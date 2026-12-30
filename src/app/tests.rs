@@ -10622,6 +10622,33 @@ mod update {
     }
 
     #[test]
+    fn the_restart_waits_for_a_name_being_typed_a_question_and_an_open_box() {
+        type Set = fn(&mut LumenApp, &Path);
+        let cases: [(&str, Set, Set); 4] = [
+            ("rename", |app, dir| app.rename = Some(RenameEdit::new(dir.join("a.txt"), "a.txt", false)), |app, _| app.rename = None),
+            (
+                "question",
+                |app, dir| app.dialog = Some(Dialog::Delete { paths: vec![dir.join("a.txt")], select: None, subject: ui::confirm::Subject::of(&[]) }),
+                |app, _| app.dialog = None,
+            ),
+            ("options", |app, _| app.options.open(), |app, _| app.options = Default::default()),
+            ("path", |app, _| app.path_popup.open(), |app, _| app.path_popup = Default::default()),
+        ];
+        for (name, begin, end) in cases {
+            let (ctx, mut app, dir, install, _) = updating(&format!("app-hand-{name}"), good(&format!("app-hand-{name}-pack")));
+            stage(&ctx, &mut app);
+            app.setup = None;
+            begin(&mut app, &dir);
+            for _ in 0..3 {
+                assert!(!closes(&ctx, &mut app).1, "{name}: not over what the user is doing");
+            }
+            assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary", "{name}");
+            end(&mut app, &dir);
+            assert!(closes(&ctx, &mut app).1, "{name}: by itself once done");
+        }
+    }
+
+    #[test]
     fn once_swapped_nothing_new_starts_and_the_close_is_asked_until_it_happens() {
         let (ctx, mut app, dir, install, _) = updating("app-after-swap", good("app-after-swap-pack"));
         stage(&ctx, &mut app);

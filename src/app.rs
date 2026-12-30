@@ -2669,10 +2669,17 @@ impl LumenApp {
     }
 
     /// A copy or a move is running, waits for an answer, or for another app's
-    /// list to be pasted. Delete and Trash run within the frame that asks for them.
+    /// list to be pasted; a name is being typed or a question asked. Delete and Trash run within the frame that asks for them.
     #[cfg(target_os = "linux")]
     fn working(&self) -> bool {
-        self.job.is_some() || self.batch.is_some() || self.waiting_paste.is_some()
+        self.job.is_some() || self.batch.is_some() || self.waiting_paste.is_some() || self.rename.is_some() || self.dialog.is_some()
+    }
+
+    /// A box over the list is open, or the mouse is dragging: the restart would
+    /// close over what the user is doing. Setup hides them all.
+    #[cfg(target_os = "linux")]
+    fn in_hand(&self, ctx: &egui::Context) -> bool {
+        self.setup.is_none() && (self.options.is_open() || self.layout_box.is_open() || self.path_popup.is_open() || ctx.input(|i| i.pointer.any_down()))
     }
 
     /// A file operation failed: an update under way no longer restarts by
@@ -2712,7 +2719,7 @@ impl LumenApp {
             }
             return;
         }
-        if self.working() {
+        if self.working() || self.in_hand(ctx) {
             return;
         }
         match self.updater.swap() {
