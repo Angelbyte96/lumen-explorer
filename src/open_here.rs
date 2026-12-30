@@ -69,11 +69,17 @@ pub fn open_console(folder: &Path) -> Result<(), String> {
 /// default verb and `open`, so `explorer.exe <folder>` could open Lumen again.
 #[cfg(windows)]
 pub fn open_file_manager(folder: &Path) -> Result<(), String> {
+    shell_execute("explore", folder.as_os_str()).map_err(|err| tr!("Cannot open {0} in File Explorer: {1}", folder.display(), err))
+}
+
+/// The shell's `verb` on `file`.
+#[cfg(windows)]
+fn shell_execute(verb: &str, file: &std::ffi::OsStr) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
     const SW_SHOWNORMAL: i32 = 1;
     let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (verb, file) = (wide("explore".as_ref()), wide(folder.as_os_str()));
+    let (verb, file) = (wide(verb.as_ref()), wide(file));
     // SAFETY: an all-zero SHELLEXECUTEINFOW is valid (null pointers and handles).
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -82,9 +88,38 @@ pub fn open_file_manager(folder: &Path) -> Result<(), String> {
     info.nShow = SW_SHOWNORMAL;
     // SAFETY: `info` is sized and filled above; `verb` and `file` outlive the call.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(tr!("Cannot open {0} in File Explorer: {1}", folder.display(), std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The pages this test asked [`open_web_page`] for, and why it cannot open one.
+    pub static PAGES: std::cell::RefCell<(Vec<String>, Option<String>)> = Default::default();
+}
+
+/// Opens `url` in the browser. Not through the `open` crate on Windows: it
+/// goes through PowerShell. A test never reaches the real browser.
+pub fn open_web_page(url: &str) -> Result<(), String> {
+    #[cfg(test)]
+    let failed = PAGES.with_borrow_mut(|(asked, fails)| {
+        asked.push(url.to_owned());
+        fails.clone()
+    });
+    #[cfg(not(test))]
+    let failed = browse(url).err();
+    failed.map_or(Ok(()), Err)
+}
+
+#[cfg(all(windows, not(test)))]
+fn browse(url: &str) -> Result<(), String> {
+    shell_execute("open", url.as_ref()).map_err(|err| tr!("Cannot open {0}: {1}", url, err))
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn browse(url: &str) -> Result<(), String> {
+    open::that_detached(url).map_err(|err| tr!("Cannot open {0}: {1}", url, err))
 }
 
 #[cfg(test)]

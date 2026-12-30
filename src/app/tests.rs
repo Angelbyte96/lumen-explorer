@@ -8521,7 +8521,7 @@ fn tab_walks_the_window_in_the_order_the_readme_gives() {
 /// An app with the Setup screen open over the fixture folder.
 fn app_with_setup(name: &str) -> (egui::Context, LumenApp, PathBuf) {
     let (ctx, mut app, dir) = app_in(name);
-    app.install_held = false;
+    app.by_installer = false;
     app.system = Some(Box::new(FakeSystem(installed_in(&dir))));
     app.handle_menu(&ctx, AppMenuEvent::Setup);
     (ctx, app, dir)
@@ -8532,9 +8532,9 @@ fn not_installed_in(dir: &Path) -> crate::setup::Origin {
 }
 
 #[test]
-fn while_install_is_held_a_lumen_not_installed_opens_setup_to_copy_the_install_script() {
-    let (ctx, mut app, dir) = app_in("app-setup-held");
-    app.install_held = true;
+fn by_installer_a_lumen_not_installed_opens_setup_pointing_at_the_installer() {
+    let (ctx, mut app, dir) = app_in("app-setup-by-installer");
+    app.by_installer = true;
     app.system = Some(Box::new(FakeSystem(not_installed_in(&dir))));
     assert!(app.setup_opens(), "the menu row is live");
     // The menu row, then `--setup` and the first start (both call open_setup).
@@ -8545,28 +8545,45 @@ fn while_install_is_held_a_lumen_not_installed_opens_setup_to_copy_the_install_s
     assert!(app.setup.is_some(), "--setup and the first start open Setup");
     window_frame(&ctx, &mut app, vec![]);
     let texts = window_frame(&ctx, &mut app, vec![]);
-    assert!(texts.iter().any(|t| t == "Copy install script"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "Install" || t == "Modify"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Open the download page"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Install" || t == "Modify" || t == "Install Path:"), "{texts:?}");
 }
 
 #[test]
-fn while_install_is_held_an_installed_lumen_opens_setup_to_copy_a_script_or_uninstall() {
-    let (ctx, mut app, dir) = app_in("app-setup-held-installed");
-    app.install_held = true;
+fn by_installer_an_installed_lumen_opens_setup_to_see_it_or_uninstall() {
+    let (ctx, mut app, dir) = app_in("app-setup-by-installer-installed");
+    app.by_installer = true;
     app.system = Some(Box::new(FakeSystem(installed_in(&dir))));
     assert!(app.setup_opens());
     app.open_setup();
     window_frame(&ctx, &mut app, vec![]);
     let texts = window_frame(&ctx, &mut app, vec![]);
     assert!(ui::setup_view::drawn_actions(&ctx).contains(&"Uninstall"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "Copy script"), "{texts:?}");
-    assert!(!texts.iter().any(|t| t == "Modify"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Open the download page"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Modify" || t.starts_with("Install this copy")), "{texts:?}");
 }
 
 #[test]
-fn not_held_a_lumen_not_installed_opens_setup_as_before() {
-    let (ctx, mut app, dir) = app_in("app-setup-not-held");
-    app.install_held = false;
+fn by_installer_the_download_page_button_opens_lumens_releases_and_says_why_it_cannot() {
+    use crate::open_here::PAGES;
+    use ui::setup_view::{Note, SetupEvent};
+    let (ctx, mut app, dir) = app_in("app-setup-releases-page");
+    app.by_installer = true;
+    app.system = Some(Box::new(FakeSystem(not_installed_in(&dir))));
+    app.open_setup();
+    app.setup_event(&ctx, SetupEvent::OpenDownloadPage);
+    assert_eq!(PAGES.take().0, ["https://github.com/Angelbyte96/lumen-explorer/releases/latest"]);
+    assert_eq!(app.setup.as_ref().unwrap().note(), None);
+    PAGES.with_borrow_mut(|pages| pages.1 = Some("Cannot open the page: no browser".into()));
+    app.setup_event(&ctx, SetupEvent::OpenDownloadPage);
+    assert_eq!(app.setup.as_ref().unwrap().note(), Some(&Note::Failed("Cannot open the page: no browser".into())));
+    PAGES.take();
+}
+
+#[test]
+fn not_by_installer_a_lumen_not_installed_opens_setup_as_before() {
+    let (ctx, mut app, dir) = app_in("app-setup-not-by-installer");
+    app.by_installer = false;
     app.system = Some(Box::new(FakeSystem(not_installed_in(&dir))));
     assert!(app.setup_opens());
     app.handle_menu(&ctx, AppMenuEvent::Setup);
@@ -10223,6 +10240,33 @@ mod update {
         assert_eq!(start(&["--updated"], false, false), Start::Updated);
         assert!(matches!(start(&["--updated"], true, false), Start::Folder(_) | Start::Restore), "nothing new on Windows");
         assert_ne!(start(&["--updated"], true, false), Start::Updated);
+    }
+
+    #[test]
+    fn the_download_page_button_opens_the_found_releases_page_unless_the_installer_owns_lumen() {
+        for by_installer in [false, true] {
+            let name = if by_installer { "app-page-by-installer" } else { "app-page-found-release" };
+            let (ctx, mut app, _, _, _) = updating(name, good(&format!("{name}-pack")));
+            let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = opened.clone();
+            app.updater.set_open(Box::new(move |url| {
+                seen.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }));
+            app.by_installer = by_installer;
+            app.setup_event(&ctx, SetupEvent::CheckForUpdates);
+            settle(&mut app.updater);
+            app.setup_event(&ctx, SetupEvent::OpenDownloadPage);
+            let found = opened.lock().unwrap().clone();
+            let releases = crate::open_here::PAGES.take().0;
+            if by_installer {
+                assert_eq!((found, releases), (vec![], vec![crate::setup::RELEASES_URL.to_owned()]));
+            } else {
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert!(found[0].contains("v9.0.0"), "the found release's page: {found:?}");
+                assert!(releases.is_empty(), "{releases:?}");
+            }
+        }
     }
 
     #[test]

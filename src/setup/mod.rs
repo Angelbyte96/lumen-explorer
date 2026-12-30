@@ -45,12 +45,13 @@ pub enum Origin {
     NotInstalled { default_dir: PathBuf },
 }
 
-/// Windows holds Install back until its releases are code-signed: Defender's
-/// machine learning flags an unsigned exe that copies itself into AppData
-/// and adds shortcuts (Trojan:Win32/Bearfoos.A!ml), and quarantines it. Setup
-/// still opens: it copies a script for the user to run instead, and Uninstall
-/// works. Set to false once signed.
-pub const INSTALL_HELD: bool = cfg!(windows);
+/// On Windows Lumen comes from its installer, which also changes the switches:
+/// Setup only shows the install, points to the installer and uninstalls. A
+/// Lumen that copied itself and added shortcuts was quarantined by Defender.
+pub const BY_INSTALLER: bool = cfg!(windows);
+
+/// The page Lumen's releases are downloaded from.
+pub const RELEASES_URL: &str = "https://github.com/Angelbyte96/lumen-explorer/releases/latest";
 
 /// What Install remembers, in the file `install` next to the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,8 +128,13 @@ pub trait System {
     /// Removes the installed copy, its menu entry and every switch. The
     /// settings (bookmarks, tabs) stay.
     fn uninstall(&self) -> Result<(), String>;
+    /// Whether the installer's own uninstaller removes the installed copy:
+    /// [`Self::uninstall`] then only starts it.
+    fn has_uninstaller(&self) -> bool {
+        false
+    }
     /// A script for the user to run that does what [`Self::install`] would:
-    /// what Setup offers while Install is held ([`INSTALL_HELD`]).
+    /// no screen asks for it any more.
     fn install_script(&self, _dir: &Path, _want: Switches) -> Result<String, String> {
         Err(tr!("Lumen installs itself here").into())
     }

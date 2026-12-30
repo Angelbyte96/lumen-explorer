@@ -452,8 +452,8 @@ pub struct LumenApp {
     setup: Option<ui::setup_view::SetupScreen>,
     /// What Setup reads and changes on this machine; `None` under test unless one is injected.
     system: Option<Box<dyn crate::setup::System>>,
-    /// Install is held back ([`crate::setup::INSTALL_HELD`]): Setup copies scripts.
-    install_held: bool,
+    /// Lumen comes from its installer ([`crate::setup::BY_INSTALLER`]): Setup points to it.
+    by_installer: bool,
     /// Whether the menu's Lumen Setup row opens the screen: [`Self::setup_opens`],
     /// read once the system is known, not every frame.
     setup_row: bool,
@@ -719,7 +719,7 @@ impl LumenApp {
             menu_entries: Vec::new(),
             setup: None,
             system: None,
-            install_held: crate::setup::INSTALL_HELD,
+            by_installer: crate::setup::BY_INSTALLER,
             setup_row: false,
             #[cfg(windows)]
             shell_menu: None,
@@ -2607,7 +2607,7 @@ impl LumenApp {
     /// Shows the Setup screen, when this machine has a system to set up.
     pub fn open_setup(&mut self) {
         if let Some(system) = self.system.as_deref() {
-            self.setup = Some(ui::setup_view::SetupScreen::open(system).held(self.install_held));
+            self.setup = Some(ui::setup_view::SetupScreen::open(system).by_installer(self.by_installer));
         }
     }
 
@@ -2650,7 +2650,7 @@ impl LumenApp {
                         self.updater.download(&dir);
                     }
                 }
-                SetupEvent::OpenDownloadPage => self.updater.open_page(),
+                SetupEvent::OpenDownloadPage if !self.by_installer => self.updater.open_page(),
                 SetupEvent::Restart => self.restart_by = RestartBy::Asked,
                 // A download left in the folder would keep it from going.
                 SetupEvent::Uninstall => self.updater.cancel(),
@@ -2663,6 +2663,13 @@ impl LumenApp {
             Some(system) => screen.handle(system, event),
             None => Some(ui::setup_view::Outcome::Back),
         };
+        // After `handle`, which clears the last note.
+        if self.by_installer
+            && event == ui::setup_view::SetupEvent::OpenDownloadPage
+            && let Err(why) = crate::open_here::open_web_page(crate::setup::RELEASES_URL)
+        {
+            screen.fail(why);
+        }
         if let Some(outcome) = outcome {
             self.finish_setup(ctx, outcome);
         }

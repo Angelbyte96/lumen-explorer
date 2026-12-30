@@ -2,8 +2,9 @@
 //! version, where Lumen is installed, four switches, then Modify (or
 //! Install), then Uninstall and Back side by side in one row, and the note
 //! as a card under them. What the switches do is the platform's [`System`];
-//! this only shows the machine's state and asks for changes. While Install
-//! is held, Modify and Install copy a script instead.
+//! this only shows the machine's state and asks for changes. Where Lumen
+//! comes from its installer the switches are read-only, and Modify and
+//! Install give way to the download page.
 
 use std::path::PathBuf;
 
@@ -46,27 +47,6 @@ const NOTE_FILL: f32 = 0.06;
 const SPIN_LEAD: f64 = 0.25;
 /// How long the check takes to draw itself.
 const CHECK_DRAW: f64 = 0.35;
-/// How long a held update button says "Script copied" before it can copy again.
-const COPIED_FOR: f64 = 2.5;
-
-/// Above the buttons while Install is held ([`crate::setup::INSTALL_HELD`]).
-pub fn held_note() -> &'static str {
-    tr!("Lumen is not code-signed yet, so Setup copies a PowerShell script instead of changing Windows itself.")
-}
-
-/// Under [`held_note`]: how to keep Defender from quarantining Lumen. It is
-/// read before the script runs: once quarantined, Lumen cannot show it.
-/// Setup never adds the exclusion itself: a program that edits the antivirus
-/// is what Defender looks for, and it would need admin rights.
-pub fn defender_note() -> &'static str {
-    tr!("Until Lumen is code-signed, Microsoft Defender may quarantine it a few minutes after the script runs. Right after running it, add the install folder as an exclusion: Windows Security › Virus & threat protection › Manage settings › Exclusions › Add an exclusion › Folder. If it was quarantined already, allow it in Protection history.")
-}
-
-/// The note after a script went to the clipboard.
-pub fn script_copied() -> &'static str {
-    tr!("Script copied. Paste it into PowerShell (no admin rights needed), then reopen Lumen Setup.")
-}
-
 /// What the user asked for, read by [`SetupScreen::handle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupEvent {
@@ -89,8 +69,8 @@ pub enum SetupEvent {
     /// The update button: download the newer release and restart into it.
     #[cfg(target_os = "linux")]
     Update,
-    /// A newer release Setup does not install: show its page.
-    #[cfg(target_os = "linux")]
+    /// Show the page to download from: a newer release Setup does not
+    /// install, or the releases where Lumen comes from its installer.
     OpenDownloadPage,
     /// The update waits after a failed operation: restart into it now.
     #[cfg(target_os = "linux")]
@@ -127,8 +107,8 @@ pub enum Update {
     Idle,
     /// Pressed at `since`: the spinner turns, and Install is sent once, [`SPIN_LEAD`] later.
     Busy { since: f64, sent: bool },
-    /// Installed (or, while held, the script copied). `since` is stamped by
-    /// the first frame that draws it, the check is drawn from there.
+    /// Installed. `since` is stamped by the first frame that draws it, the
+    /// check is drawn from there.
     Done { since: Option<f64> },
 }
 
@@ -151,11 +131,11 @@ pub struct SetupScreen {
     asking_uninstall: bool,
     /// The running copy was uninstalled: only Close is left.
     uninstalled: bool,
-    /// Install is held ([`crate::setup::INSTALL_HELD`]): only Uninstall writes;
-    /// Modify and Install copy a script for the user to run.
-    held: bool,
-    /// A script waiting to go to the clipboard: the next frame copies it.
-    copy: Option<String>,
+    /// Lumen comes from its installer ([`crate::setup::BY_INSTALLER`]): of
+    /// what Setup does, only Uninstall changes the machine.
+    by_installer: bool,
+    /// The installer's own uninstaller removes the installed copy.
+    has_uninstaller: bool,
     update: Update,
     #[cfg(target_os = "linux")]
     pub check: UpdateCheck,
@@ -169,6 +149,7 @@ impl SetupScreen {
     pub fn open(system: &dyn System) -> Self {
         let origin = system.origin();
         let now = system.read();
+        let has_uninstaller = system.has_uninstaller();
         let (want, dir) = match &origin {
             Origin::NotInstalled { default_dir } => {
                 (Switches::INSTALL, default_dir.display().to_string())
@@ -184,8 +165,8 @@ impl SetupScreen {
             note: None,
             asking_uninstall: false,
             uninstalled: false,
-            held: false,
-            copy: None,
+            by_installer: false,
+            has_uninstaller,
             update: Update::Idle,
             #[cfg(target_os = "linux")]
             check: UpdateCheck::default(),
@@ -195,19 +176,14 @@ impl SetupScreen {
         }
     }
 
-    /// The screen with Install and Modify held back, or not.
-    pub fn held(self, held: bool) -> Self {
-        Self { held, ..self }
+    /// The screen of a Lumen that comes from its installer, or not.
+    pub fn by_installer(self, by_installer: bool) -> Self {
+        Self { by_installer, ..self }
     }
 
     #[cfg(test)]
     pub fn origin(&self) -> &Origin {
         &self.origin
-    }
-
-    #[cfg(test)]
-    pub fn copy(&self) -> Option<&str> {
-        self.copy.as_deref()
     }
 
     #[cfg(test)]
@@ -220,17 +196,12 @@ impl SetupScreen {
         self.update
     }
 
-    /// The update button was pressed at `now`. Held, the script is copied at
-    /// once; else the button spins and [`Self::tick`] sends Install.
-    fn press_update(&mut self, now: f64) -> Option<SetupEvent> {
-        if self.update != Update::Idle {
-            return None;
+    /// The update button was pressed at `now`: it spins and [`Self::tick`]
+    /// sends Install.
+    fn press_update(&mut self, now: f64) {
+        if self.update == Update::Idle {
+            self.update = Update::Busy { since: now, sent: false };
         }
-        if self.held {
-            return Some(SetupEvent::Install);
-        }
-        self.update = Update::Busy { since: now, sent: false };
-        None
     }
 
     /// Moves the update button on at `now`; Install once the spinner has shown.
@@ -242,10 +213,6 @@ impl SetupScreen {
             }
             Update::Done { since: since @ None } => {
                 *since = Some(now);
-                None
-            }
-            Update::Done { since: Some(since) } if self.held && now - *since >= COPIED_FOR => {
-                self.update = Update::Idle;
                 None
             }
             _ => None,
@@ -262,8 +229,7 @@ impl SetupScreen {
         let note = self.note.take();
         *self = Self {
             note,
-            held: self.held,
-            copy: self.copy.take(),
+            by_installer: self.by_installer,
             update: self.update,
             logo: self.logo.take(),
             ..Self::open(system)
@@ -287,8 +253,7 @@ impl SetupScreen {
         }
     }
 
-    /// Shows why the check or the update failed.
-    #[cfg(target_os = "linux")]
+    /// Shows why the check, the update or the download page failed.
     pub fn fail(&mut self, why: String) {
         self.note = Some(Note::Failed(why));
     }
@@ -297,33 +262,21 @@ impl SetupScreen {
         match event {
             #[cfg(target_os = "linux")]
             // The app runs these: here the last failure just leaves the screen.
-            SetupEvent::CheckForUpdates | SetupEvent::Update | SetupEvent::OpenDownloadPage | SetupEvent::Restart => self.note = None,
+            SetupEvent::CheckForUpdates | SetupEvent::Update | SetupEvent::Restart => self.note = None,
+            SetupEvent::OpenDownloadPage => self.note = None,
             SetupEvent::Back => return Some(Outcome::Back),
             SetupEvent::Close => return Some(Outcome::Close),
             SetupEvent::OpenFolder => return Some(Outcome::OpenFolder(PathBuf::from(&self.dir))),
-            SetupEvent::AskUninstall => self.asking_uninstall = true,
-            SetupEvent::CancelUninstall => self.asking_uninstall = false,
-            SetupEvent::Modify | SetupEvent::Install if self.held => {
-                let script = if event == SetupEvent::Modify {
-                    system.apply_script(self.want)
-                } else {
-                    system.install_script(&self.install_dir(), self.want)
-                };
-                let update = event == SetupEvent::Install && self.updating();
-                self.note = Some(match script {
-                    Ok(script) => {
-                        self.copy = Some(script);
-                        if update {
-                            self.update = Update::Done { since: None };
-                        }
-                        Note::Done(script_copied().into())
-                    }
-                    Err(err) => {
-                        self.update = Update::Idle;
-                        Note::Failed(err)
-                    }
-                });
+            SetupEvent::AskUninstall => {
+                // The installer may have run since Setup opened: the question is about what is there now.
+                if self.by_installer {
+                    self.reload(system);
+                }
+                self.asking_uninstall = true;
             }
+            SetupEvent::CancelUninstall => self.asking_uninstall = false,
+            // The installer does both.
+            SetupEvent::Modify | SetupEvent::Install if self.by_installer => {}
             SetupEvent::Modify => {
                 self.note = Some(match system.apply(self.want) {
                     Ok(()) => Note::Done(tr!("Changes applied.").into()),
@@ -352,6 +305,11 @@ impl SetupScreen {
                     (self.dir, self.want) = (typed, want);
                 }
             }
+            // Changed while the question was up: it is asked again, about what there is now.
+            SetupEvent::Uninstall if self.by_installer && self.has_uninstaller != system.has_uninstaller() => {
+                self.reload(system);
+                self.asking_uninstall = true;
+            }
             SetupEvent::Uninstall => {
                 let running_it = matches!(
                     self.origin,
@@ -361,6 +319,9 @@ impl SetupScreen {
                     }
                 );
                 match system.uninstall() {
+                    // Only started: it waits for this Lumen to close.
+                    Ok(()) if self.has_uninstaller && running_it => return Some(Outcome::Close),
+                    Ok(()) if self.has_uninstaller => self.note = Some(Note::Done(tr!("Lumen's uninstaller is open.").into())),
                     Ok(()) if running_it => {
                         self.uninstalled = true;
                         self.note = Some(Note::Done(
@@ -388,9 +349,6 @@ impl SetupScreen {
     /// Draws the screen; Escape is Back.
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
         let mut event = None;
-        if let Some(script) = self.copy.take() {
-            ui.ctx().copy_text(script);
-        }
         let escape = !self.uninstalled
             && ui.ctx().memory(|m| m.focused().is_none())
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -414,12 +372,15 @@ impl SetupScreen {
                     ui.add_space(12.0);
                     ui.separator();
                     ui.add_space(12.0);
-                    if let Some(e) = self.place(ui) {
-                        event = Some(e);
+                    // Not installed by the installer: no folder to type, no switches to choose.
+                    if !(self.by_installer && matches!(self.origin, Origin::NotInstalled { .. })) {
+                        if let Some(e) = self.place(ui) {
+                            event = Some(e);
+                        }
+                        ui.add_space(14.0);
+                        self.switches(ui);
+                        ui.add_space(18.0);
                     }
-                    ui.add_space(14.0);
-                    self.switches(ui);
-                    ui.add_space(18.0);
                     if let Some(e) = self.actions(ui) {
                         event = Some(e);
                     }
@@ -511,7 +472,7 @@ impl SetupScreen {
 
     /// The four switches, two by two.
     fn switches(&mut self, ui: &mut egui::Ui) {
-        let off = self.uninstalled;
+        let off = self.uninstalled || self.by_installer;
         let package = matches!(self.origin, Origin::Package { .. });
         let [left, right] = switch_columns(ui);
         let width = switches_width(ui);
@@ -561,7 +522,7 @@ impl SetupScreen {
             Status::Checking => (tr!("Checking…").to_owned(), Glyph::Spinner, None),
             Status::UpToDate => {
                 let since = *self.checked_at.get_or_insert(now);
-                (tr!("Lumen is up to date").to_owned(), Glyph::Check { since: Some(since), then: None }, Some(SetupEvent::CheckForUpdates))
+                (tr!("Lumen is up to date").to_owned(), Glyph::Check { since: Some(since) }, Some(SetupEvent::CheckForUpdates))
             }
             Status::Available { version } if installs => (tr!("Update to v{0}", version), Glyph::Download, Some(SetupEvent::Update)),
             Status::Available { .. } => (tr!("Open the download page").to_owned(), Glyph::Download, Some(SetupEvent::OpenDownloadPage)),
@@ -582,48 +543,25 @@ impl SetupScreen {
         pill(ui, &label, &usual, glyph, event.is_some()).then_some(event).flatten()
     }
 
-    /// Modify or Install, then Uninstall (or apt's note) and Back in one
-    /// centred row, each with its icon in an action-coloured badge.
-    fn actions(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
+    /// Modify or Install, and the update check.
+    fn changes(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
         let mut event = None;
-        if self.uninstalled {
-            if big_button(ui, tr!("Close Lumen"), true) {
-                event = Some(SetupEvent::Close);
-            };
-            return event;
-        }
-        // Held: the buttons that would write copy a script instead.
-        let held = self.held;
-        if held {
-            ui.label(held_note());
-            ui.add_space(4.0);
-            ui.label(defender_note());
-            ui.add_space(6.0);
-        }
         match &self.origin {
             Origin::NotInstalled { .. } => {
-                let text = if held { tr!("Copy install script") } else { tr!("Install") };
-                if big_button(ui, text, !self.dir.trim().is_empty()) {
+                if big_button(ui, tr!("Install"), !self.dir.trim().is_empty()) {
                     event = Some(SetupEvent::Install);
                 }
             }
             Origin::Installed { record, running_it } => {
-                let text = if held { tr!("Copy script") } else { tr!("Modify") };
-                if big_button(ui, text, self.want != self.now) {
+                if big_button(ui, tr!("Modify"), self.want != self.now) {
                     event = Some(SetupEvent::Modify);
                 };
                 if !running_it {
-                    let text = if held {
-                        tr!("Copy script to install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version)
-                    } else {
-                        tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version)
-                    };
+                    let text = tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), record.version);
                     ui.add_space(4.0);
-                    if update_button(ui, &text, self.update, held) {
+                    if update_button(ui, &text, self.update) {
                         let now = ui.input(|i| i.time);
-                        if let Some(e) = self.press_update(now) {
-                            event = Some(e);
-                        }
+                        self.press_update(now);
                     }
                 }
             }
@@ -648,6 +586,32 @@ impl SetupScreen {
                 event = Some(e);
             }
         }
+        event
+    }
+
+    /// Modify or Install (or the installer's page), then Uninstall (or apt's
+    /// note) and Back in one centred row, each with its icon in an
+    /// action-coloured badge.
+    fn actions(&mut self, ui: &mut egui::Ui) -> Option<SetupEvent> {
+        let mut event = None;
+        if self.uninstalled {
+            if big_button(ui, tr!("Close Lumen"), true) {
+                event = Some(SetupEvent::Close);
+            };
+            return event;
+        }
+        if self.by_installer {
+            ui.label(match self.origin {
+                Origin::NotInstalled { .. } => tr!("On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it."),
+                _ => tr!("To update Lumen or change these switches, run its installer again."),
+            });
+            ui.add_space(6.0);
+            if pill(ui, tr!("Open the download page"), &[], Glyph::Download, true) {
+                event = Some(SetupEvent::OpenDownloadPage);
+            }
+        } else if let Some(e) = self.changes(ui) {
+            event = Some(e);
+        }
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(10.0);
@@ -656,8 +620,12 @@ impl SetupScreen {
         let pair = [Action::Back, Action::Uninstall];
         let mut row: &[Action] = &alone;
         match &self.origin {
-            Origin::Installed { .. } if self.asking_uninstall => {
-                ui.label(tr!("Uninstall Lumen and remove its shortcuts? Your settings stay."));
+            Origin::Installed { running_it, .. } if self.asking_uninstall => {
+                ui.label(match (self.has_uninstaller, running_it) {
+                    (true, true) => tr!("Lumen will close and its uninstaller will open. Your settings stay."),
+                    (true, false) => tr!("Lumen's uninstaller will open. Your settings stay."),
+                    (false, _) => tr!("Uninstall Lumen and remove its shortcuts? Your settings stay."),
+                });
                 let answer = ui
                     .horizontal(|ui| {
                         // Centred: the two buttons' width, around the middle.
@@ -878,17 +846,16 @@ fn note_colors(visuals: &egui::Visuals, failed: bool) -> (egui::Color32, egui::C
     (card, ink, mark)
 }
 
-/// The update button: idle it shows a download arrow (held: the copy icon);
-/// pressed, a spinner and "Installing…"; done, a check that draws itself and
-/// "Installed: reopen Lumen" (held: "Script copied"). True when clicked while
-/// idle.
-fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bool {
+/// The update button: idle it shows a download arrow; pressed, a spinner and
+/// "Installing…"; done, a check that draws itself and "Installed: reopen
+/// Lumen". True when clicked while idle.
+fn update_button(ui: &mut egui::Ui, idle: &str, state: Update) -> bool {
     let installing = tr!("Installing…");
-    let done = if held { tr!("Script copied") } else { tr!("Installed: reopen Lumen") };
+    let done = tr!("Installed: reopen Lumen");
     let (label, glyph) = match state {
-        Update::Idle => (idle, if held { Glyph::Copy } else { Glyph::Download }),
+        Update::Idle => (idle, Glyph::Download),
         Update::Busy { .. } => (installing, Glyph::Spinner),
-        Update::Done { since } => (done, Glyph::Check { since, then: held.then_some(COPIED_FOR) }),
+        Update::Done { since } => (done, Glyph::Check { since }),
     };
     let clicked = pill(ui, label, &[idle, installing, done], glyph, state == Update::Idle);
     if matches!(state, Update::Done { since: None }) {
@@ -902,10 +869,9 @@ fn update_button(ui: &mut egui::Ui, idle: &str, state: Update, held: bool) -> bo
 #[derive(Debug, Clone, Copy)]
 enum Glyph {
     Download,
-    Copy,
     Spinner,
-    /// A check drawing itself from `since`; `then`, a repaint that long after.
-    Check { since: Option<f64>, then: Option<f64> },
+    /// A check drawing itself from `since`.
+    Check { since: Option<f64> },
 }
 
 /// A filled pill with an icon and `label`, as wide as the widest of it and
@@ -948,7 +914,6 @@ fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable
     let stroke = egui::Stroke::new(2.2, on_accent);
     let now = ui.input(|i| i.time);
     match glyph {
-        Glyph::Copy => crate::ui::icons::menu_icon(painter, icon, MenuIcon::Copy, on_accent),
         Glyph::Download => {
             // A download arrow over a base line.
             let (c, h) = (icon.center(), ICON / 2.0);
@@ -972,7 +937,7 @@ fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable
             painter.add(egui::Shape::line(points, stroke));
             ui.ctx().request_repaint();
         }
-        Glyph::Check { since, then } => {
+        Glyph::Check { since } => {
             let t = since.map_or(0.0, |since| ((now - since) / CHECK_DRAW).clamp(0.0, 1.0)) as f32;
             let t = egui::emath::easing::cubic_out(t);
             let c = icon.center();
@@ -981,8 +946,6 @@ fn pill(ui: &mut egui::Ui, label: &str, others: &[&str], glyph: Glyph, clickable
             painter.add(egui::Shape::line(partial_path(&points, t), egui::Stroke::new(2.6, on_accent)));
             if t < 1.0 {
                 ui.ctx().request_repaint();
-            } else if let Some(then) = then {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(then));
             }
         }
     }
@@ -1151,10 +1114,10 @@ mod tests {
         /// What apply leaves on despite being asked (a failing switch).
         stuck: Option<Switches>,
         calls: RefCell<Vec<String>>,
-        /// The scripts asked for, apart from what was really done.
-        scripts: RefCell<Vec<String>>,
-        /// Why a script cannot be made.
-        script_err: Option<String>,
+        /// The installed copy has the installer's own uninstaller.
+        uninstaller: bool,
+        /// Why uninstall fails.
+        uninstall_err: Option<String>,
     }
 
     impl Fake {
@@ -1164,8 +1127,8 @@ mod tests {
                 has: RefCell::new(has),
                 stuck: None,
                 calls: RefCell::new(Vec::new()),
-                scripts: RefCell::new(Vec::new()),
-                script_err: None,
+                uninstaller: false,
+                uninstall_err: None,
             }
         }
     }
@@ -1210,22 +1173,18 @@ mod tests {
             *self.has.borrow_mut() = want;
             Ok(())
         }
-        fn install_script(&self, dir: &Path, want: Switches) -> Result<String, String> {
-            self.scripts.borrow_mut().push(format!("install_script {}", dir.display()));
-            match &self.script_err {
-                Some(err) => Err(err.clone()),
-                None => Ok(format!("install {} {want:?}", dir.display())),
-            }
-        }
-        fn apply_script(&self, want: Switches) -> Result<String, String> {
-            self.scripts.borrow_mut().push("apply_script".into());
-            match &self.script_err {
-                Some(err) => Err(err.clone()),
-                None => Ok(format!("apply {want:?}")),
-            }
+        fn has_uninstaller(&self) -> bool {
+            self.uninstaller
         }
         fn uninstall(&self) -> Result<(), String> {
             self.calls.borrow_mut().push("uninstall".into());
+            if let Some(err) = &self.uninstall_err {
+                return Err(err.clone());
+            }
+            if self.uninstaller {
+                // Only started: the machine changes when the user goes through it.
+                return Ok(());
+            }
             *self.origin.borrow_mut() = Origin::NotInstalled {
                 default_dir: PathBuf::from("/home/me/.local/share/lumen"),
             };
@@ -1302,8 +1261,6 @@ mod tests {
             );
         }
         assert!(!shown.contains("Install this copy"), "{shown}");
-        // Not held: Setup changes the machine itself, no Defender advice.
-        assert!(!shown.split('|').any(|t| t == defender_note()), "{shown}");
     }
 
     #[test]
@@ -1452,127 +1409,183 @@ mod tests {
         )
     }
 
-    /// The texts one frame of the screen sent to the clipboard.
-    fn copied_in_a_frame(screen: &mut SetupScreen) -> Vec<String> {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput { screen_rect: Some(crate::ui::testing::SCREEN), ..Default::default() };
-        let mut output = ctx.run_ui(input, |root| {
-            egui::CentralPanel::default().show(root, |ui| screen.show(ui));
-        });
-        output.textures_delta.clear();
-        output
-            .platform_output
-            .commands
-            .iter()
-            .filter_map(|c| match c {
-                egui::OutputCommand::CopyText(text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
+    const BY_INSTALLER_MISSING: &str = "On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it.";
+    const BY_INSTALLER_INSTALLED: &str = "To update Lumen or change these switches, run its installer again.";
+    const SWITCHES: [&str; 4] = ["Desktop shortcut:", "Set as default:", "Right-click entries:", "Add to PATH:"];
+
+    fn has_line(shown: &str, line: &str) -> bool {
+        shown.split('|').any(|t| t == line)
+    }
+
+    /// Clicks the text `label`; what the screen asked for.
+    fn click_text(screen: &mut SetupScreen, label: &str) -> Option<SetupEvent> {
+        let (ctx, shapes) = drawn(screen);
+        let at = text_rect(&shapes, label).center();
+        crate::ui::testing::click(&ctx, at, |ui| screen.show(ui))
     }
 
     #[test]
-    fn while_install_is_held_an_installed_lumen_copies_scripts_and_can_uninstall() {
-        let fake = installed(false, Switches::INSTALL);
-        let mut screen = SetupScreen::open(&fake).held(true);
-        screen.want.desktop_shortcut = true;
+    fn by_installer_a_lumen_not_installed_only_points_at_the_installer() {
+        let mut screen = SetupScreen::open(&not_installed_fake()).by_installer(true);
         let shown = texts(&mut screen);
-        let over = format!("Copy script to install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"));
-        for line in ["Installed version ", "0.6.0", "Copy script", over.as_str(), "Uninstall", "Back", held_note(), defender_note()] {
-            assert!(shown.split('|').any(|t| t == line), "{line} missing from {shown}");
+        for line in ["Lumen ", " is not installed.", BY_INSTALLER_MISSING, "Open the download page", "Back"] {
+            assert!(has_line(&shown, line), "{line} missing from {shown}");
         }
-        assert!(!shown.split('|').any(|t| t == "Modify"), "{shown}");
-        assert!(!shown.contains("Install this copy"), "{shown}");
-        // Nothing is written to the machine, whatever is asked.
-        screen.handle(&fake, SetupEvent::Modify);
-        screen.handle(&fake, SetupEvent::Install);
-        assert!(fake.calls.borrow().is_empty(), "{:?}", fake.calls.borrow());
-        assert_eq!(*fake.scripts.borrow(), ["apply_script", "install_script /home/me/.local/share/lumen"]);
-        // Uninstall still works.
-        screen.handle(&fake, SetupEvent::Uninstall);
+        for line in ["Install Path:", "Install", "Modify", "Uninstall", "/home/me/.local/share/lumen", BY_INSTALLER_INSTALLED] {
+            assert!(!has_line(&shown, line), "{line} in {shown}");
+        }
+        for name in SWITCHES {
+            assert!(!has_line(&shown, name), "{name} in {shown}");
+        }
+        assert_eq!(click_text(&mut screen, "Open the download page"), Some(SetupEvent::OpenDownloadPage));
+    }
+
+    #[test]
+    fn by_installer_an_installed_lumen_is_shown_and_points_at_the_installer() {
+        for running_it in [false, true] {
+            let fake = installed(running_it, Switches::INSTALL);
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            let shown = texts(&mut screen);
+            for line in ["Installed Path:", "/home/me/.local/share/lumen", BY_INSTALLER_INSTALLED, "Open the download page", "Uninstall", "Back"].into_iter().chain(SWITCHES) {
+                assert!(has_line(&shown, line), "{line} missing from {shown}; running it: {running_it}");
+            }
+            for line in ["Install", "Modify", "Check for updates", BY_INSTALLER_MISSING] {
+                assert!(!has_line(&shown, line), "{line} in {shown}; running it: {running_it}");
+            }
+            assert!(!shown.contains("Install this copy"), "{shown}");
+            assert_eq!(click_text(&mut screen, "Open the download page"), Some(SetupEvent::OpenDownloadPage));
+            assert_eq!(screen.handle(&fake, SetupEvent::OpenFolder), Some(Outcome::OpenFolder(PathBuf::from("/home/me/.local/share/lumen"))));
+        }
+    }
+
+    #[test]
+    fn by_installer_a_click_on_a_switch_changes_nothing() {
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        let ctx = egui::Context::default();
+        settle(&ctx, &mut screen);
+        for name in SWITCHES {
+            let rect = ctx.read_response(toggle_id(name)).expect("the switch was drawn").rect;
+            crate::ui::testing::click(&ctx, rect.center(), |ui| screen.show(ui));
+            assert_eq!(screen.want, Switches::INSTALL, "{name}");
+        }
+    }
+
+    #[test]
+    fn by_installer_install_and_modify_do_nothing() {
+        for fake in [installed(false, Switches::INSTALL), installed(true, Switches::INSTALL), not_installed_fake()] {
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            // A reload would bring the machine's switches back.
+            screen.want.desktop_shortcut = true;
+            let (want, origin) = (screen.want, screen.origin().clone());
+            for event in [SetupEvent::Modify, SetupEvent::Install] {
+                assert_eq!(screen.handle(&fake, event), None);
+                assert_eq!(screen.note(), None, "{event:?}");
+                assert_eq!((screen.want, screen.update()), (want, Update::Idle), "{event:?}");
+                assert_eq!(screen.origin(), &origin, "{event:?}");
+            }
+            assert!(fake.calls.borrow().is_empty(), "{:?}", fake.calls.borrow());
+        }
+    }
+
+    /// An install the installer made: it has the installer's own uninstaller.
+    fn by_setup_exe(running_it: bool) -> Fake {
+        Fake { uninstaller: true, ..installed(running_it, Switches::INSTALL) }
+    }
+
+    #[test]
+    fn uninstalling_the_running_copy_opens_the_installers_uninstaller_and_closes_lumen() {
+        let fake = by_setup_exe(true);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        screen.handle(&fake, SetupEvent::AskUninstall);
+        let shown = texts(&mut screen);
+        assert!(has_line(&shown, "Lumen will close and its uninstaller will open. Your settings stay."), "{shown}");
+        assert!(!shown.contains("remove its shortcuts"), "{shown}");
+        assert!(fake.calls.borrow().is_empty());
+        assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), Some(Outcome::Close));
         assert_eq!(*fake.calls.borrow(), ["uninstall"]);
     }
 
     #[test]
-    fn a_reload_keeps_install_held() {
-        let fake = installed(false, Switches::INSTALL);
-        let mut screen = SetupScreen::open(&fake).held(true);
-        // Uninstalled from another copy: the screen reloads as not installed.
-        screen.handle(&fake, SetupEvent::Uninstall);
+    fn uninstalling_from_another_copy_opens_the_installers_uninstaller_and_stays() {
+        let fake = by_setup_exe(false);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        screen.handle(&fake, SetupEvent::AskUninstall);
         let shown = texts(&mut screen);
-        assert!(shown.split('|').any(|t| t == "Copy install script"), "{shown}");
-        assert!(!shown.split('|').any(|t| t == "Install"), "{shown}");
-        screen.handle(&fake, SetupEvent::Install);
-        assert_eq!(*fake.calls.borrow(), ["uninstall"], "a script, not an install");
-        assert_eq!(fake.scripts.borrow().len(), 1);
+        assert!(has_line(&shown, "Lumen's uninstaller will open. Your settings stay."), "{shown}");
+        assert!(!shown.contains("will close") && !shown.contains("remove its shortcuts"), "{shown}");
+        assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), None);
+        assert_eq!(*fake.calls.borrow(), ["uninstall"]);
+        assert_eq!(screen.note(), Some(&Note::Done("Lumen's uninstaller is open.".into())));
+        let shown = texts(&mut screen);
+        assert!(has_line(&shown, "Uninstall") && has_line(&shown, BY_INSTALLER_INSTALLED), "{shown}");
+        assert!(!shown.contains("will open") && !has_line(&shown, "Close Lumen"), "{shown}");
     }
 
     #[test]
-    fn held_not_installed_offers_to_copy_the_install_script() {
-        let mut screen = SetupScreen::open(&not_installed_fake()).held(true);
+    fn an_uninstaller_that_appears_while_setup_is_open_is_not_reported_as_done() {
+        let mut fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        fake.uninstaller = true;
+        screen.handle(&fake, SetupEvent::AskUninstall);
         let shown = texts(&mut screen);
-        for line in ["Install Path:", "Copy install script", "Back", held_note(), defender_note()] {
-            assert!(shown.split('|').any(|t| t == line), "{line} missing from {shown}");
+        assert!(has_line(&shown, "Lumen's uninstaller will open. Your settings stay."), "{shown}");
+        assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), None);
+        assert_eq!(*fake.calls.borrow(), ["uninstall"]);
+        assert_eq!(screen.note(), Some(&Note::Done("Lumen's uninstaller is open.".into())));
+    }
+
+    #[test]
+    fn an_uninstaller_that_comes_or_goes_under_the_question_is_asked_about_again() {
+        for before in [false, true] {
+            let mut fake = Fake { uninstaller: before, ..installed(true, Switches::INSTALL) };
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            screen.handle(&fake, SetupEvent::AskUninstall);
+            fake.uninstaller = !before;
+            assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), None);
+            assert!(fake.calls.borrow().is_empty(), "nothing removed on the old question");
+            let shown = texts(&mut screen);
+            let question = if before { "Uninstall Lumen and remove its shortcuts? Your settings stay." } else { "Lumen will close and its uninstaller will open. Your settings stay." };
+            assert!(has_line(&shown, question), "{shown}");
+            screen.handle(&fake, SetupEvent::Uninstall);
+            assert_eq!(*fake.calls.borrow(), ["uninstall"]);
         }
-        assert!(!shown.split('|').any(|t| t == "Install" || t == "Modify" || t == "Uninstall"), "{shown}");
     }
 
     #[test]
-    fn held_copy_script_copies_what_apply_script_made_and_applies_nothing() {
-        let fake = installed(true, Switches::default());
-        let mut screen = SetupScreen::open(&fake).held(true);
-        screen.want.default = true;
-        let want = screen.want;
-        assert_eq!(screen.handle(&fake, SetupEvent::Modify), None);
-        assert_eq!(screen.copy(), Some(format!("apply {want:?}").as_str()));
-        assert_eq!(screen.note(), Some(&Note::Done(script_copied().into())));
-        assert!(fake.calls.borrow().is_empty(), "apply never ran: {:?}", fake.calls.borrow());
-        assert_eq!(fake.read(), Switches::default(), "the machine is as it was");
-        assert_eq!(screen.want, want, "the switches stay as chosen, no reload");
-        // The next frame copies it, once.
-        assert_eq!(copied_in_a_frame(&mut screen), [format!("apply {want:?}")]);
-        assert_eq!(screen.copy(), None);
-        assert!(copied_in_a_frame(&mut screen).is_empty(), "only once");
+    fn an_uninstaller_that_cannot_start_keeps_lumen_open() {
+        for running_it in [false, true] {
+            let fake = Fake { uninstall_err: Some("Cannot open unins000.exe: denied".into()), ..by_setup_exe(running_it) };
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            screen.handle(&fake, SetupEvent::AskUninstall);
+            assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), None);
+            assert_eq!(screen.note(), Some(&Note::Failed("Cannot open unins000.exe: denied".into())));
+            assert!(matches!(screen.origin(), Origin::Installed { .. }));
+            let shown = texts(&mut screen);
+            assert!(has_line(&shown, "Uninstall") && has_line(&shown, "Back"), "{shown}");
+            assert!(!has_line(&shown, "Close Lumen") && !shown.contains("uninstaller will open"), "{shown}");
+        }
     }
 
     #[test]
-    fn held_copy_install_script_uses_the_typed_folder_and_the_chosen_switches() {
-        let fake = not_installed_fake();
-        let mut screen = SetupScreen::open(&fake).held(true);
-        let typed = format!(" {} ", apps_dir().display());
-        screen.dir = typed.clone();
-        screen.want.desktop_shortcut = true;
-        let want = screen.want;
-        assert_eq!(screen.handle(&fake, SetupEvent::Install), None);
-        assert_eq!(screen.copy(), Some(format!("install {} {want:?}", apps_dir().display()).as_str()));
-        assert_eq!(screen.note(), Some(&Note::Done(script_copied().into())));
-        assert_eq!(*fake.scripts.borrow(), [format!("install_script {}", apps_dir().display())]);
-        assert!(fake.calls.borrow().is_empty(), "install never ran: {:?}", fake.calls.borrow());
-        assert!(matches!(screen.origin(), Origin::NotInstalled { .. }), "nothing was installed");
-        assert_eq!((screen.dir, screen.want), (typed, want), "what was typed and chosen stays");
-    }
+    fn by_installer_a_script_install_is_uninstalled_as_before() {
+        const QUESTION: &str = "Uninstall Lumen and remove its shortcuts? Your settings stay.";
+        let fake = installed(true, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        screen.handle(&fake, SetupEvent::AskUninstall);
+        assert!(has_line(&texts(&mut screen), QUESTION));
+        assert_eq!(screen.handle(&fake, SetupEvent::Uninstall), None);
+        assert_eq!(screen.note(), Some(&Note::Done("Lumen was uninstalled; your settings stay. Close Lumen to finish.".into())));
+        assert!(has_line(&texts(&mut screen), "Close Lumen"));
 
-    #[test]
-    fn a_script_that_cannot_be_made_shows_why_and_copies_nothing() {
-        let mut fake = installed(true, Switches::default());
-        fake.script_err = Some("Cannot read the registry".into());
-        let mut screen = SetupScreen::open(&fake).held(true);
-        screen.want.default = true;
-        screen.handle(&fake, SetupEvent::Modify);
-        assert_eq!(screen.note(), Some(&Note::Failed("Cannot read the registry".into())));
-        assert_eq!(screen.copy(), None);
-        assert!(copied_in_a_frame(&mut screen).is_empty());
-        assert!(screen.want.default, "the switches stay as chosen");
-    }
-
-    #[test]
-    fn the_switches_work_while_install_is_held() {
-        let mut screen = SetupScreen::open(&installed(true, Switches::default())).held(true);
-        let ctx = egui::Context::default();
-        settle(&ctx, &mut screen);
-        let rect = ctx.read_response(toggle_id("Desktop shortcut:")).expect("the switch was drawn").rect;
-        crate::ui::testing::click(&ctx, rect.center(), |ui| screen.show(ui));
-        assert!(screen.want.desktop_shortcut);
+        // From another copy: the screen reloads, still pointing at the installer.
+        let fake = installed(false, Switches::INSTALL);
+        let mut screen = SetupScreen::open(&fake).by_installer(true);
+        screen.handle(&fake, SetupEvent::Uninstall);
+        assert_eq!(screen.note(), Some(&Note::Done("Lumen was uninstalled; your settings stay.".into())));
+        let shown = texts(&mut screen);
+        assert!(has_line(&shown, BY_INSTALLER_MISSING) && !has_line(&shown, "Install"), "{shown}");
+        assert_eq!(*fake.calls.borrow(), ["uninstall"]);
     }
 
     #[test]
@@ -1767,7 +1780,7 @@ mod tests {
     fn pressing_update_spins_before_it_installs_and_installs_once() {
         let fake = installed(false, Switches::INSTALL);
         let mut screen = SetupScreen::open(&fake);
-        assert_eq!(screen.press_update(10.0), None, "the spinner shows first");
+        screen.press_update(10.0);
         assert_eq!(screen.update(), Update::Busy { since: 10.0, sent: false });
         assert_eq!(screen.tick(10.1), None);
         assert!(fake.calls.borrow().is_empty(), "nothing installed yet");
@@ -1776,7 +1789,8 @@ mod tests {
         assert!(!shown.contains(&over_label()), "{shown}");
         assert_eq!(screen.tick(10.0 + SPIN_LEAD), Some(SetupEvent::Install));
         assert_eq!(screen.tick(11.0), None, "Install is sent once");
-        assert_eq!(screen.press_update(11.0), None, "a busy button ignores presses");
+        screen.press_update(11.0);
+        assert_eq!(screen.update(), Update::Busy { since: 10.0, sent: true }, "a busy button ignores presses");
     }
 
     #[test]
@@ -1792,8 +1806,8 @@ mod tests {
         let shown = texts(&mut screen);
         assert!(shown.split('|').any(|t| t == "Installed: reopen Lumen"), "{shown}");
         assert!(!shown.contains(&over_label()), "{shown}");
-        assert_eq!(screen.press_update(5.0), None, "no second install");
-        assert_eq!(screen.tick(500.0), None);
+        screen.press_update(5.0);
+        assert_eq!(screen.tick(500.0), None, "no second install");
         assert!(matches!(screen.update(), Update::Done { .. }), "it stays done until Lumen is reopened");
     }
 
@@ -1807,25 +1821,6 @@ mod tests {
         assert_eq!(screen.note(), Some(&Note::Failed("Choose a full path, not relative/lumen".into())));
         let shown = texts(&mut screen);
         assert!(shown.contains(&over_label()), "{shown}");
-    }
-
-    #[test]
-    fn held_update_copies_the_script_at_once_and_says_copied_for_a_moment() {
-        let fake = installed(false, Switches::INSTALL);
-        let mut screen = SetupScreen::open(&fake).held(true);
-        assert_eq!(screen.press_update(0.0), Some(SetupEvent::Install), "copying needs no spinner");
-        screen.handle(&fake, SetupEvent::Install);
-        assert!(fake.calls.borrow().is_empty(), "a script, not an install");
-        assert_eq!(screen.note(), Some(&Note::Done(script_copied().into())));
-        assert_eq!(screen.update(), Update::Done { since: None });
-        assert_eq!(screen.tick(1.0), None);
-        assert_eq!(screen.update(), Update::Done { since: Some(1.0) });
-        let shown = texts(&mut screen);
-        assert!(shown.split('|').any(|t| t == "Script copied"), "{shown}");
-        assert_eq!(screen.tick(1.0 + COPIED_FOR), None);
-        assert_eq!(screen.update(), Update::Idle, "it can be copied again");
-        let over = format!("Copy script to install this copy (v{}) over v0.6.0", env!("CARGO_PKG_VERSION"));
-        assert!(texts(&mut screen).contains(&over));
     }
 
     #[test]
