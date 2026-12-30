@@ -60,6 +60,8 @@ if ($apps.Count -eq 1) {
   Check "It shows version $version ($($apps[0].Version))" ($apps[0].Version -eq $version)
   Check "It can uninstall Lumen ($($apps[0].Uninstall))" ([bool]$apps[0].Uninstall)
 }
+# The key Lumen Setup reads to start the uninstaller (INSTALLER_KEY in src/setup/windows.rs).
+Check 'Lumen Setup can find the uninstaller' ((Reg-Value "$uninstallRoot\{3C1D9E52-8A47-4E2B-9F16-5B7C2D4A8E31}_is1" 'UninstallString') -eq "`"$app\unins000.exe`"")
 Check "The old script's Apps & features entry is gone" (-not (Reg-Has "$uninstallRoot\Lumen"))
 
 # Started from the install: it opens and stays open.
