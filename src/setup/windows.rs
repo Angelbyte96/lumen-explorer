@@ -175,11 +175,15 @@ impl Windows {
         format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\Lumen", self.software)
     }
 
+    /// The installer's own "Apps & features" key.
+    fn installer_key(&self) -> String {
+        format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_KEY}", self.software)
+    }
+
     /// The installer's uninstaller for the Lumen in `dir`. Read from its key,
     /// not looked for in the folder: another program's may be there too.
     fn uninstaller(&self, dir: &Path) -> Option<PathBuf> {
-        let key = format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_KEY}", self.software);
-        let (command, _) = read_value(&key, "UninstallString").ok()??;
+        let (command, _) = read_value(&self.installer_key(), "UninstallString").ok()??;
         let exe = PathBuf::from(command.trim_matches('"'));
         (exe.is_file() && super::same_file(exe.parent()?, dir)).then_some(exe)
     }
@@ -401,6 +405,20 @@ impl System for Windows {
 
     fn has_uninstaller(&self) -> bool {
         self.installed_dir().is_some_and(|dir| self.uninstaller(&dir).is_some())
+    }
+
+    /// Only the version the record and "Apps & features" show: the update
+    /// swapped the exe and nothing else changed. Not over an install whose key
+    /// is not the installer's for that folder.
+    fn after_update(&self, dir: &Path) -> Result<(), String> {
+        if self.uninstaller(dir).is_none() {
+            return Ok(());
+        }
+        let version = env!("CARGO_PKG_VERSION");
+        write_value(&self.installer_key(), "DisplayVersion", REG_SZ, version)?;
+        let Some(file) = &self.record_file else { return Ok(()) };
+        let record = Record { dir: dir.to_path_buf(), version: version.into() };
+        record.save(file).map_err(|err| tr!("Cannot write {0}: {1}", file.display(), err))
     }
 
     fn uninstall(&self) -> Result<(), String> {
@@ -1384,8 +1402,49 @@ mod tests {
 
     /// The key Inno Setup writes for Lumen's installer.
     fn register_installer(win: &Windows, uninstaller: &Path) {
-        let key = format!(r"{}\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_KEY}", win.software);
-        write_value(&key, "UninstallString", REG_SZ, &format!("\"{}\"", uninstaller.display())).unwrap();
+        write_value(&win.installer_key(), "UninstallString", REG_SZ, &format!("\"{}\"", uninstaller.display())).unwrap();
+    }
+
+    /// An install the installer left at `version`, updated to the running one.
+    fn updated(name: &str, uninstaller_dir: &str) -> (Fixture, PathBuf) {
+        let win = installed(name);
+        let dir = win.default_dir.clone();
+        let uninstaller = win.home.join(uninstaller_dir).join("unins000.exe");
+        std::fs::create_dir_all(uninstaller.parent().unwrap()).unwrap();
+        std::fs::write(&uninstaller, "MZ").unwrap();
+        register_installer(&win, &uninstaller);
+        write_value(&win.installer_key(), "DisplayVersion", REG_SZ, "0.1.0").unwrap();
+        // As the installer writes it.
+        let record = format!("dir={}\r\nversion=0.1.0\r\n", dir.display());
+        std::fs::write(win.record_file.as_deref().unwrap(), record).unwrap();
+        (win, dir)
+    }
+
+    #[test]
+    fn after_an_update_the_record_and_the_apps_entry_tell_the_new_version() {
+        let (win, dir) = updated("setup-windows-after-update", r"AppData\Local\Lumen");
+        let (before, _, files) = install_state(&win);
+        assert_eq!(System::after_update(&win.windows, &dir), Ok(()));
+        let record = Record::load(win.record_file.as_deref().unwrap()).unwrap();
+        assert_eq!(record, Record { dir, version: env!("CARGO_PKG_VERSION").into() });
+        // Only that one value changed: no other key, and no shortcut.
+        let (after, _, files_after) = install_state(&win);
+        assert_eq!(after, before.replace("0.1.0", env!("CARGO_PKG_VERSION")));
+        assert_ne!(after, before);
+        assert_eq!(files_after, files);
+    }
+
+    #[test]
+    fn after_an_update_nothing_is_written_over_another_folders_installer() {
+        let (win, dir) = updated("setup-windows-after-update-elsewhere", "Elsewhere");
+        let before = install_state(&win);
+        assert_eq!(System::after_update(&win.windows, &dir), Ok(()));
+        assert_eq!(install_state(&win), before);
+        // Nor without the installer's key at all: a script install.
+        let win = installed("setup-windows-after-update-script");
+        let before = install_state(&win);
+        assert_eq!(System::after_update(&win.windows, &win.default_dir), Ok(()));
+        assert_eq!(install_state(&win), before);
     }
 
     #[test]

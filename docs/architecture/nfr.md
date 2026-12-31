@@ -38,7 +38,7 @@ Lumen es una aplicación de escritorio de un solo usuario: no tiene SLO de dispo
 | Throughput de copia | TBD (owner: Angelbyte96) | — | — | sin medición registrada |
 | Retención de datos | No aplica; lo guardado es solo configuración local ([config.md](../operations/config.md)) | — | — | `visited` conserva como máximo 200 carpetas (`src/places.rs:VISIT_LIMIT`) |
 | Copias de seguridad (RPO/RTO) | No aplica | — | — | — |
-| Privacidad | Sin telemetría; la red solo a pedido | — | `README.md`: "Code signing policy"; [ADR 0005](../adr/0005-linux-self-update-from-github-releases.md) | El único cliente HTTP (`ureq` con `rustls`, solo en Linux, `src/setup/update.rs`) pregunta a GitHub al pulsar «Check for updates», o una vez al arrancar si «Check for updates on startup» está activada (apagada por defecto). Envía un GET sin identificadores, con `User-Agent: lumen/<versión>`. En Windows no hay cliente HTTP ni TLS; `zbus` solo habla con el bus de sesión local. "Send with Tailscale" envía archivos solo a pedido, a través de la CLI `tailscale` |
+| Privacidad | Sin telemetría; la red solo a pedido | — | `README.md`: "Code signing policy"; [ADR 0005](../adr/0005-linux-self-update-from-github-releases.md), [ADR 0007](../adr/0007-windows-self-update-renames-the-running-exe.md) | El único cliente HTTP (`ureq`, con `rustls` en Linux y Schannel en Windows, `src/setup/update.rs`) pregunta a GitHub al pulsar «Check for updates», o una vez al arrancar si «Check for updates on startup» está activada (apagada por defecto). Envía un GET sin identificadores, con `User-Agent: lumen/<versión>`. `zbus` solo habla con el bus de sesión local. "Send with Tailscale" envía archivos solo a pedido, a través de la CLI `tailscale` |
 
 ## Plataformas soportadas
 
@@ -76,8 +76,8 @@ Son topes de protección o de coste, no objetivos de servicio. Los valores salen
 | Llamada al portal de documentos | 10 s | `src/portal.rs:CALL_LIMIT` |
 | Inactividad del servicio FileManager1 | 10 s | `src/file_manager1.rs:IDLE` |
 | Ventanas por llamada de FileManager1 | 8 | `src/file_manager1.rs:MAX_WINDOWS` |
-| Descarga de una actualización (Linux) | 64 MiB; el binario extraído, 256 MiB; la respuesta de la API, 1 MiB | `src/setup/update.rs:MAX_DOWNLOAD`, `MAX_BINARY`, `MAX_ANSWER` |
-| Red de la actualización (Linux) | 30 s para resolver, conectar, recibir la respuesta y por cada lectura; 10 min en total | `src/setup/update.rs:Https::new` |
+| Descarga de una actualización | 64 MiB; en Linux, el binario extraído, 256 MiB; la respuesta de la API, 1 MiB | `src/setup/update.rs:MAX_DOWNLOAD`, `MAX_BINARY`, `MAX_ANSWER` |
+| Red de la actualización | 30 s para resolver, conectar, recibir la respuesta y por cada lectura; 10 min en total | `src/setup/update.rs:Https::new` |
 | Lectura de discos del panel lateral | cada 5 s; en Windows las letras de unidad se miran cada 500 ms | `src/app.rs:DISKS_INTERVAL`, `MASK_INTERVAL` |
 | Carpetas recientes en el panel lateral | 10 | `src/places.rs:RECENT_LIMIT` |
 

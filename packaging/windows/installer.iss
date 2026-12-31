@@ -105,6 +105,13 @@ Name: "addtopath"; Description: "{cm:AddToPath}"; GroupDescription: "Explorer:"
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; What the update button left: the exes it replaced (OLD_EXES below), and the
+; folder of a download a crash cut short.
+Type: files; Name: "{app}\lumen.exe.old"
+Type: files; Name: "{app}\lumen.exe.?.old"
+Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
+
 [Icons]
 Name: "{autoprograms}\Lumen"; Filename: "{app}\lumen.exe"; WorkingDir: "{app}"; IconFilename: "{app}\lumen.exe"; Comment: "Lumen"
 ; The old script's desktop shortcut, if there was one, must end up starting the
@@ -115,10 +122,12 @@ Name: "{autodesktop}\Lumen"; Filename: "{app}\lumen.exe"; WorkingDir: "{app}"; I
 Filename: "{app}\lumen.exe"; Description: "{cm:LaunchProgram,Lumen}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; The record Lumen Setup reads, and the exe an in-place update may leave. The
+; The exe, the ones the update button replaced and its unfinished downloads. The
 ; settings (config, tabs, bookmarks) are never touched.
 Type: files; Name: "{app}\lumen.exe"
 Type: files; Name: "{app}\lumen.exe.old"
+Type: files; Name: "{app}\lumen.exe.?.old"
+Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
 Type: files; Name: "{app}\LICENSE"
 ; Only when empty: the user's own files in there stay, and so does the folder.
 Type: dirifempty; Name: "{app}"
@@ -126,6 +135,9 @@ Type: dirifempty; Name: "{app}"
 [Code]
 const
   BINARY = 'lumen.exe';
+  // The exes the update button replaced (src/setup/update.rs): a window opened
+  // before the update still runs from one.
+  OLD_EXES = 'lumen.exe*.old';
   VERSION = '{#AppVersion}';
   ENVIRONMENT = 'Environment';
   CLASSES = 'Software\Classes';
@@ -767,7 +779,16 @@ end;
 // CloseApplications only looks at the files this installer writes: an old Lumen
 // that runs from its own folder has to be closed too, or its exe stays.
 procedure RegisterExtraCloseApplicationsResources;
+var Found: TFindRec;
 begin
+  if FindFirst(ExpandConstant('{app}\') + OLD_EXES, Found) then
+  try
+    repeat
+      RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\') + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
   if (WasDir <> '') and FileExists(WasDir + '\' + BINARY) then
     RegisterExtraCloseApplicationsResource(False, WasDir + '\' + BINARY);
   if FileExists(LegacyDir + '\' + BINARY) then
@@ -830,18 +851,33 @@ begin
       RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, SCRIPT_ENTRY);
 end;
 
-// Whether a Lumen runs from the install folder.
-function LumenRuns: Boolean;
+// Whether a Lumen runs from this file.
+function Runs(Exe: String): Boolean;
 var Stream: TFileStream;
 begin
   Result := False;
-  if not FileExists(AppExe) then
+  if not FileExists(Exe) then
     Exit;
   try
-    Stream := TFileStream.Create(AppExe, WRITE_ALONE);
+    Stream := TFileStream.Create(Exe, WRITE_ALONE);
     Stream.Free;
   except
     Result := True;
+  end;
+end;
+
+// Whether a Lumen runs from the install folder, one from before an update too.
+function LumenRuns: Boolean;
+var Found: TFindRec;
+begin
+  Result := Runs(AppExe);
+  if (not Result) and FindFirst(ExpandConstant('{app}\') + OLD_EXES, Found) then
+  try
+    repeat
+      Result := Runs(ExpandConstant('{app}\') + Found.Name);
+    until Result or not FindNext(Found);
+  finally
+    FindClose(Found);
   end;
 end;
 

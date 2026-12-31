@@ -10179,12 +10179,51 @@ fn open_the_shortcuts_file_shows_it_selected_in_a_new_tab() {
 }
 
 // The update button: the restart waits for file work, and keeps the session.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 mod update {
     use super::*;
-    use crate::setup::update::Status;
+    use crate::setup::update::{BINARY, Status};
     use crate::setup::update::tests::{Fake, URL, answer, digest, good_archive, install_dir, offering, settle, updater};
     use crate::ui::setup_view::SetupEvent;
+
+    /// A machine whose Setup offers updates: on Windows the installer's own
+    /// install. It says what an update's start asked of it.
+    struct Updatable {
+        origin: crate::setup::Origin,
+        uninstaller: bool,
+        refreshed: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    }
+
+    impl Updatable {
+        fn new(origin: crate::setup::Origin) -> Self {
+            Self { origin, uninstaller: cfg!(windows), refreshed: Default::default() }
+        }
+    }
+
+    impl crate::setup::System for Updatable {
+        fn origin(&self) -> crate::setup::Origin {
+            self.origin.clone()
+        }
+        fn read(&self) -> crate::setup::Switches {
+            crate::setup::Switches::default()
+        }
+        fn apply(&self, _: crate::setup::Switches) -> Result<(), String> {
+            Ok(())
+        }
+        fn install(&self, _: &Path, _: crate::setup::Switches) -> Result<(), String> {
+            Err("not through install".into())
+        }
+        fn uninstall(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn has_uninstaller(&self) -> bool {
+            self.uninstaller
+        }
+        fn after_update(&self, dir: &Path) -> Result<(), String> {
+            self.refreshed.lock().unwrap().push(dir.to_path_buf());
+            Ok(())
+        }
+    }
 
     fn installed_copy(dir: &Path) -> crate::setup::Origin {
         crate::setup::Origin::Installed { record: crate::setup::Record { dir: dir.to_path_buf(), version: "0.30.0".into() }, running_it: true }
@@ -10196,7 +10235,7 @@ mod update {
         let install = install_dir(&format!("{name}-install"));
         let (updater, net) = updater(net);
         app.updater = updater;
-        app.system = Some(Box::new(FakeSystem(installed_copy(&install))));
+        app.system = Some(Box::new(Updatable::new(installed_copy(&install))));
         app.open_setup();
         (ctx, app, dir, install, net)
     }
@@ -10238,8 +10277,8 @@ mod update {
         let start = |list: &[&str], windows, terminal| start_from(&args(list), Some("/tmp".into()), Some("/home/me".into()), windows, terminal);
         assert_eq!(start(&["--updated"], false, true), Start::Updated, "even in a terminal");
         assert_eq!(start(&["--updated"], false, false), Start::Updated);
-        assert!(matches!(start(&["--updated"], true, false), Start::Folder(_) | Start::Restore), "nothing new on Windows");
-        assert_ne!(start(&["--updated"], true, false), Start::Updated);
+        assert_eq!(start(&["--updated"], true, false), Start::Updated, "Windows too");
+        assert_eq!(start(&["--restore"], true, false), Start::Restore);
     }
 
     #[test]
@@ -10277,6 +10316,24 @@ mod update {
         }
     }
 
+    #[test]
+    fn after_an_update_the_running_install_is_refreshed_through_its_system() {
+        let (_, mut app, dir) = app_in("app-updated-asks");
+        let elsewhere = Updatable::new(installed_in(&dir));
+        let asked = elsewhere.refreshed.clone();
+        app.system = Some(Box::new(elsewhere));
+        app.after_update();
+        assert_eq!((asked.lock().unwrap().len(), app.notice.as_deref()), (0, None), "another copy");
+        let running = Updatable::new(installed_copy(&dir));
+        let asked = running.refreshed.clone();
+        app.system = Some(Box::new(running));
+        app.after_update();
+        assert_eq!(*asked.lock().unwrap(), [dir]);
+        assert_eq!(app.notice, Some(format!("Lumen was updated to {}", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(app.tab.error_after_load, None);
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn after_an_update_the_install_is_refreshed_and_said() {
         let (_, mut app, _) = app_in("app-updated-refresh");
@@ -10323,7 +10380,7 @@ mod update {
             assert!(!close, "not while the paste is running");
             assert!(texts.iter().any(|t| t == "Waiting for file operations to finish…"), "{texts:?}");
         }
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
         // Leaving Setup and coming back neither loses nor repeats it.
         app.setup = None;
         closes(&ctx, &mut app);
@@ -10337,8 +10394,8 @@ mod update {
         assert!(app.batch.is_none() && app.job.is_none());
         let (_, close) = closes(&ctx, &mut app);
         assert!(close, "the work ended: it goes on by itself, Setup open or not");
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"new binary");
-        assert_eq!(app.restart, Some(install.join("lumen")));
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"new binary");
+        assert_eq!(app.restart, Some(install.join(BINARY)));
     }
 
     #[test]
@@ -10374,22 +10431,38 @@ mod update {
                 eframe::App::on_exit(&mut app, None);
             }
             assert_eq!(entries(&install), 1, "uninstall: {uninstall}");
-            assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary");
+            assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
             assert_eq!(app.restart, None);
+        }
+    }
+
+    /// A script standing for the installed binary: it writes `<dir>/started`
+    /// with its path, its arguments and the settings as it finds them.
+    fn stand_in(dir: &Path) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let binary = dir.join("installed lumen");
+            let script = format!("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > '{0}/started.tmp'\ncat '{0}/config' >> '{0}/started.tmp' 2>/dev/null\nmv '{0}/started.tmp' '{0}/started'\n", dir.display());
+            std::fs::write(&binary, script).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            binary
+        }
+        #[cfg(windows)]
+        {
+            let binary = dir.join("installed lumen.cmd");
+            let script = format!("@echo off\r\n>\"{0}\\started.tmp\" echo %~f0\r\n>>\"{0}\\started.tmp\" echo %*\r\nif exist \"{0}\\config\" >>\"{0}\\started.tmp\" type \"{0}\\config\"\r\nmove /y \"{0}\\started.tmp\" \"{0}\\started\" >nul\r\n", dir.display());
+            std::fs::write(&binary, script).unwrap();
+            binary
         }
     }
 
     #[test]
     fn closing_saves_the_session_and_then_starts_the_installed_binary() {
-        use std::os::unix::fs::PermissionsExt;
         let (_, mut app, dir) = app_in("app-update-restart");
         let config = dir.join("config");
         app.config_path = Some(config.clone());
-        let binary = dir.join("installed lumen");
-        // Writes its arguments, and the settings as it finds them.
-        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > '{0}/started.tmp'\ncat '{0}/config' >> '{0}/started.tmp'\nmv '{0}/started.tmp' '{0}/started'\n", dir.display());
-        std::fs::write(&binary, script).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let binary = stand_in(&dir);
         app.restart = Some(binary.clone());
         eframe::App::on_exit(&mut app, None);
         let marker = dir.join("started");
@@ -10402,7 +10475,7 @@ mod update {
         let started = std::fs::read_to_string(marker).expect("started");
         let mut lines = started.lines();
         assert_eq!(lines.next(), binary.to_str());
-        assert_eq!(lines.next(), Some("--updated"));
+        assert_eq!(lines.next().map(|line| line.trim_matches('"')), Some("--updated"));
         assert!(started.contains(&format!("{}", dir.display())) && started.contains("tab"), "the session was saved first: {started}");
     }
 
@@ -10411,7 +10484,7 @@ mod update {
         let (ctx, mut app, _) = app_in(name);
         let (updater, net) = updater(net);
         app.updater = updater;
-        app.system = Some(Box::new(FakeSystem(origin)));
+        app.system = Some(Box::new(Updatable::new(origin)));
         app.behavior.check_updates = on;
         app.check_at_start();
         for _ in 0..1000 {
@@ -10439,7 +10512,9 @@ mod update {
     #[test]
     fn the_startup_check_names_a_newer_version_and_setup_already_offers_it() {
         let install = install_dir("app-check-on");
-        for (name, origin) in [("app-check-installed", installed_copy(&install)), ("app-check-package", package())] {
+        // apt is Linux's: Windows has only the installer's install.
+        let apts = (!cfg!(windows)).then(|| ("app-check-package", package()));
+        for (name, origin) in [("app-check-installed", installed_copy(&install))].into_iter().chain(apts) {
             let apt = matches!(origin, crate::setup::Origin::Package { .. });
             let (ctx, mut app, net) = checking(name, true, origin, offering(b"x", None));
             assert_eq!(net.asked.lock().unwrap().len(), 1, "once, and no download");
@@ -10464,6 +10539,22 @@ mod update {
             closes(&ctx, &mut app);
             let (texts, _) = closes(&ctx, &mut app);
             assert!(!texts.iter().any(|t| t.starts_with("Cannot check")), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn where_the_installer_installs_only_its_own_install_is_checked_at_start() {
+        let install = install_dir("app-check-script");
+        for (uninstaller, asked) in [(false, 0), (true, 1)] {
+            let (_, mut app, _) = app_in("app-check-script-app");
+            let (updater, net) = updater(offering(b"x", None));
+            app.updater = updater;
+            app.by_installer = true;
+            app.system = Some(Box::new(Updatable { uninstaller, ..Updatable::new(installed_copy(&install)) }));
+            app.behavior.check_updates = true;
+            app.check_at_start();
+            settle(&mut app.updater);
+            assert_eq!(net.asked.lock().unwrap().len(), asked, "uninstaller: {uninstaller}");
         }
     }
 
@@ -10502,8 +10593,10 @@ mod update {
     const WAITS: &str = "The update waits in Lumen Setup.";
 
     /// Makes `dir` read-only until dropped, a failed test too: the next run clears the fixture.
+    #[cfg(target_os = "linux")]
     struct ReadOnly(PathBuf);
 
+    #[cfg(target_os = "linux")]
     impl ReadOnly {
         fn new(dir: PathBuf) -> Self {
             set_mode(&dir, 0o555);
@@ -10511,12 +10604,14 @@ mod update {
         }
     }
 
+    #[cfg(target_os = "linux")]
     impl Drop for ReadOnly {
         fn drop(&mut self) {
             set_mode(&self.0, 0o755);
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn set_mode(dir: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -10534,7 +10629,7 @@ mod update {
     /// The update is still staged, and Setup's button restarts into it.
     fn restarts_with_the_button(ctx: &egui::Context, app: &mut LumenApp, install: &Path) {
         assert_eq!(app.updater.status(), &Status::Ready, "still staged");
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
         app.open_setup();
         closes(ctx, app);
         let (texts, closed) = closes(ctx, app);
@@ -10542,10 +10637,11 @@ mod update {
         app.setup_event(ctx, SetupEvent::Restart);
         let (_, closed) = closes(ctx, app);
         assert!(closed, "the button restarts");
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"new binary");
-        assert_eq!(app.restart, Some(install.join("lumen")));
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"new binary");
+        assert_eq!(app.restart, Some(install.join(BINARY)));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_that_fails_while_an_update_waits_calls_off_the_restart() {
         let (ctx, mut app, dir, install, _) = updating("app-held-copy", good("app-held-copy-pack"));
@@ -10566,6 +10662,7 @@ mod update {
         assert!(dir.join("sub/a.txt").is_file(), "the first one was copied");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_that_fails_during_the_download_calls_off_the_restart() {
         let (ctx, mut app, dir, install, _) = updating("app-held-early", good("app-held-early-pack"));
@@ -10590,9 +10687,10 @@ mod update {
         let (texts, closed) = frames_until(&ctx, &mut app, |app, _| app.restart.is_some());
         assert!(closed && !texts.iter().any(|t| t == WAITS), "{texts:?}");
         assert!(dir.join("sub/a.txt").is_file());
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"new binary");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_error_hidden_behind_setup_is_still_there_once_it_closes() {
         let (ctx, mut app, dir, _, _) = updating("app-held-behind", good("app-held-behind-pack"));
@@ -10624,6 +10722,7 @@ mod update {
         waits_for_the_button(&ctx, &mut app, &install, "Cannot copy: earlier");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_delete_that_fails_while_the_update_waits_calls_off_the_restart() {
         let (ctx, mut app, dir, install, _) = updating("app-held-delete", good("app-held-delete-pack"));
@@ -10659,10 +10758,43 @@ mod update {
         let (texts, close) = closes(&ctx, &mut app);
         assert!(!close, "not while a paste waits");
         assert!(texts.iter().any(|t| t == "Waiting for file operations to finish…"), "{texts:?}");
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
         app.waiting_paste = None;
         let (_, close) = closes(&ctx, &mut app);
         assert!(close);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_restart_waits_for_the_shells_menu_item_even_with_setup_open() {
+        let (ctx, mut app, _, install, _) = updating("app-shell-run", good("app-shell-run-pack"));
+        // The shell's own delete or copy runs on the menu's thread.
+        let (done, run) = std::sync::mpsc::channel();
+        app.shell_run = Some(run);
+        stage(&ctx, &mut app);
+        let (texts, close) = closes(&ctx, &mut app);
+        assert!(!close, "not while the shell works");
+        assert!(texts.iter().any(|t| t == "Waiting for file operations to finish…"), "{texts:?}");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
+        done.send(Ok(())).unwrap();
+        closes(&ctx, &mut app);
+        assert!(closes(&ctx, &mut app).1, "by itself once it ends");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_menu_item_that_fails_calls_off_the_restart() {
+        let (ctx, mut app, _, install, _) = updating("app-shell-fails", good("app-shell-fails-pack"));
+        let (done, run) = std::sync::mpsc::channel();
+        app.shell_run = Some(run);
+        stage(&ctx, &mut app);
+        done.send(Err("Cannot delete: denied".into())).unwrap();
+        for _ in 0..3 {
+            assert!(!closes(&ctx, &mut app).1, "the window stays over the error");
+        }
+        assert_eq!(app.tab.view.error.as_deref(), Some("Cannot delete: denied"));
+        app.setup = None;
+        restarts_with_the_button(&ctx, &mut app, &install);
     }
 
     #[test]
@@ -10686,7 +10818,7 @@ mod update {
             for _ in 0..3 {
                 assert!(!closes(&ctx, &mut app).1, "{name}: not over what the user is doing");
             }
-            assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary", "{name}");
+            assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary", "{name}");
             end(&mut app, &dir);
             assert!(closes(&ctx, &mut app).1, "{name}: by itself once done");
         }
@@ -10711,25 +10843,24 @@ mod update {
         for _ in 0..3 {
             assert!(closes(&ctx, &mut app).1);
         }
-        assert_eq!(app.restart, Some(install.join("lumen")));
+        assert_eq!(app.restart, Some(install.join(BINARY)));
     }
 
     #[test]
     fn a_swap_refused_for_another_windows_update_is_told_with_setup_closed() {
         let (ctx, mut app, _, install, _) = updating("app-refused", good("app-refused-pack"));
         // This window runs a file that is no longer the installed one.
-        app.updater.set_running(Path::new("/proc/self/exe"));
+        app.updater.set_running(&std::env::current_exe().unwrap());
         stage(&ctx, &mut app);
         app.setup = None;
         let (texts, closed) = frames_until(&ctx, &mut app, |app, _| *app.updater.status() != Status::Ready);
         assert!(!closed);
         assert!(texts.iter().any(|t| t.starts_with("Lumen was changed since this window opened")), "{texts:?}");
-        assert_eq!(std::fs::read(install.join("lumen")).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
     }
 
     #[test]
     fn a_session_that_cannot_be_saved_is_told_and_lumen_restarts_anyway() {
-        use std::os::unix::fs::PermissionsExt;
         let (_, mut app, dir) = app_in("app-update-unsaved");
         // A folder where the settings file should be.
         app.config_path = Some(dir.join("sub"));
@@ -10738,10 +10869,7 @@ mod update {
         app.config_path = Some(dir.join("config"));
         assert_eq!(app.save_settings(true), None);
         app.config_path = Some(dir.join("sub"));
-        let binary = dir.join("installed");
-        std::fs::write(&binary, format!("#!/bin/sh\n: > '{}/started'\n", dir.display())).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        app.restart = Some(binary);
+        app.restart = Some(stand_in(&dir));
         eframe::App::on_exit(&mut app, None);
         for _ in 0..1000 {
             if dir.join("started").exists() {
@@ -10750,5 +10878,58 @@ mod update {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("not started");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_binary_held_for_a_moment_is_still_started() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = crate::fs::ops::tests::fresh_fixture("app-update-held-start");
+        let binary = stand_in(&dir).with_file_name("held.exe");
+        // A program that only prints a name and ends.
+        let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system32.join("hostname.exe"), &binary).unwrap();
+        // Shared with nobody: starting it is a sharing violation.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&binary).unwrap();
+        let let_go = std::thread::spawn(move || {
+            // Longer than the swap waits: the window is gone and cannot ask again.
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+        });
+        start_updated(&binary).expect("started once it was let go");
+        let_go.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_update_opened_by_hand_still_refreshes_its_version() {
+        let (_, mut app, dir) = app_in("app-updated-by-hand");
+        let mut start = |origin| {
+            let system = Updatable::new(origin);
+            let asked = system.refreshed.clone();
+            app.system = Some(Box::new(system));
+            app.refresh_version();
+            assert_eq!((app.notice.take(), app.tab.error_after_load.take()), (None, None));
+            asked.lock().unwrap().clone()
+        };
+        assert!(start(installed_in(&dir)).is_empty(), "another copy");
+        assert_eq!(start(installed_copy(&dir)), std::slice::from_ref(&dir));
+        let record = crate::setup::Record { dir: dir.clone(), version: env!("CARGO_PKG_VERSION").into() };
+        assert!(start(crate::setup::Origin::Installed { record, running_it: true }).is_empty(), "already this version");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_installed_copy_removes_what_swaps_set_aside() {
+        let (_, mut app, dir) = app_in("app-update-old");
+        let old = dir.join("lumen.exe.old");
+        std::fs::write(&old, "old").unwrap();
+        app.system = Some(Box::new(Updatable::new(installed_in(&dir))));
+        assert!(app.remove_old_exes().is_none(), "another copy");
+        assert!(old.is_file());
+        app.system = Some(Box::new(Updatable::new(installed_copy(&dir))));
+        app.remove_old_exes().expect("off the UI thread").join().unwrap();
+        assert!(!old.exists());
+        assert!(dir.join("a.txt").is_file(), "nothing else");
     }
 }

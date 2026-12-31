@@ -64,7 +64,7 @@ flowchart LR
 | Servidor gráfico | Entrega y recibe archivos arrastrados | `src/wayland_dnd.rs`, `src/windows_drag.rs`, `src/ui/dnd.rs` | — |
 | Herramientas del sistema | Vistas previas de PDF, vídeo y HEIC/AVIF; temas de iconos; terminal; envío de archivos por Tailscale | Procesos hijo (`src/fs/preview.rs:run_for`, `src/fs/video.rs`, `src/fs/heif.rs`, `src/apps.rs`, `src/tailscale.rs`) | — |
 | Configuración de usuario del SO | Lo que modifica Lumen Setup | `src/setup/linux.rs`, `src/setup/windows.rs` | — |
-| GitHub Releases | Único canal de distribución de binarios; en Linux, también de donde Lumen se actualiza | `.github/workflows/release.yml`; `src/setup/update.rs` (HTTPS); ver [deployment.md](deployment.md) | Angelbyte96 |
+| GitHub Releases | Único canal de distribución de binarios; también de donde Lumen se actualiza | `.github/workflows/release.yml`; `src/setup/update.rs` (HTTPS); ver [deployment.md](deployment.md) | Angelbyte96 |
 
 ## Funcionalidades
 

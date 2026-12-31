@@ -26,7 +26,7 @@ status: current
 
 # Modelo de amenazas
 
-Lumen corre con los privilegios de la persona que lo ejecuta y no maneja contraseñas ni tokens; la red solo la usa, en Linux y a pedido, para actualizarse (sección 11; ver [nfr.md](../architecture/nfr.md), privacidad). El daño posible es por tanto **el que esa persona ya puede hacer**: leer, copiar, mover o borrar sus archivos, abrir programas y cambiar su configuración de usuario. Las amenazas relevantes son que **entrada no confiable** (archivos, nombres, mensajes de otras apps) induzca a Lumen a hacer algo que la persona no pidió, que **Setup** deje el equipo en un estado inseguro, o que un **binario manipulado** llegue a quien descarga Lumen. No hay roles, cuentas ni autenticación propias, por eso no existe `auth.md`.
+Lumen corre con los privilegios de la persona que lo ejecuta y no maneja contraseñas ni tokens; la red solo la usa, a pedido, para actualizarse (sección 11; ver [nfr.md](../architecture/nfr.md), privacidad). El daño posible es por tanto **el que esa persona ya puede hacer**: leer, copiar, mover o borrar sus archivos, abrir programas y cambiar su configuración de usuario. Las amenazas relevantes son que **entrada no confiable** (archivos, nombres, mensajes de otras apps) induzca a Lumen a hacer algo que la persona no pidió, que **Setup** deje el equipo en un estado inseguro, o que un **binario manipulado** llegue a quien descarga Lumen. No hay roles, cuentas ni autenticación propias, por eso no existe `auth.md`.
 
 S Suplantación · T Manipulación (Tampering) · R Repudio · I Divulgación de información · D Denegación de servicio · E Elevación de privilegios.
 
@@ -182,20 +182,20 @@ Lumen carga las extensiones del shell que el usuario tiene instaladas (7-Zip, Po
 | I | `crash.log` guarda el mensaje de un panic, que puede nombrar un archivo o carpeta | Queda en la carpeta de ajustes, no se envía a ningún lado y su tamaño está limitado (`src/crash.rs`); `README.md` pide leerlo antes de adjuntarlo a un reporte | Ninguna conocida |
 | D | Archivo ilegible o corrupto impide arrancar | Un error de lectura arranca con valores por defecto y no guarda esa sesión (`config::open`); un byte no UTF-8 solo estropea su línea (`Config::load`) | Ninguna conocida |
 
-## 11. Actualización desde GitHub (Linux, `src/setup/update.rs`)
+## 11. Actualización desde GitHub (`src/setup/update.rs`)
 
-Lo que llega de la red es entrada no confiable y termina siendo el binario que se ejecuta. Ver [ADR 0005](../adr/0005-linux-self-update-from-github-releases.md).
+Lo que llega de la red es entrada no confiable y termina siendo el binario que se ejecuta. Ver [ADR 0005](../adr/0005-linux-self-update-from-github-releases.md) y, para Windows, [ADR 0007](../adr/0007-windows-self-update-renames-the-running-exe.md).
 
 | Amenaza (STRIDE) | Ejemplo | Mitigación en el código | Brecha o acción |
 |---|---|---|---|
-| S | Alguien en la red se hace pasar por GitHub | Solo HTTPS, redirecciones incluidas (`https_only`), con las raíces de `webpki-roots` | Un proxy de `HTTPS_PROXY` se respeta, como en otros programas |
-| T | La respuesta apunta a otro anfitrión o a otro repositorio | La dirección debe ser exactamente `…/releases/download/<etiqueta>/lumen-v<versión>-linux-x86_64.tar.gz` del repositorio | Ninguna conocida |
+| S | Alguien en la red se hace pasar por GitHub | Solo HTTPS, redirecciones incluidas (`https_only`), con las raíces de `webpki-roots` en Linux y las de Windows (Schannel) en Windows | Un proxy de `HTTPS_PROXY` se respeta, como en otros programas |
+| T | La respuesta apunta a otro anfitrión o a otro repositorio | La dirección debe ser exactamente `…/releases/download/<etiqueta>/lumen-v<versión>-linux-x86_64.tar.gz` (en Windows, `…-windows-x86_64.exe`) del repositorio | Ninguna conocida |
 | T | El archivo llega dañado o cambiado | SHA-256 igual al `digest` de la API; sin `digest` no se instala | El `digest` viene del mismo origen: una cuenta o un flujo de publicación comprometidos pasan la comprobación. No hay firma |
-| T / E | El archivo trae enlaces o rutas que escriben fuera | `tar` solo lista y vuelca a su salida `lumen/lumen`, que debe ser un archivo regular; el archivo lo crea Lumen | El `tar` se busca en el `PATH` de la persona |
+| T / E | (Linux) El archivo trae enlaces o rutas que escriben fuera | `tar` solo lista y vuelca a su salida `lumen/lumen`, que debe ser un archivo regular; el archivo lo crea Lumen | El `tar` se busca en el `PATH` de la persona |
 | D | Descarga o respuesta sin fin, o detenida | Topes de tamaño mientras se lee, límite por lectura y total; todo fuera del hilo de la interfaz | Ninguna conocida |
-| T | Un fallo a medias deja Lumen sin binario | Se prepara en `.lumen-update-<pid>-<n>`, una carpeta por descarga, junto al instalado y se renombra al final; el directorio se borra ante cualquier fallo, al cerrar y, si quedó de un proceso muerto, en la siguiente actualización | Si el proceso muere, el directorio queda hasta entonces |
-| T | Una copia en marcha queda a medias al reiniciar | El cambio y el reinicio esperan a que no quede ninguna copia ni movimiento; borrar y enviar a la papelera terminan en el mismo fotograma | Los envíos por Tailscale siguen aparte. Otras ventanas de Lumen ya abiertas siguen con la versión anterior hasta reabrirlas; sus miniaturas SVG siguen funcionando (`src/fs/svg.rs` lanza `/proc/self/exe`) |
-| T | Una ventana con una oferta antigua vuelve a una versión anterior | Solo se reemplaza el binario si el instalado es el mismo archivo (dispositivo e inodo) que ejecuta la ventana (`/proc/self/exe`); si otra ventana o una instalación lo cambió, no se toca y se pide reabrir Lumen | Entre esa comprobación y el renombrado otra ventana podría cambiarlo: son dos llamadas seguidas |
+| T | Un fallo a medias deja Lumen sin binario | Se prepara en `.lumen-update-<pid>-<n>`, una carpeta por descarga, junto al instalado y se renombra al final; el directorio se borra ante cualquier fallo, al cerrar y, si quedó de un proceso muerto, en la siguiente actualización | Si el proceso muere, el directorio queda hasta entonces. En Windows son dos renombrados: si el segundo falla se deshace el primero; un corte justo entre ambos deja el binario como `lumen.exe.old` |
+| T | Una copia en marcha queda a medias al reiniciar | El cambio y el reinicio esperan a que no quede ninguna copia ni movimiento; borrar y enviar a la papelera terminan en el mismo fotograma | Los envíos por Tailscale siguen aparte. Otras ventanas de Lumen ya abiertas siguen con la versión anterior hasta reabrirlas; sus miniaturas SVG siguen funcionando (`src/fs/svg.rs` lanza `/proc/self/exe` en Linux; en Windows, el `.exe` instalado, que ya es el nuevo) |
+| T | Una ventana con una oferta antigua vuelve a una versión anterior | Solo se reemplaza el binario si el instalado es el mismo archivo (dispositivo e inodo; en Windows, volumen e índice) que ejecuta la ventana (`/proc/self/exe`; en Windows, el que se leyó al abrirla); si otra ventana o una instalación lo cambió, no se toca y se pide reabrir Lumen | Entre esa comprobación y el renombrado otra ventana podría cambiarlo: son dos llamadas seguidas |
 | R | El reinicio oculta el error de una operación | Una copia, movimiento, borrado, renombrado o creación que falla con una actualización en marcha anula el reinicio automático: el error se muestra y la persona reinicia con «Restart to update» | Si la sesión no se puede guardar al cerrar, Lumen reinicia igual y solo lo dice por stderr |
 
 ## Open questions

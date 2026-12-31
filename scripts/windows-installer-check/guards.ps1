@@ -122,8 +122,18 @@ Check 'Cancel ends it' ($asking.WaitForExit(10000))
 Get-Process unins000, _unins* -ErrorAction Ignore | Stop-Process -Force
 Check 'After Cancel everything stays' (((Get-ChildItem $app).Name -join ';') -eq $files -and (Test-Path $record) -and (Test-Path $startLink) -and ((User-Path) -eq $before) -and ((@(Apps-Entries)).Count -eq 1))
 
-# One Lumen that closes a moment later, as the one that starts the uninstaller does.
+# A window from before an update runs from the exe the update button renamed:
+# it counts as open too. An older one nobody runs, and a cut download, just go.
 Stop-Process $second; $second.WaitForExit()
+Rename-Item $exe 'lumen.exe.1.old'
+Copy-Item "$app\lumen.exe.1.old" $exe
+Set-Content "$app\lumen.exe.old" 'an older Lumen'
+New-Item -ItemType Directory "$app\.lumen-update-1-0" | Out-Null
+Set-Content "$app\.lumen-update-1-0\lumen.exe" 'half a download'
+$code = Try-Uninstall 'guards-old-window.log'
+Check "Uninstalling is refused while a Lumen from before an update is open (exit code $code)" (($code -ne 0) -and (Test-Path $exe) -and (Test-Path $record) -and -not $first.HasExited)
+
+# One Lumen that closes a moment later, as the one that starts the uninstaller does.
 $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$out\guards-closing.log" -PassThru
 Start-Sleep 1
 Stop-Process $first; $first.WaitForExit()
@@ -132,6 +142,7 @@ Start-Sleep 2
 Get-ChildItem "$app\*.dll" -ErrorAction Ignore | Remove-Item -Force
 Check "It waits for a Lumen that is closing, then uninstalls (exit code $($p.ExitCode))" ($ended -and ($p.ExitCode -eq 0))
 Check "Lumen is gone ($((Get-ChildItem $app -ErrorAction Ignore).Name -join ';'))" ((-not (Test-Path $exe)) -and (-not (Test-Path "$app\unins000.exe")))
+Check 'So are the exes an update replaced and its cut download' (-not (Get-ChildItem $app -Force -ErrorAction Ignore))
 Check 'So are its record and its entry' ((-not (Test-Path $record)) -and ((@(Apps-Entries)).Count -eq 0))
 Check "PATH comes back ($(User-Path))" ((User-Path) -eq $seed)
 

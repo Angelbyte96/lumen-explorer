@@ -103,7 +103,7 @@ but it was inconclusive: the build expected to be flagged was not flagged
 either. If Defender or SmartScreen blocks Lumen,
 [report it](https://github.com/Angelbyte96/lumen-explorer/issues).
 
-Updating on Windows: download the newer `-setup.exe` and run it; it updates the
+Updating on Windows: press **Check for updates** in Lumen Setup (see below), or download the newer `-setup.exe` and run it; it updates the
 installed Lumen, closing it if it is open.
 
 Updating on Linux: started from a newer copy while another Lumen is installed,
@@ -111,10 +111,10 @@ Setup offers **Install this copy (vX) over vY**. The button spins while it
 installs and turns into a check, "Installed: reopen Lumen": close Lumen and open
 it again.
 
-On Linux the installed copy updates itself: in its Setup, **Check for updates**
+The installed copy updates itself, on Linux and on Windows: in its Setup, **Check for updates**
 asks GitHub for the latest release, and only when you press it. When there is
 a newer stable version the button becomes **Update to vX**: pressing it
-downloads the release's `.tar.gz` (with its percent), checks it against the
+downloads the release (its `.tar.gz` on Linux, its `.exe` on Windows; with its percent), checks it against the
 SHA-256 GitHub gives for it, checks that it starts, puts the new binary in place and starts Lumen
 again with every tab, saying "Lumen was updated to X". A copy or move still
 running is finished first; the button says it is waiting. Lumen does not
@@ -124,12 +124,18 @@ notice says the update waits in Lumen Setup, and the button there reads
 **Restart to update**. If the update itself fails, the screen says why, the
 installed Lumen stays as it was and the button can be pressed again. A window
 never replaces a binary other than the one it started from: if another window
-or an install changed it meanwhile, it asks you to reopen Lumen. It needs the system's `tar`. The checksum comes from the same
+or an install changed it meanwhile, it asks you to reopen Lumen. On Linux it needs the system's `tar`. The checksum comes from the same
 place as the download, so it catches a damaged or swapped file, not a
-compromised GitHub account: the releases are not signed for Linux. With the
+compromised GitHub account: the releases are not signed. With the
 `.deb`, apt owns the files, so a newer version offers **Open the download
-page** instead (as it does on a machine that is not x86_64). Windows has no
-update button yet.
+page** instead (as it does on a machine that is not x86_64).
+
+On Windows the button is there when Lumen was installed with its installer. The
+running `lumen.exe` is renamed to `lumen.exe.old` and the new one takes its
+place; the old one is deleted once no window runs from it. Shortcuts, the
+`PATH` and the switches are not touched: to change those, run the installer
+again. A Lumen installed by the old PowerShell script has no button: run the
+installer once.
 
 Options (Ctrl+,) has **Check for updates on startup**, off by default: on,
 Lumen asks GitHub once when it starts, and only when there is a newer version
@@ -286,7 +292,7 @@ Team roles (single-maintainer project):
 Privacy policy: this program will not transfer any information to other
 networked systems unless specifically requested by the user or the person
 installing or operating it. Lumen has no telemetry. It looks for a newer
-version only on Linux and only when you ask: **Check for updates** in Lumen
+version only when you ask: **Check for updates** in Lumen
 Setup, or the option **Check for updates on startup**, which is off until you
 turn it on. That is a plain HTTPS GET to GitHub (the API, and the release's file
 when you press Update) that sends no identifier, only the program's name and
@@ -402,7 +408,7 @@ After the appearance options come the behavior options, in this order:
 - **Reverse Scroll Direction** (off): turns the wheel and touchpad scroll around in every view; Ctrl+wheel zoom keeps its direction.
 - **Character Key Action**: what a letter typed without Ctrl or Alt does. **Type In Filter** (the default) types it into the filter; **Select Typed Item** selects the first entry whose name starts with what you type quickly (a pause of 1 s starts over; pressing the same letter again goes to the next entry starting with it); **Trigger Hotkey** leaves letters to hotkeys, and Lumen has no single-key hotkeys yet, so they do nothing. Space works as before in every mode, and Ctrl+F sends letters to the filter in every mode until Esc.
 - **Load On Startup**: what a window opens when no folder is given to it. **Last Session** (the default) reopens the tabs of the last window closed, **Home** your home folder, and **Folder: …** the folder of the current tab when you chose it (a folder that is gone gives its nearest parent). A folder passed to Lumen, or Lumen started in a terminal on Linux, still opens that folder.
-- **Check for updates on startup** (off; Linux only): once when Lumen starts, asks GitHub whether there is a newer version and, if so, says so in the status bar; nothing is downloaded (see [Lumen Setup](#lumen-setup)). Off, Lumen asks nothing unless you press **Check for updates**.
+- **Check for updates on startup** (off): once when Lumen starts, asks GitHub whether there is a newer version and, if so, says so in the status bar; nothing is downloaded (see [Lumen Setup](#lumen-setup)). Off, Lumen asks nothing unless you press **Check for updates**.
 - **New Tab Show**: where Ctrl+T's new tab opens. **Current** (the default) the folder you are in, **Home** your home folder, **Root** `/` on Linux and This PC on Windows. Open In New Tab from a menu still opens what it names.
 - **Display Compact Paths** (on): inside your home folder the crumbs start at it, named after it (`angelbyte › Descargas`, as File Pilot trims `C:\Users\John\Projects` to `John › Projects`); off, every path is shown from the root (`/ › home › angelbyte › Descargas`, `C: › Users › …` on Windows).
 - **Display Path Breadcrumbs** (on): after you go up, the crumbs keep the subfolders you came from, dimmed after the current folder (bold) and clickable: from `Descargas › fotos › 2024`, going up to `Descargas` still shows `fotos › 2024`. Each tab keeps its own trail while you stay on it; entering another folder below or going elsewhere starts a new one. The trail lasts until Lumen closes.

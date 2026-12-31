@@ -133,9 +133,11 @@ El instalador avisa de los cambios de entorno y de asociaciones (`ChangesEnviron
 
 Cuando es Lumen quien deshace una instalación del antiguo script, tras cambiar asociaciones llama a `SHChangeNotify(SHCNE_ASSOCCHANGED)`, y tras cambiar `Path`, a un `WM_SETTINGCHANGE` difundido con `SendMessageTimeoutW` (`BROADCAST_TIMEOUT_MS`). Ambas se omiten en las pruebas (`run_tools = false`).
 
-### Actualización (Linux, `src/setup/update.rs`)
+### Actualización (`src/setup/update.rs`)
 
 `<carpeta de instalación>/.lumen-update-<pid>-<n>/` (modo `0o700`, una carpeta por descarga) guarda mientras dura la actualización el `.tar.gz` descargado y el binario preparado (`lumen`, modo `0o755`). Se borra al terminar, ante cualquier fallo, al desinstalar y al cerrar; lo que dejó un proceso muerto lo borra la siguiente actualización.
+
+En Windows la carpeta guarda el `lumen.exe` descargado, sin desempaquetar. Al cambiarlo, el que está en marcha pasa a `lumen.exe.old` (o, si otra ventana aún ejecuta ese, a `lumen.exe.1.old` … `lumen.exe.9.old`); cada arranque borra los que nadie ejecuta, y el instalador y su desinstalador, todos. El Lumen nuevo escribe solo su versión: en el registro `install` y en `DisplayVersion` de la entrada de «Aplicaciones y características» del instalador.
 
 ## Retención
 

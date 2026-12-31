@@ -94,7 +94,7 @@ Rutas de fallo, en el orden en que se evalúan (`Linux::install`):
 
 Después de un fallo, `SetupScreen` vuelve a leer la máquina; si seguía `NotInstalled`, conserva lo escrito y los interruptores elegidos.
 
-## Actualizar desde GitHub (Linux)
+## Actualizar desde GitHub
 
 ```mermaid
 sequenceDiagram
@@ -111,15 +111,17 @@ sequenceDiagram
     U-->>A: Update to vX
     P->>A: Update to vX
     A->>U: download (carpeta instalada)
-    U->>G: GET del .tar.gz (hilo aparte)
-    U->>U: SHA-256, tar, preparar el binario, comprobar que arranca (--version)
+    U->>G: GET del .tar.gz, o del .exe en Windows (hilo aparte)
+    U->>U: SHA-256, tar (Linux), preparar el binario, comprobar que arranca (--version)
     U-->>A: Ready
     A->>A: esperar a que no haya copias ni movimientos
-    A->>U: swap (renombrar sobre el instalado)
+    A->>U: swap (renombrar sobre el instalado; en Windows, antes el instalado pasa a .old)
     A->>A: cerrar y guardar la sesion
     A->>N: lumen --updated
-    N->>N: after_update: install con los interruptores actuales
+    N->>N: after_update: install con los interruptores actuales; en Windows, solo la version anotada
 ```
+
+En Windows, si el `.exe` nuevo no puede ocupar su sitio, el anterior vuelve a su nombre; si ni eso se puede, el error dice dónde quedó. Cada arranque de la copia instalada borra los `.old` que ya nadie ejecuta. Si un antivirus retiene el `.exe` nuevo, Lumen intenta arrancarlo durante unos 10 s; si no puede, lo dice en un cuadro de Windows, y abrirlo a mano anota igual la versión nueva.
 
 Cualquier fallo de la actualización deja el binario como estaba, borra lo descargado, se muestra como nota en Setup y el botón vuelve a poder pulsarse.
 

@@ -23,7 +23,7 @@ Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «I
 
 ## Decision
 
-- Solo Linux. En Windows no cambia nada (la instalación allí la decide hoy el [ADR 0006](0006-windows-installs-with-inno-setup-installer.md)).
+- Solo Linux. En Windows, las mismas reglas las aplica el [ADR 0007](0007-windows-self-update-renames-the-running-exe.md).
 - Lumen pregunta a `https://api.github.com/repos/Angelbyte96/lumen-explorer/releases/latest` únicamente al pulsar «Check for updates», o una vez al arrancar si la persona activa «Check for updates on startup», apagada por defecto (`check_updates`). Es un GET sin identificadores, con `User-Agent: lumen/<versión>`.
 - Solo cuenta una versión estable mayor (comparación numérica `x.y.z`).
 - La descarga debe venir de la dirección del propio repositorio, por HTTPS también tras redirecciones, pesar como máximo 64 MiB y coincidir con el SHA-256 (`digest`) que da la API. Sin `digest` no se instala nada.
@@ -50,4 +50,4 @@ Actualizar pedía descargar el `.tar.gz`, abrirlo desde un terminal y pulsar «I
 
 - **Good:** actualizar es un botón. Un fallo en cualquier paso deja el binario instalado byte por byte como estaba.
 - **Bad:** el SHA-256 viene del mismo sitio que la descarga: detecta un archivo dañado o cambiado en el camino, no una cuenta o un flujo de publicación comprometidos. `rustls` marca `ring` como obsoleto por no tener intercambio de claves poscuántico (`#[allow(deprecated)]` en `Https::new`). El nombre del archivo, la etiqueta `vX.Y.Z` y la entrada `lumen/lumen` pasan a ser un contrato: cambiarlos rompe las versiones ya instaladas.
-- **Follow-ups:** firma de los archivos de Linux; botón de actualización en Windows, a probar contra Defender en su propia tarea.
+- **Follow-ups:** firma de los archivos de Linux. El botón en Windows llegó con el [ADR 0007](0007-windows-self-update-renames-the-running-exe.md).

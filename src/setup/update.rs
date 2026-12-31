@@ -3,9 +3,12 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(any(target_os = "linux", test))]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,11 +28,17 @@ const PAGES: &str = "https://github.com/Angelbyte96/lumen-explorer/releases/tag/
 /// The most a download may weigh.
 pub const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 /// The most the binary taken out of it may weigh.
+#[cfg(target_os = "linux")]
 const MAX_BINARY: u64 = 256 * 1024 * 1024;
 /// The most GitHub's answer may weigh.
 const MAX_ANSWER: u64 = 1024 * 1024;
 /// The one entry taken out of the release's archive.
+#[cfg(target_os = "linux")]
 const MEMBER: &str = "lumen/lumen";
+/// The binary's name in the install folder.
+pub(crate) const BINARY: &str = if cfg!(windows) { "lumen.exe" } else { "lumen" };
+/// The download's name in its work folder: on Windows it is the binary itself.
+const DOWNLOAD: &str = if cfg!(windows) { BINARY } else { "download.tar.gz" };
 /// The folder a download works in, beside the installed binary, before the
 /// process id and the download's number.
 const WORK: &str = ".lumen-update-";
@@ -47,17 +56,29 @@ pub trait Net: Send + Sync {
 /// machine but `lumen/<version>`.
 pub struct Https(ureq::Agent);
 
+// rustls marks ring deprecated for lacking post-quantum key exchange;
+// aws-lc, which has it, makes the binary much larger (ADR 0005).
+#[cfg(target_os = "linux")]
+#[allow(deprecated)]
+fn tls() -> ureq::tls::TlsConfig {
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(crypto).build()
+}
+
+/// Windows' own TLS (Schannel) and certificates: ring needs a C compiler to
+/// build for Windows GNU.
+#[cfg(windows)]
+fn tls() -> ureq::tls::TlsConfig {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build()
+}
+
 impl Https {
-    // rustls marks ring deprecated for lacking post-quantum key exchange;
-    // aws-lc, which has it, makes the binary much larger (ADR 0005).
-    #[allow(deprecated)]
     pub fn new() -> Self {
-        let crypto = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = ureq::tls::TlsConfig::builder().unversioned_rustls_crypto_provider(crypto).build();
         let wait = Some(Duration::from_secs(30));
         let config = ureq::Agent::config_builder()
             .https_only(true)
-            .tls_config(tls)
+            .tls_config(tls())
             .user_agent(concat!("lumen/", env!("CARGO_PKG_VERSION")))
             .timeout_resolve(wait)
             .timeout_connect(wait)
@@ -84,7 +105,7 @@ pub struct Release {
     /// Its page on GitHub.
     pub page: String,
     tag: String,
-    /// Its Linux download, if it has one.
+    /// Its download for this system, if it has one.
     asset: Option<Asset>,
 }
 
@@ -143,13 +164,82 @@ impl Staged {
         let failed = |err: std::io::Error| tr!("Cannot replace {0}: {1}", self.installed.display(), err);
         // Uninstalled meanwhile: nothing comes back.
         std::fs::metadata(&self.installed).map_err(failed)?;
+        #[cfg(windows)]
+        replace_by(&self.binary, &self.installed, |from, to| std::fs::rename(from, to))?;
+        #[cfg(target_os = "linux")]
         std::fs::rename(&self.binary, &self.installed).map_err(failed)?;
         Ok(self.installed)
     }
 }
 
-/// How long the new binary has to say its version.
-const START: Duration = Duration::from_secs(10);
+/// The names a running exe may be set aside under, in the order tried.
+#[cfg(windows)]
+fn old_names() -> impl Iterator<Item = String> {
+    std::iter::once(format!("{BINARY}.old")).chain((1..10).map(|n| format!("{BINARY}.{n}.old")))
+}
+
+/// Windows cannot write over a running exe but can rename it: the installed one
+/// is set aside, `new` takes its name, and it comes back if that fails.
+#[cfg(windows)]
+fn replace_by(new: &Path, installed: &Path, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
+    let failed = |err: std::io::Error| tr!("Cannot replace {0}: {1}", installed.display(), err);
+    let set_aside = || {
+        let mut aside = Err(std::io::ErrorKind::Other.into());
+        // Another window may still run one set aside before.
+        for name in old_names() {
+            let old = installed.with_file_name(name);
+            aside = rename(installed, &old).map(|()| old);
+            if aside.is_ok() {
+                break;
+            }
+        }
+        aside
+    };
+    let second = Duration::from_secs(1);
+    let old = patiently(second, set_aside).map_err(failed)?;
+    if let Err(err) = patiently(second, || rename(new, installed)) {
+        return Err(match patiently(second, || rename(&old, installed)) {
+            Ok(()) => failed(err),
+            Err(_) => tr!("Cannot replace {0}: {1}. The previous Lumen is in {2}", installed.display(), err, old.display()),
+        });
+    }
+    Ok(())
+}
+
+/// Runs `run` again for about `patience` while something holds a file, as an
+/// antivirus does a new one.
+#[cfg(windows)]
+pub fn patiently<T>(patience: Duration, mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+    let end = std::time::Instant::now() + patience;
+    loop {
+        let result = run();
+        let held = result.as_ref().err().and_then(std::io::Error::raw_os_error).is_some_and(|code| [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION].contains(&(code as u32)));
+        if !held || std::time::Instant::now() >= end {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Removes what swaps set aside in `dir`, trying for `patience`: the window
+/// that is closing still holds one. One another window runs stays.
+#[cfg(windows)]
+pub fn remove_old(dir: &Path, patience: Duration) {
+    let end = std::time::Instant::now() + patience;
+    let mut left: Vec<PathBuf> = old_names().map(|name| dir.join(name)).collect();
+    loop {
+        left.retain(|old| super::remove_file(old).is_err());
+        if left.is_empty() || std::time::Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// How long the new binary has to say its version: on Windows an antivirus may
+/// hold a new exe.
+const START: Duration = Duration::from_secs(if cfg!(windows) { 60 } else { 10 });
 
 /// Whether the downloaded `binary` starts on this system (a missing library,
 /// an older glibc) and is `version`: asked before it replaces one that does.
@@ -169,8 +259,43 @@ fn starts(binary: &Path, version: &str) -> Result<(), String> {
 }
 
 /// Which file `path` leads to.
+#[cfg(target_os = "linux")]
 fn identity(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
+/// Which file `path` leads to: its volume and its index there.
+#[cfg(windows)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    // No access rights: enough to read it, whoever holds the file.
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path).ok()?;
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is valid; the handle stays
+    // open while `file` lives.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    Some((info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+/// Which file this window runs, asked at the swap.
+type Running = Box<dyn Fn() -> Option<(u64, u64)>>;
+
+/// That of the window started from `exe`.
+#[cfg(target_os = "linux")]
+fn runs(exe: PathBuf) -> Running {
+    Box::new(move || identity(&exe))
+}
+
+/// That of the window started from `exe`, taken now: after a rename its path,
+/// which `current_exe()` keeps, would name the new file.
+#[cfg(windows)]
+fn runs(exe: PathBuf) -> Running {
+    let was = identity(&exe);
+    Box::new(move || was)
 }
 
 /// `x.y.z`, with or without a `v`, as numbers.
@@ -184,9 +309,11 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(out)
 }
 
-/// The name of release `version`'s Linux download.
+/// The name of release `version`'s download for this system: on Windows the
+/// bare exe, never the -setup.exe.
 fn file_name(version: &str) -> String {
-    format!("lumen-v{version}-linux-x86_64.tar.gz")
+    let platform = if cfg!(windows) { "windows-x86_64.exe" } else { "linux-x86_64.tar.gz" };
+    format!("lumen-v{version}-{platform}")
 }
 
 /// The release `answer` tells of, when it is a stable one newer than `running`.
@@ -241,7 +368,7 @@ fn download_capped(net: &dyn Net, release: &Release, dir: &Path, max: u64, progr
     let failed = |err: std::io::Error| tr!("Cannot download the update: {0}", err);
 
     let work = work_dir(dir).map_err(failed)?;
-    let archive = work.0.join("download.tar.gz");
+    let archive = work.0.join(DOWNLOAD);
     let mut file = File::create(&archive).map_err(failed)?;
     let mut body = net.get(&asset.url).map_err(|err| tr!("Cannot download the update: {0}", err))?;
     let mut hash = Sha256::new();
@@ -268,6 +395,9 @@ fn download_capped(net: &dyn Net, release: &Release, dir: &Path, max: u64, progr
             }
         }
     }
+    // The swap may follow at once: whole on the disk before that.
+    #[cfg(windows)]
+    file.sync_all().map_err(failed)?;
     drop(file);
     let have: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if !have.eq_ignore_ascii_case(want) {
@@ -275,9 +405,8 @@ fn download_capped(net: &dyn Net, release: &Release, dir: &Path, max: u64, progr
     }
 
     progress(Step::Installing);
-    let binary = work.0.join("lumen");
-    unpack(&archive, &binary)?;
-    Ok(Staged { binary, installed: dir.join("lumen"), _work: work })
+    let binary = unpack(&archive, &work.0)?;
+    Ok(Staged { binary, installed: dir.join(BINARY), _work: work })
 }
 
 /// A new folder in `dir` for one download, after removing the ones that
@@ -286,15 +415,41 @@ fn work_dir(dir: &Path) -> std::io::Result<Work> {
     let own = std::process::id();
     let mut live = live();
     for (path, pid) in work_dirs(dir)? {
-        let left = if pid == own { !live.contains(&path) } else { !Path::new("/proc").join(pid.to_string()).exists() };
+        let left = if pid == own { !live.contains(&path) } else { !alive(pid) };
         if left {
             let _ = std::fs::remove_dir_all(path);
         }
     }
     let path = dir.join(format!("{WORK}{own}-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&path)?;
+    #[cfg(windows)]
+    std::fs::create_dir(&path)?;
     live.push(path.clone());
     Ok(Work(path))
+}
+
+#[cfg(target_os = "linux")]
+fn alive(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+/// Whether process `pid` runs; in any doubt it does.
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the call takes no pointers; a null handle is checked.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        // SAFETY: reads this thread's last error. No process has this id.
+        return unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
+    }
+    let mut code = 0;
+    // SAFETY: the handle is open until closed here; `code` receives the value.
+    let asked = unsafe { GetExitCodeProcess(process, &mut code) } != 0;
+    unsafe { CloseHandle(process) };
+    !asked || code == STILL_ACTIVE as u32
 }
 
 /// Removes what this process's downloads still have in `dir`, once they are
@@ -308,6 +463,7 @@ pub fn discard(dir: &Path) {
 
 /// The system's tar reading `archive` from its input, so no path of it is
 /// ever read as anything else.
+#[cfg(target_os = "linux")]
 fn tar(mode: &str, archive: &Path) -> std::io::Result<Command> {
     let mut command = Command::new("tar");
     command.args([mode, "-f", "-", "--", MEMBER]).stdin(File::open(archive)?).stderr(Stdio::null());
@@ -318,9 +474,11 @@ fn tar(mode: &str, archive: &Path) -> std::io::Result<Command> {
 
 /// Writes the archive's `lumen/lumen` to `to`, runnable. It must be one
 /// regular file with something in it: never a link, which is not followed.
-fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
+#[cfg(target_os = "linux")]
+fn unpack(archive: &Path, work: &Path) -> Result<PathBuf, String> {
+    let to = work.join(BINARY);
     let failed = |err: std::io::Error| tr!("Cannot unpack the download: {0}", err);
-    let wrong = || tr!("The download does not hold a Lumen binary: nothing was installed").to_owned();
+    let wrong = not_lumen;
     // The listing's first letter is the entry's kind: `-` a plain file.
     let listing = tar("-tvz", archive).and_then(|mut c| c.output()).map_err(failed)?;
     let lines = String::from_utf8_lossy(&listing.stdout);
@@ -330,7 +488,7 @@ fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
     }
     // To its output, so tar itself creates nothing on the disk.
     let mut child = tar("-xzO", archive).and_then(|mut c| c.stdout(Stdio::piped()).spawn()).map_err(failed)?;
-    let mut file = File::create(to).map_err(failed)?;
+    let mut file = File::create(&to).map_err(failed)?;
     let out = child.stdout.take().expect("the output is piped");
     let copied = std::io::copy(&mut out.take(MAX_BINARY + 1), &mut file);
     if !matches!(copied, Ok(n) if n <= MAX_BINARY) {
@@ -341,7 +499,18 @@ fn unpack(archive: &Path, to: &Path) -> Result<(), String> {
     if !status.success() || size == 0 || size > MAX_BINARY {
         return Err(wrong());
     }
-    file.set_permissions(std::fs::Permissions::from_mode(0o755)).and_then(|()| file.sync_all()).map_err(failed)
+    file.set_permissions(std::fs::Permissions::from_mode(0o755)).and_then(|()| file.sync_all()).map_err(failed)?;
+    Ok(to)
+}
+
+/// The release's Windows file is the binary itself: only an empty one is refused.
+#[cfg(windows)]
+fn unpack(download: &Path, _work: &Path) -> Result<PathBuf, String> {
+    if std::fs::metadata(download).is_ok_and(|meta| meta.len() > 0) { Ok(download.to_path_buf()) } else { Err(not_lumen()) }
+}
+
+fn not_lumen() -> String {
+    tr!("The download does not hold a Lumen binary: nothing was installed").to_owned()
 }
 
 /// Where the update stands, as Setup's button shows it.
@@ -388,7 +557,7 @@ pub struct Updater {
     /// The running binary, the only file an update may replace: when the
     /// installed one is another, a second window or an install put it there,
     /// maybe a newer version than the one staged.
-    running_exe: Option<PathBuf>,
+    running_exe: Option<Running>,
     /// Whether a download has to start before it is offered; off under test,
     /// where the binaries are plain text.
     try_it: bool,
@@ -410,7 +579,12 @@ impl Updater {
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let net: Arc<dyn Net> = if cfg!(test) { Arc::new(NoNet) } else { Arc::new(Https::new()) };
         // Still the binary this window started from, however its path changed since.
-        Self { running_exe: Some("/proc/self/exe".into()), try_it: true, ..Self::with(net, env!("CARGO_PKG_VERSION"), wake) }
+        #[cfg(target_os = "linux")]
+        let exe = PathBuf::from("/proc/self/exe");
+        // Unknown, it names no file and the swap is refused.
+        #[cfg(windows)]
+        let exe = std::env::current_exe().unwrap_or_default();
+        Self { running_exe: Some(runs(exe)), try_it: true, ..Self::with(net, env!("CARGO_PKG_VERSION"), wake) }
     }
 
     pub fn with(net: Arc<dyn Net>, running: &str, wake: impl Fn() + Send + Sync + 'static) -> Self {
@@ -420,12 +594,7 @@ impl Updater {
             running: running.to_owned(),
             running_exe: None,
             try_it: false,
-            open: Box::new(|url| {
-                if cfg!(test) {
-                    return Ok(());
-                }
-                open::that_detached(url).map_err(|err| tr!("Cannot open {0}: {1}", url, err))
-            }),
+            open: Box::new(crate::open_here::open_web_page),
             installs: cfg!(target_arch = "x86_64"),
             status: Status::Idle,
             release: None,
@@ -526,7 +695,7 @@ impl Updater {
     /// Puts the staged binary in place; where it is, to start it.
     pub fn swap(&mut self) -> Option<PathBuf> {
         let staged = self.staged.take()?;
-        let changed = self.running_exe.as_deref().is_some_and(|exe| identity(&staged.installed).is_some_and(|installed| identity(exe) != Some(installed)));
+        let changed = self.running_exe.as_ref().is_some_and(|running| identity(&staged.installed).is_some_and(|installed| running() != Some(installed)));
         let swapped = if changed { Err(tr!("Lumen was changed since this window opened: reopen Lumen to update").to_owned()) } else { staged.swap() };
         match swapped {
             Ok(installed) => {
@@ -553,7 +722,7 @@ impl Updater {
 
     #[cfg(test)]
     pub fn set_running(&mut self, exe: &Path) {
-        self.running_exe = Some(exe.to_path_buf());
+        self.running_exe = Some(runs(exe.to_path_buf()));
     }
 
     #[cfg(test)]
@@ -572,6 +741,7 @@ impl Updater {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::HashMap;
+    #[cfg(target_os = "linux")]
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
@@ -580,7 +750,16 @@ pub(crate) mod tests {
     use super::*;
     use crate::fs::ops::tests::fresh_fixture;
 
+    #[cfg(target_os = "linux")]
     pub(crate) const URL: &str = "https://github.com/Angelbyte96/lumen-explorer/releases/download/v9.0.0/lumen-v9.0.0-linux-x86_64.tar.gz";
+    #[cfg(windows)]
+    pub(crate) const URL: &str = "https://github.com/Angelbyte96/lumen-explorer/releases/download/v9.0.0/lumen-v9.0.0-windows-x86_64.exe";
+
+    /// The name the release gives this system's download.
+    fn asset_name(version: &str) -> String {
+        let platform = if cfg!(windows) { "windows-x86_64.exe" } else { "linux-x86_64.tar.gz" };
+        format!("lumen-v{version}-{platform}")
+    }
 
     /// The network in memory: what each URL answers, and what was asked.
     #[derive(Default)]
@@ -618,19 +797,22 @@ pub(crate) mod tests {
         format!("sha256:{}", Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>())
     }
 
-    /// The API's answer for release `tag`, its Linux file at `url` with `digest`.
+    /// The API's answer for release `tag`, this system's file at `url` with `digest`.
     pub(crate) fn answer(tag: &str, url: &str, digest: Option<&str>, size: usize) -> Vec<u8> {
         let version = tag.trim_start_matches('v');
+        let name = asset_name(version);
         let digest = digest.map_or("null".into(), |d| format!("\"{d}\""));
         format!(
             r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[
             {{"name":"lumen_{version}_amd64.deb","browser_download_url":"https://example.invalid/deb","digest":null,"size":1}},
-            {{"name":"lumen-v{version}-linux-x86_64.tar.gz","browser_download_url":"{url}","digest":{digest},"size":{size}}}]}}"#
+            {{"name":"lumen-v{version}-windows-x86_64-setup.exe","browser_download_url":"https://example.invalid/setup","digest":null,"size":1}},
+            {{"name":"{name}","browser_download_url":"{url}","digest":{digest},"size":{size}}}]}}"#
         )
         .into_bytes()
     }
 
     /// A `.tar.gz` of what `fill` puts in a folder, as the release packs `lumen`.
+    #[cfg(target_os = "linux")]
     pub(crate) fn pack(name: &str, fill: impl FnOnce(&Path)) -> Vec<u8> {
         let dir = fresh_fixture(name);
         std::fs::create_dir_all(dir.join("pack/lumen")).unwrap();
@@ -641,8 +823,16 @@ pub(crate) mod tests {
         std::fs::read(out).unwrap()
     }
 
+    /// What a good release's download holds.
+    #[cfg(target_os = "linux")]
     pub(crate) fn good_archive(name: &str) -> Vec<u8> {
         pack(name, |dir| std::fs::write(dir.join("lumen/lumen"), "new binary").unwrap())
+    }
+
+    /// On Windows the download is the exe itself.
+    #[cfg(windows)]
+    pub(crate) fn good_archive(_name: &str) -> Vec<u8> {
+        b"new binary".to_vec()
     }
 
     /// A network offering 9.0.0 whose download is `archive`, with `digest`.
@@ -653,7 +843,7 @@ pub(crate) mod tests {
     /// An install folder holding the old binary.
     pub(crate) fn install_dir(name: &str) -> PathBuf {
         let dir = fresh_fixture(name);
-        std::fs::write(dir.join("lumen"), "old binary").unwrap();
+        std::fs::write(dir.join(BINARY), "old binary").unwrap();
         dir
     }
 
@@ -669,8 +859,19 @@ pub(crate) mod tests {
 
     /// Nothing was installed: the old binary is whole and alone.
     fn untouched(dir: &Path) {
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"old binary");
-        assert_eq!(entries(dir), ["lumen"], "no temporary file stays");
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"old binary");
+        assert_eq!(entries(dir), [BINARY], "no temporary file stays");
+    }
+
+    /// The new binary took the old one's place; on Windows the old one is set aside.
+    fn replaced(dir: &Path, new: &[u8]) {
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), new);
+        if cfg!(windows) {
+            assert_eq!(entries(dir), ["lumen.exe", "lumen.exe.old"]);
+            assert_eq!(std::fs::read(dir.join("lumen.exe.old")).unwrap(), b"old binary");
+        } else {
+            assert_eq!(entries(dir), [BINARY]);
+        }
     }
 
     fn refused(name: &str, archive: Vec<u8>, digest: Option<&str>) -> String {
@@ -720,15 +921,16 @@ pub(crate) mod tests {
         let net = offering(&archive, Some(&digest(&archive)));
         let mut steps = Vec::new();
         let staged = download(&net, &found(&net), &dir, &mut |step| steps.push(step)).unwrap();
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"old binary", "not yet");
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"old binary", "not yet");
         assert_eq!(std::fs::read(&staged.binary).unwrap(), b"new binary");
+        assert_eq!(staged.binary.file_name().unwrap(), BINARY);
         assert_eq!(staged.binary.parent().unwrap().parent(), Some(dir.as_path()), "beside the installed one");
+        #[cfg(target_os = "linux")]
         assert_eq!(std::fs::metadata(&staged.binary).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(steps.last(), Some(&Step::Installing));
         assert_eq!(steps[steps.len() - 2], Step::Downloading(100));
-        assert_eq!(staged.swap(), Ok(dir.join("lumen")));
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"new binary");
-        assert_eq!(entries(&dir), ["lumen"]);
+        assert_eq!(staged.swap(), Ok(dir.join(BINARY)));
+        replaced(&dir, b"new binary");
     }
 
     #[test]
@@ -746,7 +948,7 @@ pub(crate) mod tests {
         let archive = good_archive("update-uninstalled-pack");
         let net = offering(&archive, Some(&digest(&archive)));
         let staged = download(&net, &found(&net), &dir, &mut |_| {}).unwrap();
-        std::fs::remove_file(dir.join("lumen")).unwrap();
+        std::fs::remove_file(dir.join(BINARY)).unwrap();
         assert!(staged.swap().is_err());
         assert_eq!(entries(&dir), [""; 0]);
     }
@@ -766,12 +968,14 @@ pub(crate) mod tests {
     fn only_the_releases_own_address_is_downloaded() {
         let archive = good_archive("update-host-pack");
         let prefix = "https://github.com/Angelbyte96/lumen-explorer/releases/download/";
+        let name = asset_name("9.0.0");
         for url in [
-            "https://evil.example/lumen-v9.0.0-linux-x86_64.tar.gz".to_owned(),
+            format!("https://evil.example/{name}"),
             URL.replace("https://", "http://"),
             URL.replace("Angelbyte96", "someone"),
-            format!("{prefix}../../../../someone/else/releases/download/v9.0.0/lumen-v9.0.0-linux-x86_64.tar.gz"),
+            format!("{prefix}../../../../someone/else/releases/download/v9.0.0/{name}"),
             format!("{URL}?x=1"),
+            format!("{prefix}v9.0.0/lumen-v9.0.0-windows-x86_64-setup.exe"),
         ] {
             let dir = install_dir("update-host");
             let net = Fake::default().with(LATEST, answer("v9.0.0", &url, Some(&digest(&archive)), archive.len())).with(&url, archive.clone());
@@ -783,11 +987,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_without_a_linux_file_installs_nothing() {
-        let dir = install_dir("update-no-asset");
-        let net = Fake::default().with(LATEST, r#"{"tag_name":"v9.0.0","assets":[]}"#);
-        let err = download(&net, &found(&net), &dir, &mut |_| {}).unwrap_err();
-        assert_eq!(err, "The release has no download for this system");
+    fn a_release_without_this_systems_file_installs_nothing() {
+        let setup_only = r#"{"tag_name":"v9.0.0","assets":[{"name":"lumen-v9.0.0-windows-x86_64-setup.exe","browser_download_url":"x","size":1}]}"#;
+        for answer in [r#"{"tag_name":"v9.0.0","assets":[]}"#, setup_only] {
+            let dir = install_dir("update-no-asset");
+            let net = Fake::default().with(LATEST, answer);
+            let err = download(&net, &found(&net), &dir, &mut |_| {}).unwrap_err();
+            assert_eq!(err, "The release has no download for this system");
+            untouched(&dir);
+        }
+    }
+
+    #[test]
+    fn the_download_is_this_systems_file_never_the_setup() {
+        let dir = install_dir("update-asset-choice");
+        let body = good_archive("update-asset-choice-pack");
+        let net = offering(&body, Some(&digest(&body)));
+        drop(download(&net, &found(&net), &dir, &mut |_| {}).unwrap());
+        assert_eq!(*net.asked.lock().unwrap(), [LATEST, URL]);
         untouched(&dir);
     }
 
@@ -818,6 +1035,14 @@ pub(crate) mod tests {
         untouched(&dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn an_empty_download_is_refused() {
+        let err = refused("update-empty-exe", Vec::new(), Some(&digest(b"")));
+        assert_eq!(err, "The download does not hold a Lumen binary: nothing was installed");
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_regular_non_empty_lumen_lumen_is_taken() {
         let link = |name, to: &'static str| pack(name, move |dir| std::os::unix::fs::symlink(to, dir.join("lumen/lumen")).unwrap());
@@ -851,17 +1076,29 @@ pub(crate) mod tests {
         std::fs::create_dir(dir.join(".lumen-update-999999999")).unwrap();
         std::fs::write(dir.join(".lumen-update-999999999/archive"), "x").unwrap();
         std::fs::create_dir(dir.join(".lumen-update-mine")).unwrap();
-        std::fs::create_dir(dir.join(".lumen-update-1")).unwrap();
+        // Another process that always runs: init, or Windows' System.
+        let live = format!(".lumen-update-{}", if cfg!(windows) { 4 } else { 1 });
+        std::fs::create_dir(dir.join(&live)).unwrap();
         let archive = good_archive("update-stale-pack");
         let net = offering(&archive, Some(&digest(&archive)));
-        download(&net, &found(&net), &dir, &mut |_| {}).unwrap().swap().unwrap();
-        assert_eq!(entries(&dir), [".lumen-update-1", ".lumen-update-mine", "lumen"], "a live process's and others' folders stay");
+        drop(download(&net, &found(&net), &dir, &mut |_| {}).unwrap());
+        assert_eq!(entries(&dir), [live.as_str(), ".lumen-update-mine", BINARY], "a live process's and others' folders stay");
     }
 
     #[test]
     fn the_real_network_speaks_only_https() {
         let err = Https::new().get("http://127.0.0.1:9/").err().expect("refused");
         assert!(err.to_lowercase().contains("https"), "{err}");
+    }
+
+    /// Tells whether this system's TLS and certificates take GitHub's.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn the_real_network_reaches_github() {
+        let mut text = String::new();
+        Https::new().get(LATEST).unwrap().read_to_string(&mut text).unwrap();
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        assert!(answer["tag_name"].as_str().is_some_and(|tag| tag.starts_with('v')), "{text}");
     }
 
     pub(crate) fn updater(net: Fake) -> (Updater, Arc<Fake>) {
@@ -942,9 +1179,9 @@ pub(crate) mod tests {
         updater.check(false);
         assert_eq!(updater.status(), &Status::Ready, "a staged update is not checked away");
         assert_eq!(asked(&net), [LATEST, URL]);
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"old binary");
-        assert_eq!(updater.swap(), Some(dir.join("lumen")));
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"old binary");
+        assert_eq!(updater.swap(), Some(dir.join(BINARY)));
+        replaced(&dir, b"new binary");
         assert_eq!(updater.status(), &Status::Idle);
     }
 
@@ -970,7 +1207,7 @@ pub(crate) mod tests {
         settle(&mut updater);
         updater.download(&dir);
         settle(&mut updater);
-        std::fs::remove_file(dir.join("lumen")).unwrap();
+        std::fs::remove_file(dir.join(BINARY)).unwrap();
         assert_eq!(updater.swap(), None);
         assert_eq!(updater.status(), &available());
         assert!(updater.take_error().unwrap().starts_with("Cannot replace "));
@@ -1016,9 +1253,267 @@ pub(crate) mod tests {
         updater.check(false);
         settle(&mut updater);
         assert_eq!(updater.take_error().as_deref(), Some("Cannot check for updates: no network under test"));
-        assert_eq!(updater.running_exe.as_deref(), Some(Path::new("/proc/self/exe")), "what the swap may replace");
+        let own = if cfg!(windows) { std::env::current_exe().unwrap() } else { PathBuf::from("/proc/self/exe") };
+        let running = updater.running_exe.as_ref().and_then(|running| running());
+        assert!(running.is_some() && running == identity(&own), "what the swap may replace");
     }
 
+    #[test]
+    fn the_page_is_opened_as_lumen_opens_web_pages() {
+        let (mut updater, _) = updater(offering(b"x", None));
+        updater.check(false);
+        settle(&mut updater);
+        crate::open_here::PAGES.take();
+        updater.open_page();
+        assert_eq!(crate::open_here::PAGES.take().0, ["https://github.com/Angelbyte96/lumen-explorer/releases/tag/v9.0.0"]);
+        assert_eq!(updater.take_error(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_download_windows_cannot_run_or_of_another_version_is_not_offered() {
+        // A program of Windows' own, which answers --version with no version.
+        let other = std::fs::read(system32("hostname.exe")).unwrap();
+        for (name, body) in [("update-not-a-program", b"not a program".to_vec()), ("update-other-program", other)] {
+            let dir = install_dir(name);
+            let (mut updater, _) = updater(offering(&body, Some(&digest(&body))));
+            updater.try_it = true;
+            updater.check(false);
+            settle(&mut updater);
+            updater.download(&dir);
+            settle(&mut updater);
+            assert_eq!(updater.error(), Some("Lumen 9.0.0 does not start on this system: nothing was installed"), "{name}");
+            assert_eq!(updater.status(), &Status::Available { version: "9.0.0".into() }, "{name}");
+            untouched(&dir);
+        }
+        assert!(Updater::new(|| {}).try_it);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_download_starts_when_it_answers_its_version() {
+        assert_eq!(START, Duration::from_secs(60), "an antivirus may hold a new exe");
+        let script = fresh_fixture("update-answers").join("says.cmd");
+        std::fs::write(&script, "@echo lumen 9.0.0\r\n").unwrap();
+        assert_eq!(starts(&script, "9.0.0"), Ok(()));
+        assert!(starts(&script, "8.0.0").is_err());
+    }
+
+    #[cfg(windows)]
+    fn system32(name: &str) -> PathBuf {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join(name)
+    }
+
+    /// A program of Windows' own copied to `at` and left waiting for its
+    /// input, with no window; stopped when dropped.
+    #[cfg(windows)]
+    struct Process(std::process::Child);
+
+    #[cfg(windows)]
+    impl Process {
+        fn start(at: &Path) -> Self {
+            use std::os::windows::process::CommandExt;
+            std::fs::copy(system32("findstr.exe"), at).unwrap();
+            let mut command = Command::new(at);
+            command.arg("x").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+            Self(command.spawn().unwrap())
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// `path` held open as an antivirus would: it can be read, not renamed or removed.
+    #[cfg(windows)]
+    fn held(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).unwrap()
+    }
+
+    /// Holds `path` from now, and lets it go after `time` on another thread.
+    #[cfg(windows)]
+    fn held_for(path: &Path, time: Duration) -> std::thread::JoinHandle<()> {
+        let file = held(path);
+        std::thread::spawn(move || {
+            std::thread::sleep(time);
+            drop(file);
+        })
+    }
+
+    /// A staged 9.0.0 in `dir`, whose installed binary is the old one.
+    #[cfg(windows)]
+    fn staged(dir: &Path) -> Staged {
+        let body = b"new binary";
+        let net = offering(body, Some(&digest(body)));
+        download(&net, &found(&net), dir, &mut |_| {}).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_old_name_still_held_is_passed_over() {
+        let dir = install_dir("update-old-held");
+        // Another window still runs the first one set aside; something holds the second.
+        let running = Process::start(&dir.join("lumen.exe.old"));
+        std::fs::write(dir.join("lumen.exe.1.old"), "held").unwrap();
+        let second = held(&dir.join("lumen.exe.1.old"));
+        let first = std::fs::read(dir.join("lumen.exe.old")).unwrap();
+        assert_eq!(staged(&dir).swap(), Ok(dir.join("lumen.exe")));
+        assert_eq!(entries(&dir), ["lumen.exe", "lumen.exe.1.old", "lumen.exe.2.old", "lumen.exe.old"]);
+        assert_eq!(std::fs::read(dir.join("lumen.exe")).unwrap(), b"new binary");
+        assert_eq!(std::fs::read(dir.join("lumen.exe.2.old")).unwrap(), b"old binary");
+        assert_eq!(std::fs::read(dir.join("lumen.exe.old")).unwrap(), first, "the running one is untouched");
+        drop((running, second));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn with_every_old_name_held_nothing_is_installed() {
+        let dir = install_dir("update-old-full");
+        let names = ["lumen.exe.old".to_owned()].into_iter().chain((1..10).map(|n| format!("lumen.exe.{n}.old")));
+        let holds: Vec<File> = names.map(|name| {
+            std::fs::write(dir.join(&name), "held").unwrap();
+            held(&dir.join(name))
+        }).collect();
+        let err = staged(&dir).swap().unwrap_err();
+        assert!(err.starts_with(&format!("Cannot replace {}: ", dir.join("lumen.exe").display())), "{err}");
+        assert_eq!(std::fs::read(dir.join("lumen.exe")).unwrap(), b"old binary");
+        assert_eq!(entries(&dir).len(), 11, "the ten and the installed one: {:?}", entries(&dir));
+        drop(holds);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_binary_held_for_a_moment_is_tried_again() {
+        let dir = install_dir("update-held-moment");
+        let staged = staged(&dir);
+        let let_go = held_for(&staged.binary, Duration::from_millis(300));
+        assert_eq!(staged.swap(), Ok(dir.join("lumen.exe")));
+        let_go.join().unwrap();
+        assert_eq!(std::fs::read(dir.join("lumen.exe")).unwrap(), b"new binary");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_installed_binary_held_for_a_moment_is_tried_again() {
+        let dir = install_dir("update-installed-held");
+        let staged = staged(&dir);
+        let let_go = held_for(&dir.join(BINARY), Duration::from_millis(300));
+        assert_eq!(staged.swap(), Ok(dir.join(BINARY)));
+        let_go.join().unwrap();
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"new binary");
+        assert_eq!(entries(&dir), ["lumen.exe", "lumen.exe.old"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_that_fails_puts_the_old_binary_back() {
+        let dir = install_dir("update-rename-fails");
+        let staged = staged(&dir);
+        let held = held(&staged.binary);
+        let started = std::time::Instant::now();
+        let err = staged.swap().unwrap_err();
+        assert!(started.elapsed() >= Duration::from_millis(900), "tried for about a second: {:?}", started.elapsed());
+        assert!(err.starts_with(&format!("Cannot replace {}: ", dir.join("lumen.exe").display())), "{err}");
+        assert!(!err.contains(".old"), "{err}");
+        assert_eq!(std::fs::read(dir.join("lumen.exe")).unwrap(), b"old binary");
+        assert!(!dir.join("lumen.exe.old").exists());
+        drop(held);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn when_the_old_binary_cannot_come_back_the_error_says_where_it_is() {
+        let dir = install_dir("update-put-back-fails");
+        std::fs::write(dir.join("new"), "new binary").unwrap();
+        let exe = dir.join("lumen.exe");
+        // Nothing can take the installed name once it is free.
+        let err = replace_by(&dir.join("new"), &exe, |from, to| {
+            if to == exe { Err(std::io::Error::other("taken")) } else { std::fs::rename(from, to) }
+        })
+        .unwrap_err();
+        let old = dir.join("lumen.exe.old");
+        assert_eq!(err, format!("Cannot replace {}: taken. The previous Lumen is in {}", exe.display(), old.display()));
+        assert_eq!(std::fs::read(old).unwrap(), b"old binary");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_old_names_are_removed_and_nothing_else() {
+        let dir = install_dir("update-remove-old");
+        let names = ["lumen.exe.old".to_owned()].into_iter().chain((1..10).map(|n| format!("lumen.exe.{n}.old")));
+        names.for_each(|name| std::fs::write(dir.join(name), "old").unwrap());
+        let others = ["lumen.exe", "lumen.exe.0.old", "lumen.exe.10.old", "lumen.exe.old.bak", "notes.old", "unins000.exe"];
+        others[1..].iter().for_each(|name| std::fs::write(dir.join(name), "mine").unwrap());
+        remove_old(&dir, Duration::ZERO);
+        assert_eq!(entries(&dir), others);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_another_window_runs_stays_and_one_let_go_in_time_is_removed() {
+        let dir = install_dir("update-remove-old-held");
+        let running = Process::start(&dir.join("lumen.exe.old"));
+        std::fs::write(dir.join("lumen.exe.1.old"), "closing").unwrap();
+        let let_go = held_for(&dir.join("lumen.exe.1.old"), Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        remove_old(&dir, Duration::from_secs(1));
+        assert!(started.elapsed() >= Duration::from_secs(1), "tried until the end: {:?}", started.elapsed());
+        let_go.join().unwrap();
+        assert_eq!(entries(&dir), ["lumen.exe", "lumen.exe.old"]);
+        drop(running);
+        remove_old(&dir, Duration::from_secs(5));
+        assert_eq!(entries(&dir), ["lumen.exe"]);
+    }
+
+    /// Two windows of the same exe: the second must not touch what the first put there.
+    #[cfg(windows)]
+    #[test]
+    fn of_two_windows_running_the_same_exe_only_the_first_swaps() {
+        let dir = install_dir("updater-two-windows");
+        let exe = dir.join(BINARY);
+        let _window = Process::start(&exe);
+        let old = std::fs::read(&exe).unwrap();
+        let ready = || {
+            let (mut updater, _) = updater(offering(b"new binary", Some(&digest(b"new binary"))));
+            updater.set_running(&exe);
+            updater.check(false);
+            settle(&mut updater);
+            updater.download(&dir);
+            settle(&mut updater);
+            updater
+        };
+        let (mut first, mut second) = (ready(), ready());
+        assert_eq!(first.swap(), Some(exe.clone()));
+        assert_eq!(second.swap(), None);
+        assert_eq!(second.take_error().as_deref(), Some("Lumen was changed since this window opened: reopen Lumen to update"));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new binary");
+        remove_old(&dir, Duration::ZERO);
+        assert_eq!(std::fs::read(dir.join("lumen.exe.old")).unwrap(), old, "still running");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_process_is_alive_until_it_ends() {
+        let dir = fresh_fixture("update-alive");
+        let mut running = Process::start(&dir.join("waits.exe"));
+        let pid = running.0.id();
+        assert!(alive(pid));
+        assert!(alive(4), "one this user may not open: in doubt, alive");
+        running.0.kill().unwrap();
+        running.0.wait().unwrap();
+        // The handle is still open here, so the process can be opened: it ended.
+        assert!(!alive(pid));
+        assert!(!alive(999_999_999));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_download_that_does_not_start_or_is_another_version_is_not_offered() {
         for (name, script, ready) in [
@@ -1069,6 +1564,29 @@ pub(crate) mod tests {
         untouched(&dir);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_binary_swapped_in_after_this_window_started_is_not_taken_for_its_own() {
+        let dir = install_dir("update-own-renamed");
+        // The window runs the installed path itself, which another's swap renames.
+        let mut updater = staged_by(&dir, &dir.join(BINARY), "update-own-renamed-pack");
+        std::fs::rename(dir.join(BINARY), dir.join("lumen.exe.old")).unwrap();
+        std::fs::write(dir.join(BINARY), "newer binary").unwrap();
+        assert_eq!(updater.swap(), None);
+        assert_eq!(updater.take_error().as_deref(), Some("Lumen was changed since this window opened: reopen Lumen to update"));
+        assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"newer binary");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_cannot_tell_which_file_it_runs_replaces_none() {
+        let dir = install_dir("update-own-unknown");
+        let mut updater = staged_by(&dir, &dir.join("gone.exe"), "update-own-unknown-pack");
+        assert_eq!(updater.swap(), None);
+        assert!(updater.take_error().is_some());
+        untouched(&dir);
+    }
+
     /// An updater staged in `dir`, as a window running `running` would be.
     fn staged_by(dir: &Path, running: &Path, pack_name: &str) -> Updater {
         let archive = good_archive(pack_name);
@@ -1085,7 +1603,7 @@ pub(crate) mod tests {
     /// Another window's swap: a new file takes the installed one's place.
     fn replaced_by_another(dir: &Path) {
         std::fs::write(dir.join("other"), "newer binary").unwrap();
-        std::fs::rename(dir.join("other"), dir.join("lumen")).unwrap();
+        std::fs::rename(dir.join("other"), dir.join(BINARY)).unwrap();
     }
 
     #[test]
@@ -1093,8 +1611,8 @@ pub(crate) mod tests {
         const WHY: &str = "Lumen was changed since this window opened: reopen Lumen to update";
         for before_download in [true, false] {
             let dir = install_dir("update-replaced");
-            let running = fresh_fixture("update-replaced-running").join("lumen");
-            std::fs::hard_link(dir.join("lumen"), &running).unwrap();
+            let running = fresh_fixture("update-replaced-running").join(BINARY);
+            std::fs::hard_link(dir.join(BINARY), &running).unwrap();
             if before_download {
                 replaced_by_another(&dir);
             }
@@ -1104,15 +1622,15 @@ pub(crate) mod tests {
             }
             assert_eq!(updater.swap(), None, "before the download: {before_download}");
             assert_eq!(updater.take_error().as_deref(), Some(WHY));
-            assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"newer binary");
-            assert_eq!(entries(&dir), ["lumen"]);
+            assert_eq!(std::fs::read(dir.join(BINARY)).unwrap(), b"newer binary");
+            assert_eq!(entries(&dir), [BINARY]);
         }
         // The window's own binary, still in place, is replaced.
         let dir = install_dir("update-not-replaced");
-        let running = fresh_fixture("update-not-replaced-running").join("lumen");
-        std::fs::hard_link(dir.join("lumen"), &running).unwrap();
+        let running = fresh_fixture("update-not-replaced-running").join(BINARY);
+        std::fs::hard_link(dir.join(BINARY), &running).unwrap();
         let mut updater = staged_by(&dir, &running, "update-not-replaced-pack");
-        assert_eq!(updater.swap(), Some(dir.join("lumen")));
-        assert_eq!(std::fs::read(dir.join("lumen")).unwrap(), b"new binary");
+        assert_eq!(updater.swap(), Some(dir.join(BINARY)));
+        replaced(&dir, b"new binary");
     }
 }

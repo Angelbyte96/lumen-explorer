@@ -125,8 +125,8 @@ pub struct Behavior {
     /// "Display Path Breadcrumbs": after going up, the crumb bar keeps the
     /// subfolders visited below the current folder, dimmed and clickable.
     pub path_breadcrumbs: bool,
-    /// "Check for updates on startup" (Linux only): off, Lumen asks GitHub
-    /// nothing unless Setup's button is pressed.
+    /// "Check for updates on startup": off, Lumen asks GitHub nothing unless
+    /// Setup's button is pressed.
     pub check_updates: bool,
 }
 

@@ -33,7 +33,7 @@ status: current
 
 ## Lo que la actualización de Lumen espera del Release
 
-Las copias instaladas en Linux se actualizan solas desde el último Release ([ADR 0005](../adr/0005-linux-self-update-from-github-releases.md)). No cambies sin más: la etiqueta `vX.Y.Z`; el nombre `lumen-vX.Y.Z-linux-x86_64.tar.gz`; que contenga `lumen/lumen` como archivo regular; que pese menos de 64 MiB; y que el Release no sea borrador ni preliminar. GitHub calcula solo el `digest` de cada archivo.
+Las copias instaladas se actualizan a pedido desde el último Release ([ADR 0005](../adr/0005-linux-self-update-from-github-releases.md), [ADR 0007](../adr/0007-windows-self-update-renames-the-running-exe.md)). No cambies sin más: la etiqueta `vX.Y.Z`; los nombres `lumen-vX.Y.Z-linux-x86_64.tar.gz` y `lumen-vX.Y.Z-windows-x86_64.exe` (el `.exe` suelto, no el instalador); que el primero contenga `lumen/lumen` como archivo regular; que `lumen --version` responda `lumen X.Y.Z`; que cada uno pese menos de 64 MiB; y que el Release no sea borrador ni preliminar. GitHub calcula solo el `digest` de cada archivo.
 
 ## Verificar
 

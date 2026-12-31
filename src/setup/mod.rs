@@ -5,7 +5,7 @@
 
 #[cfg(not(windows))]
 pub mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod update;
 #[cfg(windows)]
 pub mod windows;
@@ -77,7 +77,6 @@ impl Record {
         Some(Self { dir: dir?, version: version.unwrap_or_default() })
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn to_text(&self) -> String {
         format!("dir={}\nversion={}\n", self.dir.display(), self.version)
     }
@@ -86,7 +85,6 @@ impl Record {
         Self::parse(&std::fs::read_to_string(path).ok()?)
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         write_atomic(path, self.to_text().as_bytes())
     }
@@ -119,6 +117,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether Setup offers to check for a newer release: to the installed copy
+/// running itself and to apt's. Where the installer installs, only to its own
+/// install, which an update leaves as the installer made it.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn offers_updates(origin: &Origin, by_installer: bool, has_uninstaller: bool) -> bool {
+    match origin {
+        Origin::Installed { running_it: true, .. } => !by_installer || has_uninstaller,
+        Origin::Package { .. } => !by_installer,
+        _ => false,
+    }
+}
+
 /// What a platform does for Setup. Errors are messages for the screen.
 pub trait System {
     fn origin(&self) -> Origin;
@@ -135,6 +145,11 @@ pub trait System {
     /// [`Self::uninstall`] then only starts it.
     fn has_uninstaller(&self) -> bool {
         false
+    }
+    /// Refreshes the install in `dir` once a new version started in its place:
+    /// all that installing writes, the switches as they are.
+    fn after_update(&self, dir: &Path) -> Result<(), String> {
+        self.install(dir, self.read())
     }
 }
 

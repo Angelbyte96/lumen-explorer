@@ -380,7 +380,7 @@ impl Batch {
 }
 
 /// Who decides the restart into a staged update.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum RestartBy {
     /// Lumen, as soon as nothing runs.
@@ -435,12 +435,12 @@ pub struct LumenApp {
     /// The open menu is a row's (not the folder's): its commands act on the selection.
     context_on_entry: bool,
     /// The check for a newer release and its download.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     updater: crate::setup::update::Updater,
     /// The installed binary to start once this window has closed.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     restart: Option<PathBuf>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     restart_by: RestartBy,
     /// The devices "Send with Tailscale" offers, and the sends under way.
     #[cfg(target_os = "linux")]
@@ -702,14 +702,14 @@ impl LumenApp {
             context_menu: None,
             right_click_again: None,
             context_on_entry: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             updater: crate::setup::update::Updater::new({
                 let ctx = ctx.clone();
                 move || ctx.request_repaint()
             }),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             restart: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             restart_by: RestartBy::default(),
             #[cfg(target_os = "linux")]
             tailscale: crate::tailscale::Tailscale::new({
@@ -899,7 +899,7 @@ impl LumenApp {
     /// Load On Startup says (the last session's tabs, home, or a chosen
     /// folder); `home` stands in for folders that are gone.
     pub fn start(ctx: &egui::Context, start: Start, home: &Path, log: bool, settings: Settings) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let updated = start == Start::Updated;
         let (tabs, active) = match start {
             Start::Folder(path) => (vec![path], 0),
@@ -932,13 +932,19 @@ impl LumenApp {
             .map(|(i, path)| (i != active).then(|| Tab::new(path.clone(), Some(&app.tab), log)))
             .collect();
         app.active = active;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if updated {
                 app.after_update();
             }
+            #[cfg(windows)]
+            if !updated {
+                app.refresh_version();
+            }
             app.check_at_start();
         }
+        #[cfg(windows)]
+        app.remove_old_exes();
         app
     }
 
@@ -1595,22 +1601,29 @@ impl LumenApp {
         }
     }
 
-    /// The shell's items arrived: the menu shows, whole. When the shell
-    /// failed, it shows with Lumen's own items.
+    /// How the shell item running ended, once it did.
     #[cfg(windows)]
-    fn poll_shell_menu(&mut self) {
+    fn poll_shell_run(&mut self) {
         if let Some(run) = &self.shell_run {
             match run.try_recv() {
                 Ok(result) => {
                     self.shell_run = None;
                     if let Err(err) = result {
                         self.tab.view.error = Some(err);
+                        self.hold_restart();
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.shell_run = None,
             }
         }
+    }
+
+    /// The shell's items arrived: the menu shows, whole. When the shell
+    /// failed, it shows with Lumen's own items.
+    #[cfg(windows)]
+    fn poll_shell_menu(&mut self) {
+        self.poll_shell_run();
         // Another menu opened meanwhile (a header's): this one is not shown over it.
         if self.menu_pending.is_some() && self.context_menu.is_some() {
             self.menu_pending = None;
@@ -2156,7 +2169,7 @@ impl LumenApp {
     fn expire_notice(&mut self, now: Instant) -> Option<Duration> {
         let notice = expire(&mut self.notice, &mut self.notice_shown, now);
         // Setup covers the error that called the restart off: its time starts once it shows.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if self.setup.is_some() && matches!(self.restart_by, RestartBy::User { .. }) {
             self.error_shown = None;
             return notice;
@@ -2168,7 +2181,7 @@ impl LumenApp {
     /// A copy or move is already running, or Lumen is about to close into its
     /// new version: says so in the error line.
     fn refuse_when_busy(&mut self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if self.restart.is_some() {
             self.tab.view.error = Some(tr!("Lumen is restarting to finish the update").into());
             return true;
@@ -2618,10 +2631,10 @@ impl LumenApp {
 
     /// The Setup screen alone in the window, and what it asks for.
     fn show_setup(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let working = self.working();
         let Some(screen) = self.setup.as_mut() else { return };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             screen.check = ui::setup_view::UpdateCheck { status: self.updater.status().clone(), working, installs: self.updater.installs, held: matches!(self.restart_by, RestartBy::User { .. }) };
             if let Some(why) = self.updater.take_error() {
@@ -2639,7 +2652,7 @@ impl LumenApp {
     /// What a button of the Setup screen asks for.
     fn setup_event(&mut self, ctx: &egui::Context, event: ui::setup_view::SetupEvent) {
         let Some(screen) = self.setup.as_mut() else { return };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             use ui::setup_view::SetupEvent;
             match event {
@@ -2677,14 +2690,19 @@ impl LumenApp {
 
     /// A copy or a move is running, waits for an answer, or for another app's
     /// list to be pasted; a name is being typed or a question asked. Delete and Trash run within the frame that asks for them.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn working(&self) -> bool {
+        // The shell's menu items copy and delete on the menu's own thread.
+        #[cfg(windows)]
+        if self.shell_run.is_some() {
+            return true;
+        }
         self.job.is_some() || self.batch.is_some() || self.waiting_paste.is_some() || self.rename.is_some() || self.dialog.is_some()
     }
 
     /// A box over the list is open, or the mouse is dragging: the restart would
     /// close over what the user is doing. Setup hides them all.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn in_hand(&self, ctx: &egui::Context) -> bool {
         self.setup.is_none() && (self.options.is_open() || self.layout_box.is_open() || self.path_popup.is_open() || ctx.input(|i| i.pointer.any_down()))
     }
@@ -2692,7 +2710,7 @@ impl LumenApp {
     /// A file operation failed: an update under way no longer restarts by
     /// itself, which would close the window over the error.
     fn hold_restart(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             use crate::setup::update::Status;
             let under_way = matches!(self.updater.status(), Status::Downloading { .. } | Status::Installing | Status::Ready);
@@ -2704,7 +2722,7 @@ impl LumenApp {
 
     /// Once a new version is staged and nothing runs: puts it in place and
     /// closes, to start it on the way out ([`eframe::App::on_exit`]).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn restart_when_free(&mut self, ctx: &egui::Context) {
         // Swapped already: asked again until the window goes.
         if self.restart.is_some() {
@@ -2746,26 +2764,46 @@ impl LumenApp {
         }
     }
 
+    /// Removes, off the UI thread, what swaps set aside beside the installed
+    /// copy: the window just updated holds one while it closes.
+    #[cfg(windows)]
+    fn remove_old_exes(&self) -> Option<std::thread::JoinHandle<()>> {
+        let crate::setup::Origin::Installed { record, running_it: true } = self.system.as_deref()?.origin() else { return None };
+        Some(std::thread::spawn(move || crate::setup::update::remove_old(&record.dir, Duration::from_secs(10))))
+    }
+
+    /// Lumen may have been opened by hand after an update that could not start
+    /// it again: the version its install shows is still the old one.
+    #[cfg(windows)]
+    fn refresh_version(&mut self) {
+        let Some(system) = self.system.as_deref() else { return };
+        let crate::setup::Origin::Installed { record, running_it: true } = system.origin() else { return };
+        if record.version != env!("CARGO_PKG_VERSION")
+            && let Err(err) = system.after_update(&record.dir)
+        {
+            self.tab.error_after_load = Some(err);
+        }
+    }
+
     /// "Check for updates on startup".
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn check_at_start(&mut self) {
-        use crate::setup::Origin;
         if !self.behavior.check_updates {
             return;
         }
         // Only where Setup offers the update the notice would point to.
-        if let Some(Origin::Installed { running_it: true, .. } | Origin::Package { .. }) = self.system.as_deref().map(|system| system.origin()) {
+        if self.system.as_deref().is_some_and(|system| crate::setup::offers_updates(&system.origin(), self.by_installer, system.has_uninstaller())) {
             self.updater.check(true);
         }
     }
 
     /// Started again after an update: the new version refreshes its install
-    /// (menu entry, icons, the record's version), the switches as they are.
-    #[cfg(target_os = "linux")]
+    /// ([`crate::setup::System::after_update`]).
+    #[cfg(any(windows, target_os = "linux"))]
     fn after_update(&mut self) {
         let Some(system) = self.system.as_deref() else { return };
         let crate::setup::Origin::Installed { record, running_it: true } = system.origin() else { return };
-        if let Err(err) = system.install(&record.dir, system.read()) {
+        if let Err(err) = system.after_update(&record.dir) {
             self.tab.error_after_load = Some(err);
         }
         self.notice = Some(tr!("Lumen was updated to {0}", env!("CARGO_PKG_VERSION")));
@@ -2789,7 +2827,7 @@ impl LumenApp {
     /// size (the restored one while maximized), then saves the settings if they changed.
     fn end_frame(&mut self, ctx: &egui::Context) {
         // After everything this frame may have started.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         self.restart_when_free(ctx);
         // The size is kept unzoomed: the window opens before the Font Size's
         // zoom applies, so a zoomed size would grow (or shrink) it on every start.
@@ -3670,7 +3708,7 @@ impl eframe::App for LumenApp {
         self.poll_count();
         #[cfg(target_os = "linux")]
         self.poll_tailscale();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if let Some(version) = self.updater.poll() {
             self.notice = Some(tr!("Lumen {0} is available. Update it from Lumen Setup.", version));
         }
@@ -3726,6 +3764,9 @@ impl eframe::App for LumenApp {
         ui::caption::resize_edges(&ctx);
 
         if self.setup.is_some() {
+            // Its update waits for that item to end.
+            #[cfg(windows)]
+            self.poll_shell_run();
             self.backdrop.pause();
             self.show_setup(&ctx, ui);
             self.end_frame(&ctx);
@@ -4046,7 +4087,7 @@ impl eframe::App for LumenApp {
         {
             eprintln!("[lumen] {why}");
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.updater.cancel();
             // Only now: the new window reads the session just saved.
@@ -4054,29 +4095,59 @@ impl eframe::App for LumenApp {
                 && let Err(err) = start_updated(&binary)
             {
                 eprintln!("[lumen] cannot start {}: {err}", binary.display());
+                #[cfg(windows)]
+                tell_not_started(&err);
             }
         }
     }
 }
 
 /// Starts the updated `binary`, apart from this window and its terminal.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn start_updated(binary: &Path) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut command = Command::new(binary);
-    command.arg(UPDATED).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-    let mut tries = 0;
-    loop {
-        match command.spawn() {
-            // Just written: a program starting meanwhile may still hold it open.
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(10));
+    command.arg(UPDATED).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // No console of its own for a child that writes nowhere.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    // An antivirus may hold a new exe for a while, and the window is already gone.
+    #[cfg(windows)]
+    return crate::setup::update::patiently(Duration::from_secs(10), || command.spawn()).map(drop);
+    #[cfg(target_os = "linux")]
+    {
+        let mut tries = 0;
+        loop {
+            match command.spawn() {
+                // Just written: a program starting meanwhile may still hold it open.
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result.map(drop),
             }
-            result => return result.map(drop),
         }
     }
+}
+
+/// Says that the update is in but Lumen did not open again. The window is gone
+/// and nobody sees a Windows app's stderr, so in a box of the system's.
+#[cfg(windows)]
+fn tell_not_started(err: &std::io::Error) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use windows::core::{HSTRING, w};
+    if cfg!(test) {
+        return;
+    }
+    let text = HSTRING::from(tr!("Lumen was updated, but it could not open again: {0}. Open it from the Start menu.", err));
+    // On its own thread: a quit message left in this one's queue would close it.
+    let shown = std::thread::spawn(move || {
+        // SAFETY: both texts are NUL-terminated and outlive the call; there is no owner window.
+        unsafe { MessageBoxW(None, &text, w!("Lumen"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+    });
+    let _ = shown.join();
 }
 
 /// Frames drawn without the closed menu before what was under it takes a click:
@@ -4135,8 +4206,8 @@ pub fn start(args: &[String]) -> Start {
 }
 
 fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, windows: bool, terminal: bool) -> Start {
-    // Only the Linux update button passes it.
-    if !windows && args.iter().any(|a| a == UPDATED) {
+    // Only the update button passes it.
+    if args.iter().any(|a| a == UPDATED) {
         return Start::Updated;
     }
     let mut folder = args.iter().find(|a| *a != RESTORE && *a != SETUP && !a.starts_with(SELECT)).cloned();

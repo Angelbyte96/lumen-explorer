@@ -4,7 +4,8 @@
 //! as a card under them. What the switches do is the platform's [`System`];
 //! this only shows the machine's state and asks for changes. Where Lumen
 //! comes from its installer the switches are read-only, and Modify and
-//! Install give way to the download page. A window too short for that column
+//! Install give way to the download page, beside the update check for the
+//! installer's own install. A window too short for that column
 //! gets a compact one: a small logo beside the name, smaller gaps, the path
 //! and the buttons in shared rows.
 
@@ -70,21 +71,21 @@ pub enum SetupEvent {
     /// After uninstalling the running copy: close Lumen.
     Close,
     /// The update button: ask GitHub for a newer release.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     CheckForUpdates,
     /// The update button: download the newer release and restart into it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Update,
     /// Show the page to download from: a newer release Setup does not
     /// install, or the releases where Lumen comes from its installer.
     OpenDownloadPage,
     /// The update waits after a failed operation: restart into it now.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     Restart,
 }
 
 /// What the check for updates shows, kept by the app across openings of Setup.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateCheck {
     pub status: crate::setup::update::Status,
@@ -145,10 +146,10 @@ pub struct SetupScreen {
     /// The installer's own uninstaller removes the installed copy.
     has_uninstaller: bool,
     update: Update,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub check: UpdateCheck,
     /// When "up to date" was first drawn: its check draws itself from there.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     checked_at: Option<f64>,
     logo: Option<egui::TextureHandle>,
     /// How much taller than its viewport the last frame's content was.
@@ -180,9 +181,9 @@ impl SetupScreen {
             by_installer: false,
             has_uninstaller,
             update: Update::Idle,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             check: UpdateCheck::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             checked_at: None,
             logo: None,
             #[cfg(test)]
@@ -259,7 +260,7 @@ impl SetupScreen {
     }
 
     /// The folder of the installed copy, when it is the one running.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn installed_dir(&self) -> Option<PathBuf> {
         match &self.origin {
             Origin::Installed { record, running_it: true } => Some(record.dir.clone()),
@@ -274,7 +275,7 @@ impl SetupScreen {
 
     pub fn handle(&mut self, system: &dyn System, event: SetupEvent) -> Option<Outcome> {
         match event {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             // The app runs these: here the last failure just leaves the screen.
             SetupEvent::CheckForUpdates | SetupEvent::Update | SetupEvent::Restart => self.note = None,
             SetupEvent::OpenDownloadPage => self.note = None,
@@ -566,7 +567,7 @@ impl SetupScreen {
 
     /// "Check for updates", and what it leads to: the update itself where
     /// Setup `installs` it, else the release's page.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     fn check_state(&mut self, ui: &egui::Ui, installs: bool) -> Check {
         use crate::setup::update::Status;
         let now = ui.input(|i| i.time);
@@ -595,6 +596,70 @@ impl SetupScreen {
         Check { label, glyph, event, available }
     }
 
+    /// The update check, where Setup offers one. apt owns its files: there a
+    /// newer version is only pointed at.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn update_check(&mut self, ui: &egui::Ui) -> Option<Check> {
+        if !crate::setup::offers_updates(&self.origin, self.by_installer, self.has_uninstaller) {
+            return None;
+        }
+        let installs = self.check.installs && !matches!(self.origin, Origin::Package { .. });
+        Some(self.check_state(ui, installs))
+    }
+
+    /// Where the installer installs: its page, and for its own install the
+    /// update check; `compact`, side by side.
+    fn installer_actions(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
+        let mut event = None;
+        #[cfg(any(windows, target_os = "linux"))]
+        let check = self.update_check(ui);
+        #[cfg(any(windows, target_os = "linux"))]
+        let updates = check.is_some();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let updates = false;
+        ui.label(match self.origin {
+            Origin::NotInstalled { .. } => tr!("On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it."),
+            _ if updates => tr!("To change these switches, run its installer again."),
+            _ => tr!("To update Lumen or change these switches, run its installer again."),
+        });
+        ui.add_space(if compact { 2.0 } else { 6.0 });
+        let page = tr!("Open the download page");
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(line) = check.as_ref().and_then(|check| check.available.as_deref()) {
+            ui.label(line);
+        }
+        // Where Setup cannot install the version found, the page's button is the one.
+        #[cfg(any(windows, target_os = "linux"))]
+        let check = check.filter(|check| check.event != Some(SetupEvent::OpenDownloadPage));
+        // Side by side, past the column when the longest labels need it: stacked,
+        // the screen would not fit its window. Stacked only if the window cannot.
+        #[cfg(any(windows, target_os = "linux"))]
+        let width = check
+            .as_ref()
+            .filter(|_| compact)
+            .map(|check| pill_width(ui, &check.label, &usual_check_labels()) + 4.0 + ui.spacing().item_spacing.x * 2.0 + pill_width(ui, page, &[]))
+            .filter(|width| *width <= ui.clip_rect().width());
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let width: Option<f32> = None;
+        let mut buttons = |ui: &mut egui::Ui| {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(check) = &check {
+                if pill(ui, &check.label, &usual_check_labels(), check.glyph, check.event.is_some()) {
+                    event = check.event;
+                }
+                ui.add_space(4.0);
+            }
+            if pill(ui, page, &[], Glyph::Download, true) {
+                event = Some(SetupEvent::OpenDownloadPage);
+            }
+        };
+        match width {
+            Some(width) => drop(ui.allocate_ui_with_layout(egui::vec2(width, PILL_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), buttons)),
+            None => buttons(ui),
+        }
+        event
+    }
+
     /// Modify or Install, and the update check; `compact`, side by side.
     fn changes(&mut self, ui: &mut egui::Ui, compact: bool) -> Option<SetupEvent> {
         let mut event = None;
@@ -608,23 +673,16 @@ impl SetupScreen {
             }
             _ => None,
         };
-        // Whether a newer version is installed here; apt owns its files,
-        // so there it is only pointed at.
-        #[cfg(target_os = "linux")]
-        let check = match &self.origin {
-            Origin::Installed { running_it: true, .. } => Some(self.check.installs),
-            Origin::Package { .. } => Some(false),
-            _ => None,
-        }
-        .map(|installs| self.check_state(ui, installs));
+        #[cfg(any(windows, target_os = "linux"))]
+        let check = self.update_check(ui);
         let width = compact.then(|| {
             let pill = over.as_deref().map(|over| pill_width(ui, over, &update_labels(over)));
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             let pill = pill.or_else(|| check.as_ref().map(|check| pill_width(ui, &check.label, &usual_check_labels())));
             big_width(ui, label) + pill.map_or(0.0, |pill| pill + 4.0 + ui.spacing().item_spacing.x)
         });
         // Over the shared row, where it has no room beside its button.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if compact && let Some(line) = check.as_ref().and_then(|check| check.available.as_deref()) {
             ui.label(line);
         }
@@ -639,7 +697,7 @@ impl SetupScreen {
                     self.press_update(now);
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Some(check) = &check {
                 ui.add_space(4.0);
                 if !compact && let Some(line) = &check.available {
@@ -666,16 +724,8 @@ impl SetupScreen {
             };
             return event;
         }
-        if self.by_installer {
-            ui.label(match self.origin {
-                Origin::NotInstalled { .. } => tr!("On Windows, Lumen is installed with its installer: download the file ending in -setup.exe and run it."),
-                _ => tr!("To update Lumen or change these switches, run its installer again."),
-            });
-            ui.add_space(if compact { 2.0 } else { 6.0 });
-            if pill(ui, tr!("Open the download page"), &[], Glyph::Download, true) {
-                event = Some(SetupEvent::OpenDownloadPage);
-            }
-        } else if let Some(e) = self.changes(ui, compact) {
+        let asked = if self.by_installer { self.installer_actions(ui, compact) } else { self.changes(ui, compact) };
+        if let Some(e) = asked {
             event = Some(e);
         }
         ui.add_space(if compact { 2.0 } else { 6.0 });
@@ -964,13 +1014,13 @@ fn update_labels(idle: &str) -> [&str; 3] {
 }
 
 /// The check button's usual labels.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn usual_check_labels() -> [&'static str; 4] {
     [tr!("Check for updates"), tr!("Checking…"), tr!("Lumen is up to date"), tr!("Installing…")]
 }
 
 /// The check button as it stands.
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 struct Check {
     label: String,
     glyph: Glyph,
@@ -2290,7 +2340,7 @@ mod tests {
     /// Every state of the screen, named, with the texts it must show.
     fn every_state() -> Vec<(String, SetupScreen, Vec<String>)> {
         let notes = [None, Some(Note::Done("Changes applied.".into())), Some(Note::Failed(LONG_FAILURE.into()))];
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let checks = {
             use crate::setup::update::Status;
             let check = |status, installs, working, held| UpdateCheck { status, working, installs, held };
@@ -2300,9 +2350,12 @@ mod tests {
                 (check(available.clone(), true, false, false), tr!("Update to v{0}", "9.0.0")),
                 (check(available, false, false, false), tr!("Lumen {0} is available.", "9.0.0")),
                 (check(Status::Ready, true, true, false), tr!("Waiting for file operations to finish…").to_owned()),
+                (check(Status::Downloading { percent: 100 }, true, false, false), tr!("Downloading… {0}%", 100)),
+                (check(Status::Ready, true, false, true), tr!("Restart to update").to_owned()),
+                (check(Status::UpToDate, true, false, false), tr!("Lumen is up to date").to_owned()),
             ]
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let checks = [((), String::new())];
         // The machine, by_installer, the installer's uninstaller.
         let mut machines = Vec::new();
@@ -2327,7 +2380,8 @@ mod tests {
                     _ => installed(kind == "installed, running it", Switches::INSTALL),
                 }
             };
-            let checked = !by_installer && matches!(kind, "apt" | "installed, running it");
+            // Where the installer installs, only its own install is offered updates.
+            let checked = if by_installer { kind == "installed, running it" && uninstaller } else { matches!(kind, "apt" | "installed, running it") };
             for (i, (check, checked_text)) in checks.iter().take(if checked { checks.len() } else { 1 }).enumerate() {
                 // apt's files are apt's: it never offers to install one.
                 if kind == "apt" && i == 1 {
@@ -2341,11 +2395,11 @@ mod tests {
                         let mut screen = SetupScreen::open(&fake).by_installer(by_installer);
                         screen.note = note.clone();
                         screen.asking_uninstall = asking;
-                        #[cfg(target_os = "linux")]
+                        #[cfg(any(windows, target_os = "linux"))]
                         {
                             screen.check = check.clone();
                         }
-                        #[cfg(not(target_os = "linux"))]
+                        #[cfg(not(any(windows, target_os = "linux")))]
                         let _ = check;
                         let mut shown: Vec<String> = vec!["LUMEN".into()];
                         if let Some(Note::Done(text) | Note::Failed(text)) = note {
@@ -2354,13 +2408,16 @@ mod tests {
                         if !(by_installer && kind == "not installed") {
                             shown.extend([tr!("Desktop shortcut:"), tr!("Set as default:"), tr!("Right-click entries:"), tr!("Add to PATH:")].map(String::from));
                         }
+                        if checked && cfg!(any(windows, target_os = "linux")) {
+                            shown.push(checked_text.clone());
+                        }
                         if by_installer {
                             shown.push(tr!("Open the download page").into());
+                            if checked {
+                                shown.push(tr!("To change these switches, run its installer again.").into());
+                            }
                         } else {
                             shown.push(if kind == "not installed" { tr!("Install") } else { tr!("Modify") }.into());
-                            if checked && cfg!(target_os = "linux") {
-                                shown.push(checked_text.clone());
-                            }
                             if kind == "installed, another copy" {
                                 shown.push(tr!("Install this copy (v{0}) over v{1}", env!("CARGO_PKG_VERSION"), "0.6.0"));
                             }
@@ -2560,7 +2617,7 @@ mod tests {
         assert!(text_rect(&shapes, "LUMEN").top() >= view.top(), "scrolled back to the top, and it stays there");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     mod update {
         use super::*;
         use crate::setup::update::Status;
@@ -2650,6 +2707,89 @@ mod tests {
             screen.handle(&fake, SetupEvent::CheckForUpdates);
             assert_eq!(screen.note(), None);
             assert!(fake.calls.borrow().is_empty(), "the machine is not touched");
+        }
+
+        const CHANGE: &str = "To change these switches, run its installer again.";
+
+        #[test]
+        fn by_installer_only_its_own_running_install_is_offered_updates() {
+            for (running_it, uninstaller) in [(true, true), (true, false), (false, true), (false, false)] {
+                let fake = Fake { uninstaller, ..installed(running_it, Switches::INSTALL) };
+                let mut screen = SetupScreen::open(&fake).by_installer(true);
+                screen.check = check(Status::Idle);
+                let offered = running_it && uninstaller;
+                let case = format!("running it: {running_it}, uninstaller: {uninstaller}");
+                assert_eq!(shows(&mut screen, "Check for updates"), offered, "{case}");
+                assert_eq!(shows(&mut screen, CHANGE), offered, "{case}");
+                assert_eq!(shows(&mut screen, BY_INSTALLER_INSTALLED), !offered, "{case}");
+                assert!(shows(&mut screen, "Open the download page"), "{case}");
+                assert!(!shows(&mut screen, "Modify"), "{case}");
+            }
+            let mut screen = SetupScreen::open(&not_installed_fake()).by_installer(true);
+            assert!(!shows(&mut screen, "Check for updates") && shows(&mut screen, BY_INSTALLER_MISSING));
+        }
+
+        #[test]
+        fn by_installer_the_update_button_and_the_download_page_ask_for_their_own() {
+            let fake = Fake { uninstaller: true, ..installed(true, Switches::INSTALL) };
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            screen.check = check(Status::Idle);
+            assert_eq!(click_on(&mut screen, "Check for updates"), Some(SetupEvent::CheckForUpdates));
+            assert_eq!(click_on(&mut screen, "Open the download page"), Some(SetupEvent::OpenDownloadPage));
+            screen.check = check(available());
+            assert_eq!(click_on(&mut screen, "Update to v9.0.0"), Some(SetupEvent::Update));
+            assert_eq!(click_on(&mut screen, "Open the download page"), Some(SetupEvent::OpenDownloadPage));
+            screen.check = UpdateCheck { status: Status::Ready, working: true, installs: true, held: true };
+            assert_eq!(click_on(&mut screen, "Restart to update"), Some(SetupEvent::Restart));
+            assert_eq!(screen.installed_dir(), Some(PathBuf::from("/home/me/.local/share/lumen")));
+        }
+
+        /// S21: the fit test sees only the window; a row too narrow would squeeze a button.
+        #[test]
+        fn by_installer_the_two_buttons_hold_their_labels_and_never_overlap() {
+            for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Es] {
+                crate::i18n::set(lang);
+                for size in WINDOWS {
+                    for (status, held, label) in [
+                        (Status::Idle, false, tr!("Check for updates").to_owned()),
+                        (available(), false, tr!("Update to v{0}", "9.0.0")),
+                        (Status::Ready, false, tr!("Waiting for file operations to finish…").to_owned()),
+                        (Status::Ready, true, tr!("Restart to update").to_owned()),
+                    ] {
+                        let fake = Fake { uninstaller: true, ..installed(true, Switches::INSTALL) };
+                        let mut screen = SetupScreen::open(&fake).by_installer(true);
+                        screen.check = UpdateCheck { status, working: true, installs: true, held };
+                        let ctx = app_context();
+                        window(&ctx, &mut screen, size, Vec::new());
+                        let (_, shapes) = window(&ctx, &mut screen, size, Vec::new());
+                        let pills: Vec<egui::Rect> = shapes
+                            .iter()
+                            .filter_map(|c| match &c.shape {
+                                egui::epaint::Shape::Rect(r) if (r.rect.height() - PILL_HEIGHT).abs() < 0.5 => Some(r.rect),
+                                _ => None,
+                            })
+                            .collect();
+                        let case = format!("{lang:?} {size:?} {label}: {pills:?}");
+                        assert_eq!(pills.len(), 2, "{case}");
+                        assert!(!pills[0].intersects(pills[1]), "{case}");
+                        for text in [label.as_str(), tr!("Open the download page")] {
+                            let text = text_rect(&shapes, text);
+                            assert!(pills.iter().any(|pill| pill.contains_rect(text)), "{case}: {text:?}");
+                        }
+                    }
+                }
+            }
+            crate::i18n::set(crate::i18n::Lang::En);
+        }
+
+        #[test]
+        fn by_installer_a_version_setup_cannot_install_is_named_over_the_one_download_button() {
+            let fake = Fake { uninstaller: true, ..installed(true, Switches::INSTALL) };
+            let mut screen = SetupScreen::open(&fake).by_installer(true);
+            screen.check = UpdateCheck { status: available(), working: false, installs: false, held: false };
+            let shown = texts(&mut screen);
+            assert!(has_line(&shown, "Lumen 9.0.0 is available.") && !shown.contains("Update to"), "{shown}");
+            assert_eq!(shown.split('|').filter(|line| *line == "Open the download page").count(), 1, "{shown}");
         }
     }
 }

@@ -61,7 +61,7 @@ enum Opt {
     ReverseScroll,
     CharKey,
     Startup,
-    /// Linux only: one look for a newer release at start.
+    /// One look for a newer release at start.
     CheckUpdates,
     NewTab,
     CompactPaths,
@@ -489,7 +489,6 @@ fn listed(prefs: &Prefs, search: &str, windows: bool) -> Vec<Opt> {
         .chain(BEHAVIOR.iter())
         .copied()
         .filter(|opt| *opt != Opt::SystemFiles || windows)
-        .filter(|opt| *opt != Opt::CheckUpdates || !windows)
         .filter(|opt| words.iter().all(|w| opt.label().to_lowercase().contains(w) || opt.aliases().iter().any(|a| a.contains(w))))
         .collect()
 }
@@ -2563,7 +2562,7 @@ mod tests {
     }
 
     #[test]
-    fn check_for_updates_on_startup_is_off_by_default_and_flips_and_resets_but_not_on_windows() {
+    fn check_for_updates_on_startup_is_off_by_default_and_flips_and_resets_on_windows_too() {
         const ROW: &str = "Check for updates on startup";
         const ABOUT: &str = "Asks GitHub once when Lumen starts whether there is a newer version.";
         assert!(!Behavior::default().check_updates, "off by default");
@@ -2575,7 +2574,7 @@ mod tests {
             let mut windows = Window::on(Behavior::default(), true);
             windows.step(vec![Event::Text(search.into())]);
             let rows = windows.step(vec![]);
-            assert!(!painted(&rows, ROW), "{search}: Linux only");
+            assert!(painted(&rows, ROW), "{search}: on Windows");
         }
         let mut window = Window::opened(Behavior::default());
         window.step(vec![Event::Text("for updates".into())]);
