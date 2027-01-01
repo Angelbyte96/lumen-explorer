@@ -146,4 +146,19 @@ Check 'So are the exes an update replaced and its cut download' (-not (Get-Child
 Check 'So are its record and its entry' ((-not (Test-Path $record)) -and ((@(Apps-Entries)).Count -eq 0))
 Check "PATH comes back ($(User-Path))" ((User-Path) -eq $seed)
 
+# A file of the user's in use, named almost like a replaced exe, is not a Lumen
+# that is open. Taken for one, the uninstaller would wait, ask, and with the
+# question suppressed cancel: a failing exit code and everything still there.
+Install-Silent 'guards-mine-install.log'
+$mine = "$app\lumen.exe.mine.old"
+Set-Content $mine 'the user''s'
+$held = [IO.File]::Open($mine, 'Open', 'Read', 'None')
+try {
+  $code = Try-Uninstall 'guards-mine.log'
+  Start-Sleep 2
+} finally { $held.Close() }
+Check "A user's own file in use does not stop the uninstall (exit code $code)" (($code -eq 0) -and -not (Test-Path $exe))
+Check 'That file stays' (Test-Path $mine)
+Remove-Item -Recurse -Force $app -ErrorAction Ignore
+
 Finish-Report
