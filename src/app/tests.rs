@@ -4587,6 +4587,21 @@ fn a_failed_save_says_so_once() {
 }
 
 #[test]
+fn a_newer_versions_settings_survive_a_save_and_a_close() {
+    let (ctx, _, dir) = app_in("app-config-unknown");
+    let path = dir.join("config");
+    std::fs::write(&path, "future_key = on\n").unwrap();
+    let mut app = LumenApp::with_config(&ctx, dir, false, crate::config::open(Some(path.clone())));
+    app.handle_action(&ctx, Action::ToggleHidden);
+    app.save_settings(false);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("show_hidden = true\n") && saved.ends_with("future_key = on\n"), "{saved}");
+    app.save_settings(true);
+    let closed = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(closed.matches("future_key = on\n").count(), 1, "{closed}");
+}
+
+#[test]
 fn two_windows_keep_each_others_bookmarks() {
     let (ctx, _, dir) = app_in("app-config-two");
     let path = dir.join("cfg/lumen/config");

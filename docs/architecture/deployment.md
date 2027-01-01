@@ -32,7 +32,7 @@ flowchart TB
         subgraph jl["Job linux ubuntu-24.04"]
             rl["test + build release"] --> rl2["test-deb.sh, build-deb.sh"] --> rl3[".deb y .tar.gz"]
         end
-        pub["Job publish<br/>gh release create"]
+        pub["Job publish<br/>SHA256SUMS, gh release create"]
         t0 --> jw
         t0 --> jl
         jw --> pub
@@ -54,7 +54,7 @@ flowchart TB
 | Windows UI check | `windows-latest` (`.github/workflows/windows-ui-check.yml`) | solo ejecución manual | Artefacto `windows-ui-check` (capturas y memoria); ver [local-setup.md](../operations/local-setup.md) | ninguno |
 | Windows installer check | `windows-latest` (`.github/workflows/windows-installer-check.yml`) | solo ejecución manual | Construye el instalador con ISCC y lo prueba; artefactos `windows-installer-check`, `lumen-windows-setup` y `lumen-defender-control`; no publica nada | ninguno |
 | Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
-| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los cuatro archivos | ninguno |
+| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los cuatro archivos y `SHA256SUMS` | ninguno |
 | Equipo de quien compila | máquina local | `cargo run`, `scripts/install-desktop.sh` | binario local; ver [local-setup.md](../operations/local-setup.md) | — |
 
 ## Artefactos de distribución
@@ -76,7 +76,7 @@ Ningún archivo se firma: SignPath Foundation rechazó la solicitud para Windows
 2. Cada job `windows` y `linux` ejecuta `scripts/check-release-tag.sh` (el tag debe ser `v` + la versión de `Cargo.toml`) y `scripts/check-annotated-tag.sh` (el tag debe ser anotado). Un fallo detiene el job sin publicar.
 3. Cada job ejecuta `cargo test --locked` y `cargo build --release --locked`.
 4. El job `linux` ejecuta `scripts/test-deb.sh`, construye el `.deb` y empaqueta el `.tar.gz`.
-5. El job `publish` (`needs: [windows, linux]`, solo si el evento es `push` de un tag) descarga ambos artefactos y ejecuta `gh release create ... --generate-notes --verify-tag` con `permissions: contents: write`; es el único job con permiso de escritura.
+5. El job `publish` (`needs: [windows, linux]`, solo si el evento es `push` de un tag) descarga ambos artefactos, escribe `SHA256SUMS` con el SHA-256 de cada archivo y ejecuta `gh release create ... --generate-notes --verify-tag` con `permissions: contents: write`; es el único job con permiso de escritura.
 
 Ver el procedimiento operativo y la reversión en [deploy-and-rollback.md](../operations/deploy-and-rollback.md).
 

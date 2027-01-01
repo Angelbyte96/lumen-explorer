@@ -134,7 +134,7 @@ Las palabras de `CharKey`, `NewTab`, `InspectorLayout` y `Language` se comparan 
 
 ## Reglas del archivo
 
-- **Tolerancia**: una línea sin `=`, una clave desconocida o un valor inválido se ignoran (el campo conserva su valor por defecto); una marca de orden de bytes UTF-8 al inicio se salta; bytes que no son UTF-8 solo estropean su propia línea (`Config::parse`, `Config::load`).
+- **Tolerancia**: una línea sin `=`, una clave desconocida o un valor inválido se ignoran (el campo conserva su valor por defecto); una marca de orden de bytes UTF-8 al inicio se salta; bytes que no son UTF-8 solo estropean su propia línea (`Config::parse`, `Config::load`). Las líneas con clave desconocida se vuelven a escribir al guardar, con los valores que tengan en el disco en ese momento y los espacios normalizados (`Config::unknown`, `Config::merge`).
 - **Claves repetibles** (`bookmark`, `tab`, `visited`, `folder_view`, `custom_font`, `custom_inspector_font`): cada línea suma; el resto, la última gana.
 - **Cabecera**: la primera línea que escribe Lumen es el comentario `# Lumen settings, written by Lumen. Edit them while Lumen is closed.` (`Config::to_text`).
 - **Una sola línea por valor**: los valores que son rutas o nombres de familia deben caber en una línea y no empezar ni acabar con espacios; los que no, no se escriben (`one_line`, `one_line_value`).
