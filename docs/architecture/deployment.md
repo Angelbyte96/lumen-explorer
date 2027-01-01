@@ -54,7 +54,7 @@ flowchart TB
 | Windows UI check | `windows-latest` (`.github/workflows/windows-ui-check.yml`) | solo ejecución manual | Artefacto `windows-ui-check` (capturas y memoria); ver [local-setup.md](../operations/local-setup.md) | ninguno |
 | Windows installer check | `windows-latest` (`.github/workflows/windows-installer-check.yml`) | solo ejecución manual | Construye el instalador con ISCC y lo prueba; artefactos `windows-installer-check`, `lumen-windows-setup` y `lumen-defender-control`; no publica nada | ninguno |
 | Release (ejecución manual) | `windows-latest` y `ubuntu-24.04` (`.github/workflows/release.yml`) | `workflow_dispatch` | Artefactos `release-windows` y `release-linux`; no publica nada | ninguno |
-| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los cuatro archivos | ninguno |
+| Release (tag) | igual, más `ubuntu-latest` para `publish` | push de un tag `v*` | GitHub Release público con los cuatro archivos y `SHA256SUMS` | ninguno |
 | Equipo de quien compila | máquina local | `cargo run`, `scripts/install-desktop.sh` | binario local; ver [local-setup.md](../operations/local-setup.md) | — |
 
 ## Artefactos de distribución

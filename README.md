@@ -253,8 +253,10 @@ On Windows:
 - Settings are saved in `%APPDATA%\lumen\config`. A settings file left by
   Lumen 0.1 in `%USERPROFILE%\.config\lumen\config` is moved there the first
   time; if it cannot be moved, Lumen keeps using it where it is.
-- Settings that this version does not know, such as a newer Lumen's, stay in
-  the file when Lumen saves it (after v0.32.0; older versions drop them).
+
+On Windows and Linux, settings that this version does not know, such as a newer
+Lumen's, stay in the settings file when Lumen saves it (after v0.32.0; older
+versions drop them).
 
 ## Releases
 
