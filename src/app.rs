@@ -442,6 +442,12 @@ pub struct LumenApp {
     restart: Option<PathBuf>,
     #[cfg(any(windows, target_os = "linux"))]
     restart_by: RestartBy,
+    /// Where closing leaves the new version it started, for [`see_it_open`].
+    #[cfg(any(windows, target_os = "linux"))]
+    opened: Opened,
+    /// When the last send ended well: the restart lets that be read.
+    #[cfg(target_os = "linux")]
+    sent_at: Option<Instant>,
     /// The devices "Send with Tailscale" offers, and the sends under way.
     #[cfg(target_os = "linux")]
     tailscale: crate::tailscale::Tailscale,
@@ -711,6 +717,10 @@ impl LumenApp {
             restart: None,
             #[cfg(any(windows, target_os = "linux"))]
             restart_by: RestartBy::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            opened: Opened::default(),
+            #[cfg(target_os = "linux")]
+            sent_at: None,
             #[cfg(target_os = "linux")]
             tailscale: crate::tailscale::Tailscale::new({
                 let ctx = ctx.clone();
@@ -899,11 +909,21 @@ impl LumenApp {
     /// Load On Startup says (the last session's tabs, home, or a chosen
     /// folder); `home` stands in for folders that are gone.
     pub fn start(ctx: &egui::Context, start: Start, home: &Path, log: bool, settings: Settings) -> Self {
+        // A test must not read what is installed on the machine.
+        Self::start_on(ctx, start, home, log, settings, |record_file| if cfg!(test) { None } else { real_system(record_file) })
+    }
+
+    /// [`Self::start`] on the machine `system` gives for the install record's file.
+    fn start_on(ctx: &egui::Context, start: Start, home: &Path, log: bool, settings: Settings, system: impl FnOnce(Option<PathBuf>) -> Option<Box<dyn crate::setup::System>>) -> Self {
         #[cfg(any(windows, target_os = "linux"))]
-        let updated = start == Start::Updated;
+        let (updated, failed) = match &start {
+            Start::Updated => (true, None),
+            Start::UpdateFailed(why) => (false, Some(why.clone())),
+            _ => (false, None),
+        };
         let (tabs, active) = match start {
             Start::Folder(path) => (vec![path], 0),
-            Start::Updated => restore_tabs(&settings.config.tabs, settings.config.active_tab, home),
+            Start::Updated | Start::UpdateFailed(_) => restore_tabs(&settings.config.tabs, settings.config.active_tab, home),
             Start::Restore => match &settings.config.behavior.startup {
                 Startup::LastSession => restore_tabs(&settings.config.tabs, settings.config.active_tab, home),
                 Startup::Home => (vec![home.to_path_buf()], 0),
@@ -915,15 +935,15 @@ impl LumenApp {
         let record_file = settings.path.as_deref().and_then(crate::setup::record_path);
         let mut app = Self::with_config(ctx, tabs[active].clone(), log, settings);
         // Only here, never in `new`, and not under test: a test must not
-        // crawl the machine or read what is installed on it.
+        // crawl the machine.
         if !cfg!(test) {
             app.path_popup = PathPopup::with_quick_jump(Box::new(start_index));
-            app.system = real_system(record_file);
-            app.setup_row = app.setup_opens();
-            let origin = app.system.as_deref().map(|system| system.origin());
-            if origin.is_some_and(|origin| opens_setup_at_start(first_start, &origin, !cfg!(debug_assertions))) {
-                app.open_setup();
-            }
+        }
+        app.system = system(record_file);
+        app.setup_row = app.setup_opens();
+        let origin = app.system.as_deref().map(|system| system.origin());
+        if origin.is_some_and(|origin| opens_setup_at_start(first_start, &origin, !cfg!(debug_assertions))) {
+            app.open_setup();
         }
         // The others list when they are first shown (see `select_tab`).
         app.tabs = tabs
@@ -936,6 +956,9 @@ impl LumenApp {
         {
             if updated {
                 app.after_update();
+            }
+            if let Some(why) = failed {
+                app.after_failed_update(&why);
             }
             #[cfg(windows)]
             if !updated {
@@ -1660,8 +1683,19 @@ impl LumenApp {
         }
         while let Some((device, result)) = self.tailscale.poll_sent() {
             match result {
-                Ok(()) => self.notice = Some(tr!("Sent to {0}", device.name)),
-                Err(err) => self.tab.view.error = Some(tr!("Cannot send to {0}: {1}", device.name, err)),
+                Ok(()) => {
+                    let sent = tr!("Sent to {0}", device.name);
+                    // It covers the notice.
+                    if let Some(screen) = &mut self.setup {
+                        screen.tell(sent.clone());
+                    }
+                    self.notice = Some(sent);
+                    self.sent_at = Some(Instant::now());
+                }
+                Err(err) => {
+                    self.tab.view.error = Some(tr!("Cannot send to {0}: {1}", device.name, err));
+                    self.hold_restart();
+                }
             }
         }
     }
@@ -2689,13 +2723,24 @@ impl LumenApp {
         }
     }
 
-    /// A copy or a move is running, waits for an answer, or for another app's
-    /// list to be pasted; a name is being typed or a question asked. Delete and Trash run within the frame that asks for them.
+    /// How long what a send just said still has to be read.
+    #[cfg(target_os = "linux")]
+    fn sent_to_read(&self) -> Option<Duration> {
+        NOTICE_TIME.checked_sub(self.sent_at?.elapsed()).filter(|left| !left.is_zero())
+    }
+
+    /// A copy, a move or a send is running, or its end still to be read; one
+    /// waits for an answer, or for another app's list to be pasted; a name is
+    /// being typed or a question asked. Delete and Trash run within the frame that asks for them.
     #[cfg(any(windows, target_os = "linux"))]
     fn working(&self) -> bool {
         // The shell's menu items copy and delete on the menu's own thread.
         #[cfg(windows)]
         if self.shell_run.is_some() {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if !self.tailscale.sending().is_empty() || self.sent_to_read().is_some() {
             return true;
         }
         self.job.is_some() || self.batch.is_some() || self.waiting_paste.is_some() || self.rename.is_some() || self.dialog.is_some()
@@ -2746,6 +2791,11 @@ impl LumenApp {
             return;
         }
         if self.working() || self.in_hand(ctx) {
+            // Nothing else may wake the window once that has been read.
+            #[cfg(target_os = "linux")]
+            if let Some(left) = self.sent_to_read() {
+                ctx.request_repaint_after(left);
+            }
             return;
         }
         match self.updater.swap() {
@@ -2766,11 +2816,11 @@ impl LumenApp {
     }
 
     /// Removes, off the UI thread, what swaps set aside beside the installed
-    /// copy: the window just updated holds one while it closes.
+    /// copy: the Lumen just updated holds one until it has seen this one open.
     #[cfg(windows)]
     fn remove_old_exes(&self) -> Option<std::thread::JoinHandle<()>> {
         let crate::setup::Origin::Installed { record, running_it: true } = self.system.as_deref()?.origin() else { return None };
-        Some(std::thread::spawn(move || crate::setup::update::remove_old(&record.dir, Duration::from_secs(10))))
+        Some(std::thread::spawn(move || crate::setup::update::remove_old(&record.dir, SEEN_OPEN * 2)))
     }
 
     /// Lumen may have been opened by hand after an update that could not start
@@ -2808,6 +2858,21 @@ impl LumenApp {
             self.tab.error_after_load = Some(err);
         }
         self.notice = Some(tr!("Lumen was updated to {0}", env!("CARGO_PKG_VERSION")));
+    }
+
+    /// Started again because the new version could not open, for `why`: the
+    /// install is this version's again, whatever that one wrote, and it is told.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn after_failed_update(&mut self, why: &str) {
+        self.after_update();
+        self.notice = None;
+        self.tab.error_after_load = Some(tr!("The new version could not open ({0}): this is the previous one, back in its place", why));
+    }
+
+    /// Where closing leaves the new version it starts.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn tell_opened(&mut self, opened: Opened) {
+        self.opened = opened;
     }
 
     fn finish_setup(&mut self, ctx: &egui::Context, outcome: ui::setup_view::Outcome) {
@@ -4092,23 +4157,86 @@ impl eframe::App for LumenApp {
         {
             self.updater.cancel();
             // Only now: the new window reads the session just saved.
-            if let Some(binary) = self.restart.take()
-                && let Err(err) = start_updated(&binary)
-            {
-                eprintln!("[lumen] cannot start {}: {err}", binary.display());
-                #[cfg(windows)]
-                tell_not_started(&err);
+            if let Some(binary) = self.restart.take() {
+                let previous = self.updater.take_previous();
+                match start_again(&binary, UPDATED) {
+                    Ok(child) => *self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(NewVersion { child, binary, previous }),
+                    Err(err) => go_back(&binary, previous, &err.to_string()),
+                }
             }
         }
     }
 }
 
-/// Starts the updated `binary`, apart from this window and its terminal.
+/// How long a new version is watched: one that cannot open ends well before.
 #[cfg(any(windows, target_os = "linux"))]
-fn start_updated(binary: &Path) -> std::io::Result<()> {
+pub const SEEN_OPEN: Duration = Duration::from_secs(10);
+
+/// The new version an update started, and the one it replaced.
+#[cfg(any(windows, target_os = "linux"))]
+pub struct NewVersion {
+    child: std::process::Child,
+    binary: PathBuf,
+    previous: Option<crate::setup::update::Previous>,
+}
+
+/// Where a closing window leaves the new version for [`see_it_open`].
+#[cfg(any(windows, target_os = "linux"))]
+pub type Opened = std::sync::Arc<std::sync::Mutex<Option<NewVersion>>>;
+
+/// After an update, with this window gone: a new version that ends badly in
+/// its first seconds (no graphics, a crash) gives its place back to this one,
+/// which opens again and says so. One closed by the user ends well. `time` is
+/// [`SEEN_OPEN`] but in tests.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn see_it_open(opened: &Opened, time: Duration) {
+    let new = opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(NewVersion { mut child, binary, previous }) = new else { return };
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() && !ended_from_outside(status) => return go_back(&binary, previous, &status.to_string()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            _ => return,
+        }
+    }
+}
+
+/// Whether someone ended the program, as a logout or `kill` does: no fault of
+/// its own. Windows gives no way to tell.
+#[cfg(any(windows, target_os = "linux"))]
+fn ended_from_outside(status: std::process::ExitStatus) -> bool {
+    #[cfg(target_os = "linux")]
+    return std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|signal| [libc::SIGTERM, libc::SIGKILL, libc::SIGINT, libc::SIGHUP].contains(&signal));
+    #[cfg(windows)]
+    {
+        let _ = status;
+        false
+    }
+}
+
+/// The new version at `binary` could not open, for `why`: starts the
+/// `previous` one in its place, which tells it on the screen.
+#[cfg(any(windows, target_os = "linux"))]
+fn go_back(binary: &Path, previous: Option<crate::setup::update::Previous>, why: &str) {
+    eprintln!("[lumen] cannot start {}: {why}", binary.display());
+    let back = match previous {
+        Some(previous) => previous.put_back().and_then(|()| start_again(binary, &format!("{UPDATE_FAILED}{why}")).map(drop).map_err(|err| err.to_string())),
+        None => Err(why.to_owned()),
+    };
+    if let Err(err) = back {
+        eprintln!("[lumen] the previous version is not back: {err}");
+        #[cfg(windows)]
+        tell_not_started(&err);
+    }
+}
+
+/// Starts `binary` with `flag`, apart from this window and its terminal.
+#[cfg(any(windows, target_os = "linux"))]
+fn start_again(binary: &Path, flag: &str) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(binary);
-    command.arg(UPDATED).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.arg(flag).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "linux")]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     // No console of its own for a child that writes nowhere.
@@ -4116,7 +4244,7 @@ fn start_updated(binary: &Path) -> std::io::Result<()> {
     std::os::windows::process::CommandExt::creation_flags(&mut command, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     // An antivirus may hold a new exe for a while, and the window is already gone.
     #[cfg(windows)]
-    return crate::setup::update::patiently(Duration::from_secs(10), || command.spawn()).map(drop);
+    return crate::setup::update::patiently(Duration::from_secs(10), || command.spawn());
     #[cfg(target_os = "linux")]
     {
         let mut tries = 0;
@@ -4127,22 +4255,23 @@ fn start_updated(binary: &Path) -> std::io::Result<()> {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                result => return result.map(drop),
+                result => return result,
             }
         }
     }
 }
 
-/// Says that the update is in but Lumen did not open again. The window is gone
+/// Says that no Lumen opened again after an update, be it the new version or
+/// the previous one that is installed now. The window is gone
 /// and nobody sees a Windows app's stderr, so in a box of the system's.
 #[cfg(windows)]
-fn tell_not_started(err: &std::io::Error) {
+fn tell_not_started(err: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
     use windows::core::{HSTRING, w};
     if cfg!(test) {
         return;
     }
-    let text = HSTRING::from(tr!("Lumen was updated, but it could not open again: {0}. Open it from the Start menu.", err));
+    let text = HSTRING::from(tr!("Lumen could not open again after the update: {0}. Open it from the Start menu.", err));
     // On its own thread: a quit message left in this one's queue would close it.
     let shown = std::thread::spawn(move || {
         // SAFETY: both texts are NUL-terminated and outlive the call; there is no owner window.
@@ -4194,6 +4323,8 @@ pub enum Start {
     Restore,
     /// The restart after an update: those tabs, whatever Load On Startup says.
     Updated,
+    /// The same after an update that could not open, and why it could not.
+    UpdateFailed(String),
 }
 
 /// From the command line (without the program name): a folder argument
@@ -4211,6 +4342,10 @@ fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, wind
     if args.iter().any(|a| a == UPDATED) {
         return Start::Updated;
     }
+    // Only an update that had to be undone passes it.
+    if let Some(why) = args.iter().find_map(|a| a.strip_prefix(UPDATE_FAILED)) {
+        return Start::UpdateFailed(why.to_owned());
+    }
     let mut folder = args.iter().find(|a| *a != RESTORE && *a != SETUP && !a.starts_with(SELECT)).cloned();
     // The shell runs `lumen.exe "C:\"` for a drive, and \" is read as a quote,
     // not the end of the argument. No Windows name holds one: it was the \.
@@ -4227,6 +4362,10 @@ fn start_from(args: &[String], cwd: Option<PathBuf>, home: Option<PathBuf>, wind
 
 /// The flag Lumen starts itself again with after an update.
 const UPDATED: &str = "--updated";
+
+/// The flag, before the reason, it starts the previous version with when the
+/// new one could not open.
+const UPDATE_FAILED: &str = "--update-failed=";
 
 /// The flag the desktop entry passes.
 const RESTORE: &str = "--restore";

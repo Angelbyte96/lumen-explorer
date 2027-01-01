@@ -106,10 +106,18 @@ Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
-; What the update button left: the exes it replaced (OLD_EXES below), and the
-; folder of a download a crash cut short.
+; What the update button left: the exes it replaced (the names ReplacedExe
+; gives below), and the folder of a download a crash cut short.
 Type: files; Name: "{app}\lumen.exe.old"
-Type: files; Name: "{app}\lumen.exe.?.old"
+Type: files; Name: "{app}\lumen.exe.1.old"
+Type: files; Name: "{app}\lumen.exe.2.old"
+Type: files; Name: "{app}\lumen.exe.3.old"
+Type: files; Name: "{app}\lumen.exe.4.old"
+Type: files; Name: "{app}\lumen.exe.5.old"
+Type: files; Name: "{app}\lumen.exe.6.old"
+Type: files; Name: "{app}\lumen.exe.7.old"
+Type: files; Name: "{app}\lumen.exe.8.old"
+Type: files; Name: "{app}\lumen.exe.9.old"
 Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
 
 [Icons]
@@ -126,7 +134,15 @@ Filename: "{app}\lumen.exe"; Description: "{cm:LaunchProgram,Lumen}"; Flags: now
 ; settings (config, tabs, bookmarks) are never touched.
 Type: files; Name: "{app}\lumen.exe"
 Type: files; Name: "{app}\lumen.exe.old"
-Type: files; Name: "{app}\lumen.exe.?.old"
+Type: files; Name: "{app}\lumen.exe.1.old"
+Type: files; Name: "{app}\lumen.exe.2.old"
+Type: files; Name: "{app}\lumen.exe.3.old"
+Type: files; Name: "{app}\lumen.exe.4.old"
+Type: files; Name: "{app}\lumen.exe.5.old"
+Type: files; Name: "{app}\lumen.exe.6.old"
+Type: files; Name: "{app}\lumen.exe.7.old"
+Type: files; Name: "{app}\lumen.exe.8.old"
+Type: files; Name: "{app}\lumen.exe.9.old"
 Type: filesandordirs; Name: "{app}\.lumen-update-*-*"
 Type: files; Name: "{app}\LICENSE"
 ; Only when empty: the user's own files in there stay, and so does the folder.
@@ -135,9 +151,6 @@ Type: dirifempty; Name: "{app}"
 [Code]
 const
   BINARY = 'lumen.exe';
-  // The exes the update button replaced (src/setup/update.rs): a window opened
-  // before the update still runs from one.
-  OLD_EXES = 'lumen.exe*.old';
   VERSION = '{#AppVersion}';
   ENVIRONMENT = 'Environment';
   CLASSES = 'Software\Classes';
@@ -183,6 +196,17 @@ function SetFileAttributes(FileName: String; Attributes: LongWord): Integer;
 function AppExe: String;
 begin
   Result := ExpandConstant('{app}\' + BINARY);
+end;
+
+// The N-th exe the update button replaced, 0 to 9, and no other file: the names
+// of old_names() in src/setup/update.rs. A window opened before the update still
+// runs from one.
+function ReplacedExe(const N: Integer): String;
+begin
+  if N = 0 then
+    Result := AppExe + '.old'
+  else
+    Result := AppExe + '.' + IntToStr(N) + '.old';
 end;
 
 function DesktopLink: String;
@@ -779,16 +803,11 @@ end;
 // CloseApplications only looks at the files this installer writes: an old Lumen
 // that runs from its own folder has to be closed too, or its exe stays.
 procedure RegisterExtraCloseApplicationsResources;
-var Found: TFindRec;
+var N: Integer;
 begin
-  if FindFirst(ExpandConstant('{app}\') + OLD_EXES, Found) then
-  try
-    repeat
-      RegisterExtraCloseApplicationsResource(False, ExpandConstant('{app}\') + Found.Name);
-    until not FindNext(Found);
-  finally
-    FindClose(Found);
-  end;
+  for N := 0 to 9 do
+    if FileExists(ReplacedExe(N)) then
+      RegisterExtraCloseApplicationsResource(False, ReplacedExe(N));
   if (WasDir <> '') and FileExists(WasDir + '\' + BINARY) then
     RegisterExtraCloseApplicationsResource(False, WasDir + '\' + BINARY);
   if FileExists(LegacyDir + '\' + BINARY) then
@@ -868,17 +887,12 @@ end;
 
 // Whether a Lumen runs from the install folder, one from before an update too.
 function LumenRuns: Boolean;
-var Found: TFindRec;
+var N: Integer;
 begin
   Result := Runs(AppExe);
-  if (not Result) and FindFirst(ExpandConstant('{app}\') + OLD_EXES, Found) then
-  try
-    repeat
-      Result := Runs(ExpandConstant('{app}\') + Found.Name);
-    until Result or not FindNext(Found);
-  finally
-    FindClose(Found);
-  end;
+  for N := 0 to 9 do
+    if not Result then
+      Result := Runs(ReplacedExe(N));
 end;
 
 // Waits for Lumen to close, and asks for it when it does not. Windows does not

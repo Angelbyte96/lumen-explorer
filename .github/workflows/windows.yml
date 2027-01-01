@@ -24,6 +24,42 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test
         run: cargo test --locked
+      # Ignored by cargo test: it needs GitHub. No continue-on-error, which would
+      # also hide a TLS or certificate defect of Lumen.
+      - name: Test against the real GitHub
+        shell: pwsh
+        run: |
+          $test = 'setup::update::tests::the_real_network_reaches_github'
+          # LATEST in src/setup/update.rs.
+          $url = 'https://api.github.com/repos/Angelbyte96/lumen-explorer/releases/latest'
+
+          function Test-Passes {
+            cargo test --locked --bin lumen -- --ignored --exact --show-output $test | Tee-Object -Variable lines | Out-Host
+            $passed = $LASTEXITCODE -eq 0
+            # A renamed test matches nothing, and cargo calls that a success.
+            if (-not ($lines -match '^running 1 test$')) { throw "$test did not run" }
+            $passed
+          }
+
+          function GitHub-Answers {
+            foreach ($try in 1..3) {
+              if ($try -gt 1) { Start-Sleep 20 }
+              curl.exe --fail --silent --show-error --max-time 30 --output NUL $url
+              if ($LASTEXITCODE -eq 0) { return $true }
+            }
+            $false
+          }
+
+          if (Test-Passes) { exit 0 }
+          # Out of reach: no fault of Lumen's. A refusal, as its 403 for shared
+          # runners, passes the test: it was reached.
+          if (-not (GitHub-Answers)) {
+            "::warning::GitHub did not answer curl either, so $test was not checked"
+            exit 0
+          }
+          # A hiccup may have hit the test alone: once more.
+          if (-not (Test-Passes)) { throw "GitHub answers curl, but $test fails" }
+          exit 0
       - name: Build release
         if: github.event_name != 'pull_request'
         run: cargo build --release --locked

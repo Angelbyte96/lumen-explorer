@@ -114,18 +114,24 @@ sequenceDiagram
     U->>G: GET del .tar.gz, o del .exe en Windows (hilo aparte)
     U->>U: SHA-256, tar (Linux), preparar el binario, comprobar que arranca (--version)
     U-->>A: Ready
-    A->>A: esperar a que no haya copias ni movimientos
+    A->>A: esperar a que no haya copias, movimientos ni envios por Tailscale
     A->>U: swap (renombrar sobre el instalado; en Windows, antes el instalado pasa a .old)
     A->>A: cerrar y guardar la sesion
     A->>N: lumen --updated
     N->>N: after_update: install con los interruptores actuales; en Windows, solo la version anotada
+    A->>A: ya sin ventana, mirar al nuevo hasta 10 s
+    Note over A,N: si no arranca o termina mal, reponer el anterior y abrirlo con --update-failed
 ```
 
-En Windows, si el `.exe` nuevo no puede ocupar su sitio, el anterior vuelve a su nombre; si ni eso se puede, el error dice dónde quedó. Cada arranque de la copia instalada borra los `.old` que ya nadie ejecuta. Si un antivirus retiene el `.exe` nuevo, Lumen intenta arrancarlo durante unos 10 s; si no puede, lo dice en un cuadro de Windows, y abrirlo a mano anota igual la versión nueva.
+El Lumen que se cierra mira al nuevo desde `see_it_open` (`src/app.rs`), cuando `run_native` ya volvió y su ventana no existe. Si el nuevo termina con error, `Previous::put_back` repone el binario anterior, salvo que Lumen se haya desinstalado o cambiado otra vez, y ese vuelve a abrir la sesión y dice por qué. Si tampoco se puede reponer, en Windows lo dice un cuadro; en Linux, solo stderr.
+
+En Windows, si el `.exe` nuevo no puede ocupar su sitio, el anterior vuelve a su nombre; si ni eso se puede, el error dice dónde quedó. Cada arranque de la copia instalada borra los `.old` que ya nadie ejecuta. Si un antivirus retiene el `.exe` nuevo, Lumen intenta arrancarlo durante unos 10 s; si no puede, vuelve el anterior. Abrir a mano la versión nueva la anota igual.
+
+Si el binario descargado no sirve, el mensaje distingue si no arranca, si no responde a tiempo o si dice ser otra versión.
 
 Cualquier fallo de la actualización deja el binario como estaba, borra lo descargado, se muestra como nota en Setup y el botón vuelve a poder pulsarse.
 
-Si lo que falla es una operación con archivos mientras la actualización está en marcha, el reinicio automático se anula (`LumenApp::hold_restart`): el error se muestra como siempre, un aviso dice que la actualización espera en Lumen Setup y el botón pasa a «Restart to update», que sigue esperando a que no quede trabajo. Una pegada que espera la lista de otra aplicación también cuenta como trabajo.
+Si lo que falla es una operación con archivos mientras la actualización está en marcha, el reinicio automático se anula (`LumenApp::hold_restart`): el error se muestra como siempre, un aviso dice que la actualización espera en Lumen Setup y el botón pasa a «Restart to update», que sigue esperando a que no quede trabajo. Una pegada que espera la lista de otra aplicación también cuenta como trabajo, y en Linux un envío por Tailscale: si sale bien, el reinicio espera además a que se lea «Sent to …»; si falla, se anula.
 
 ## Modificar los interruptores (Linux)
 

@@ -447,6 +447,7 @@ impl System for Windows {
         } else {
             super::remove_file(&exe).map_err(|err| tr!("Cannot remove {0}: {1}", exe.display(), err))?;
         }
+        super::update::sweep(&record.dir, std::time::Duration::from_secs(1));
         // Only when empty: the folder may hold the user's own files.
         let _ = std::fs::remove_dir(&record.dir);
         Ok(())
@@ -1252,6 +1253,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(home.join(r"AppData\Roaming\lumen\config")).unwrap(), "bookmarks");
         assert_eq!(win.origin(), Origin::NotInstalled { default_dir: home.join(r"AppData\Local\Lumen") });
         assert!(home.join(r"Downloads\lumen.exe").is_file(), "the download stays");
+    }
+
+    #[test]
+    fn uninstall_takes_the_folder_with_what_a_download_left_in_it() {
+        let win = system("setup-windows-uninstall-download", r"Downloads\lumen.exe");
+        let dir = win.home.join("Apps");
+        win.install(&dir, Switches::default()).unwrap();
+        // Another window's, still running as far as this one knows.
+        let left = dir.join(format!(".lumen-update-{}-7", std::process::id()));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("download"), "half").unwrap();
+        win.uninstall().unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

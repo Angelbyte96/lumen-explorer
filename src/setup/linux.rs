@@ -374,6 +374,7 @@ impl System for Linux {
         for file in files {
             super::remove_file(&file).map_err(|err| tr!("Cannot remove {0}: {1}", file.display(), err))?;
         }
+        super::update::sweep(&record.dir, std::time::Duration::from_secs(1));
         // Only when empty: the folder may hold the user's own files.
         let _ = std::fs::remove_dir(&record.dir);
         self.refresh();
@@ -897,6 +898,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(home.join(".config/lumen/config")).unwrap(), "bookmarks");
         assert_eq!(linux.origin(), Origin::NotInstalled { default_dir: home.join(".local/share/lumen") });
         assert!(home.join("Downloads/lumen").is_file(), "the download stays");
+    }
+
+    #[test]
+    fn uninstall_takes_the_folder_with_what_a_download_left_in_it() {
+        let (linux, home) = system("setup-linux-uninstall-download", "Downloads/lumen");
+        let dir = home.join("Apps");
+        linux.install(&dir, Switches::default()).unwrap();
+        // Another window's, still running as far as this one knows.
+        let left = dir.join(format!(".lumen-update-{}-7", std::process::id()));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("download"), "half").unwrap();
+        linux.uninstall().unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

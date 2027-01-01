@@ -99,11 +99,18 @@ fn main() -> eframe::Result {
 
     let wayland = cfg!(target_os = "linux") && on_wayland(|name| std::env::var(name).ok());
     let options = eframe::NativeOptions { viewport: viewport(&settings.config, wayland), ..Default::default() };
-    eframe::run_native(
+    #[cfg(any(windows, target_os = "linux"))]
+    let (opened, shared) = {
+        let opened = app::Opened::default();
+        (opened.clone(), opened)
+    };
+    let ended = eframe::run_native(
         "Lumen",
         options,
         Box::new(move |cc| {
             let mut app = app::LumenApp::start(&cc.egui_ctx, start, &home, log, settings);
+            #[cfg(any(windows, target_os = "linux"))]
+            app.tell_opened(shared);
             if wayland {
                 app.fit_screen_at_start();
             }
@@ -115,7 +122,11 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    // The window is gone: after an update, this process sees the new one open.
+    #[cfg(any(windows, target_os = "linux"))]
+    app::see_it_open(&opened, app::SEEN_OPEN);
+    ended
 }
 
 /// The window as it opens: the size and state it was closed with.
