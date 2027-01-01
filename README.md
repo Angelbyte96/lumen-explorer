@@ -162,6 +162,11 @@ To install a release:
 
   From then on Lumen is in the app menu.
 
+Releases after v0.32.0 also carry `SHA256SUMS`. With it beside your download,
+`sha256sum --check --ignore-missing SHA256SUMS` on Linux, or comparing it with
+`Get-FileHash <file>` in PowerShell, shows whether the file arrived whole. It
+comes from the same place as the files, so it is not a signature.
+
 On Linux, Install never replaces another `lumen` already in the chosen folder:
 it asks for another folder instead. Only Lumen's own install there is replaced,
 by a newer one.
@@ -248,6 +253,8 @@ On Windows:
 - Settings are saved in `%APPDATA%\lumen\config`. A settings file left by
   Lumen 0.1 in `%USERPROFILE%\.config\lumen\config` is moved there the first
   time; if it cannot be moved, Lumen keeps using it where it is.
+- Settings that this version does not know, such as a newer Lumen's, stay in
+  the file when Lumen saves it (after v0.32.0; older versions drop them).
 
 ## Releases
 
@@ -262,8 +269,8 @@ git push origin v0.1.0
 
 The "Release" workflow tests on Windows and Ubuntu, builds
 `lumen-v0.1.0-windows-x86_64-setup.exe`, `lumen-v0.1.0-windows-x86_64.exe`,
-`lumen_0.1.0_amd64.deb` and `lumen-v0.1.0-linux-x86_64.tar.gz`, and creates the
-GitHub Release with them, a link to the code signing policy and notes generated
+`lumen_0.1.0_amd64.deb` and `lumen-v0.1.0-linux-x86_64.tar.gz`, lists their
+SHA-256 in `SHA256SUMS`, and creates the GitHub Release with them, a link to the code signing policy and notes generated
 from the commits.
 A tag that does not match `Cargo.toml`, or that is not annotated, fails without
 publishing anything (`scripts/check-release-tag.sh` and

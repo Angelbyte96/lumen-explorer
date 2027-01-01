@@ -32,7 +32,7 @@ flowchart TB
         subgraph jl["Job linux ubuntu-24.04"]
             rl["test + build release"] --> rl2["test-deb.sh, build-deb.sh"] --> rl3[".deb y .tar.gz"]
         end
-        pub["Job publish<br/>gh release create"]
+        pub["Job publish<br/>SHA256SUMS, gh release create"]
         t0 --> jw
         t0 --> jl
         jw --> pub
@@ -76,7 +76,7 @@ Ningún archivo se firma: SignPath Foundation rechazó la solicitud para Windows
 2. Cada job `windows` y `linux` ejecuta `scripts/check-release-tag.sh` (el tag debe ser `v` + la versión de `Cargo.toml`) y `scripts/check-annotated-tag.sh` (el tag debe ser anotado). Un fallo detiene el job sin publicar.
 3. Cada job ejecuta `cargo test --locked` y `cargo build --release --locked`.
 4. El job `linux` ejecuta `scripts/test-deb.sh`, construye el `.deb` y empaqueta el `.tar.gz`.
-5. El job `publish` (`needs: [windows, linux]`, solo si el evento es `push` de un tag) descarga ambos artefactos y ejecuta `gh release create ... --generate-notes --verify-tag` con `permissions: contents: write`; es el único job con permiso de escritura.
+5. El job `publish` (`needs: [windows, linux]`, solo si el evento es `push` de un tag) descarga ambos artefactos, escribe `SHA256SUMS` con el SHA-256 de cada archivo y ejecuta `gh release create ... --generate-notes --verify-tag` con `permissions: contents: write`; es el único job con permiso de escritura.
 
 Ver el procedimiento operativo y la reversión en [deploy-and-rollback.md](../operations/deploy-and-rollback.md).
 
