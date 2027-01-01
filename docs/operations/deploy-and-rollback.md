@@ -62,9 +62,9 @@ Para quien ya instaló una versión mala:
 
 Los ajustes sobreviven a una desinstalación ([config.md](config.md)). Al volver a una versión anterior, las claves que esa versión no conoce se conservan solo si es posterior a v0.32.0; v0.32.0 y las anteriores las borran al guardar. Lumen no se actualiza sin que la persona lo pida, y solo ofrece versiones mayores que la propia: revertir es siempre una acción de la persona usuaria, y una versión mala se arregla publicando la siguiente, que el botón «Check for updates» ya ofrece. En Linux, la versión anterior se puede instalar encima con «Install this copy over».
 
-> Inferred: `Config::parse` ignora las claves que no conoce, así que una versión anterior abre los ajustes de una posterior; pero `Config::to_text` solo escribe las claves que conoce, por lo que al guardar descartaría las nuevas. Conviene confirmarlo antes de recomendar la reversión entre versiones lejanas.
+> Inferred: una clave conocida con un valor que la versión anterior no entiende (por ejemplo, un esquema de color nuevo) vuelve a su valor por defecto y se pierde al guardar. Conviene probarlo antes de recomendar la reversión entre versiones lejanas.
 
 ## Open questions
 
 - ¿Se puede o se quiere retirar (borrar o marcar como pre-lanzamiento) un Release publicado en GitHub? Las fuentes solo dicen que el tag nunca se mueve: TBD (owner: Angelbyte96).
-- ¿Se publicarán sumas de verificación o firmas de los archivos Linux? Hoy no se publican (`README.md`: "Code signing policy"): TBD (owner: Angelbyte96).
+- ¿Se publicarán firmas de los archivos Linux? Hoy solo se publican sus sumas, en `SHA256SUMS` (`README.md`: "Code signing policy"): TBD (owner: Angelbyte96).
