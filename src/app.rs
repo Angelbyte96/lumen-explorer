@@ -976,6 +976,7 @@ impl LumenApp {
             schemes: self.schemes,
             behavior: self.behavior.clone(),
             appearance: self.appearance.clone(),
+            unknown: self.saved.unknown.clone(),
         }
     }
 

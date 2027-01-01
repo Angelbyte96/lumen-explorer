@@ -2,6 +2,7 @@
 //! `%APPDATA%\lumen\config` on Windows):
 //! one `key = value` per line, readable and editable by hand.
 //! Unknown keys and broken lines are ignored, so a bad edit never stops Lumen.
+//! Unknown keys are written back on save: they may be a newer Lumen's.
 
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,9 @@ pub struct Config {
     /// The Options window's appearance options: scale, spacing, corners,
     /// animations and tooltips.
     pub appearance: Appearance,
+    /// The file's lines whose key this version does not know, in their order:
+    /// going back to an older Lumen keeps the newer one's settings.
+    pub unknown: Vec<String>,
 }
 
 impl Default for Config {
@@ -73,6 +77,7 @@ impl Default for Config {
             schemes: Schemes::default(),
             behavior: Behavior::default(),
             appearance: Appearance::default(),
+            unknown: Vec::new(),
         }
     }
 }
@@ -134,7 +139,12 @@ impl Config {
                 "custom_inspector_font" if !value.is_empty() => push_family(&mut config.appearance.custom_inspector_fonts, value),
                 "inspector_font_size" => config.appearance.inspector_font_size = parse_range(value, INSPECTOR_FONT_SIZES).unwrap_or(config.appearance.inspector_font_size),
                 "inspector_layout" => config.appearance.inspector_layout = InspectorLayout::from_key(value).unwrap_or(config.appearance.inspector_layout),
-                _ => {}
+                // Keys of older versions, no longer used: dropped on the next save.
+                "layout" | "list_zoom" => {}
+                // Known, but empty.
+                "bookmark" | "tab" | "custom_font" | "custom_inspector_font" => {}
+                key if key.is_empty() || key.starts_with('#') => {}
+                key => config.unknown.push(format!("{key} = {value}")),
             }
         }
         config.folder_views = FolderViews::from_rules(rules);
@@ -286,6 +296,9 @@ impl Config {
                 let direction = if sort.descending { "desc" } else { "asc" };
                 text += &format!("folder_view = {scope} {} {} {direction} {path}\n", rule.look.view.percent(), column_name(sort.column));
             }
+        }
+        for line in &self.unknown {
+            text += &format!("{line}\n");
         }
         text
     }
@@ -753,6 +766,7 @@ mod tests {
                 inspector_font_size: 15,
                 inspector_layout: InspectorLayout::Vertical,
             },
+            unknown: Vec::new(),
         }
     }
 
@@ -961,7 +975,7 @@ preview = true
 bookmark =
 ";
         let config = Config::parse(text);
-        assert_eq!(config, Config { preview: true, ..Config::default() });
+        assert_eq!(config, Config { preview: true, unknown: vec!["window_maximized = true".into()], ..Config::default() });
         assert_eq!(Config::parse("window = 100x2000").window, None, "below the window minimum");
         assert_eq!(Config::parse("window = 800x600").window, Some([800.0, 600.0]));
         assert!(!Config::parse("window = 800x600\nsidebar = false\n").maximized, "a file from before the key: not maximized");
@@ -988,9 +1002,10 @@ bookmark =
 
     #[test]
     fn an_older_file_without_a_view_opens_details_and_its_row_zoom_is_ignored() {
-        let c = Config::parse("sort = size desc\nsidebar = false\nlist_zoom = 3\nbookmark = /srv\n");
+        let c = Config::parse("sort = size desc\nsidebar = false\nlist_zoom = 3\nlayout = icons\nbookmark = /srv\n");
         assert_eq!((c.view, c.sidebar, c.bookmarks.len()), (ViewSize::default(), false, 1));
         assert!(!c.to_text().contains("list_zoom"), "the old key is dropped on the next save");
+        assert!(!c.to_text().contains("layout"), "and so is the other one");
     }
 
     #[test]
@@ -1142,6 +1157,36 @@ bookmark =
         assert!(error.starts_with("Cannot read settings"), "{error}");
         let missing = open(Some(dir.join("nope/config")));
         assert_eq!((missing.path, missing.error), (Some(dir.join("nope/config")), None), "a first run saves");
+    }
+
+    #[test]
+    fn keys_this_version_does_not_know_are_kept_on_save() {
+        let dir = crate::fs::ops::tests::fresh_fixture("config-unknown-keys");
+        let path = dir.join("config");
+        // A newer Lumen's file: a list key repeats, and a value may hold `=`.
+        std::fs::write(&path, "sidebar = false\nfuture_list = b = 1\n  future_key=on  \nfuture_list = a\nbookmark = /srv\n").unwrap();
+        let before = Config::load(&path).unwrap();
+        let after = Config { preview: true, ..before.clone() };
+        Config::merge(&before, &before, &after).save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with("bookmark = /srv\nfuture_list = b = 1\nfuture_key = on\nfuture_list = a\n"), "in their order, after the known ones: {text}");
+        assert!(text.contains("preview = true\n"), "{text}");
+        Config::load(&path).unwrap().save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "saving again adds nothing");
+    }
+
+    #[test]
+    fn merging_keeps_the_files_unknown_keys_not_the_ones_read_at_start() {
+        let disk = Config::parse("future_key = new\n");
+        let before = Config::parse("future_key = old\n");
+        let text = Config::merge(&disk, &before, &before).to_text();
+        assert!(text.contains("future_key = new\n") && !text.contains("future_key = old"), "{text}");
+    }
+
+    #[test]
+    fn comments_broken_lines_and_empty_known_keys_are_not_kept() {
+        let text = "# sidebar = false\nnot a setting\n= 3\nbookmark =\ntab =\ncustom_font =\ncustom_inspector_font =\nsort = colour up\n";
+        assert_eq!(Config::parse(text).to_text(), Config::default().to_text());
     }
 
     #[test]
