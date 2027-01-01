@@ -116,7 +116,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Cannot unpack the download: {0}", "No se puede descomprimir la descarga: {0}"),
     ("Cannot replace {0}: {1}", "No se puede reemplazar {0}: {1}"),
     ("Cannot replace {0}: {1}. The previous Lumen is in {2}", "No se puede reemplazar {0}: {1}. El Lumen anterior está en {2}"),
-    ("Lumen was updated, but it could not open again: {0}. Open it from the Start menu.", "Lumen se actualizó, pero no pudo volver a abrirse: {0}. Ábrelo desde el menú Inicio."),
+    ("Lumen could not open again after the update: {0}. Open it from the Start menu.", "Lumen no pudo volver a abrirse tras la actualización: {0}. Ábrelo desde el menú Inicio."),
     ("Lumen was changed since this window opened: reopen Lumen to update", "Lumen cambió desde que se abrió esta ventana: vuelve a abrir Lumen para actualizar"),
     ("The release has no download for this system", "La versión publicada no tiene descarga para este sistema"),
     ("The download is not from Lumen's releases: nothing was installed", "La descarga no es de las versiones publicadas de Lumen: no se instaló nada"),

@@ -125,7 +125,7 @@ fn main() -> eframe::Result {
     );
     // The window is gone: after an update, this process sees the new one open.
     #[cfg(any(windows, target_os = "linux"))]
-    app::see_it_open(&opened);
+    app::see_it_open(&opened, app::SEEN_OPEN);
     ended
 }
 

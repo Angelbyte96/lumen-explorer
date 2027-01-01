@@ -273,6 +273,12 @@ impl SetupScreen {
         self.note = Some(Note::Failed(why));
     }
 
+    /// Shows how something begun before this screen covered the list ended.
+    #[cfg(target_os = "linux")]
+    pub fn tell(&mut self, text: String) {
+        self.note = Some(Note::Done(text));
+    }
+
     pub fn handle(&mut self, system: &dyn System, event: SetupEvent) -> Option<Outcome> {
         match event {
             #[cfg(any(windows, target_os = "linux"))]

@@ -1684,7 +1684,12 @@ impl LumenApp {
         while let Some((device, result)) = self.tailscale.poll_sent() {
             match result {
                 Ok(()) => {
-                    self.notice = Some(tr!("Sent to {0}", device.name));
+                    let sent = tr!("Sent to {0}", device.name);
+                    // It covers the notice.
+                    if let Some(screen) = &mut self.setup {
+                        screen.tell(sent.clone());
+                    }
+                    self.notice = Some(sent);
                     self.sent_at = Some(Instant::now());
                 }
                 Err(err) => {
@@ -4165,7 +4170,7 @@ impl eframe::App for LumenApp {
 
 /// How long a new version is watched: one that cannot open ends well before.
 #[cfg(any(windows, target_os = "linux"))]
-const SEEN_OPEN: Duration = Duration::from_secs(10);
+pub const SEEN_OPEN: Duration = Duration::from_secs(10);
 
 /// The new version an update started, and the one it replaced.
 #[cfg(any(windows, target_os = "linux"))]
@@ -4181,18 +4186,32 @@ pub type Opened = std::sync::Arc<std::sync::Mutex<Option<NewVersion>>>;
 
 /// After an update, with this window gone: a new version that ends badly in
 /// its first seconds (no graphics, a crash) gives its place back to this one,
-/// which opens again and says so. One closed by the user ends well.
+/// which opens again and says so. One closed by the user ends well. `time` is
+/// [`SEEN_OPEN`] but in tests.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn see_it_open(opened: &Opened) {
+pub fn see_it_open(opened: &Opened, time: Duration) {
     let new = opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
     let Some(NewVersion { mut child, binary, previous }) = new else { return };
-    let end = Instant::now() + SEEN_OPEN;
+    let end = Instant::now() + time;
     while Instant::now() < end {
         match child.try_wait() {
-            Ok(Some(status)) if !status.success() => return go_back(&binary, previous, &status.to_string()),
+            Ok(Some(status)) if !status.success() && !ended_from_outside(status) => return go_back(&binary, previous, &status.to_string()),
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             _ => return,
         }
+    }
+}
+
+/// Whether someone ended the program, as a logout or `kill` does: no fault of
+/// its own. Windows gives no way to tell.
+#[cfg(any(windows, target_os = "linux"))]
+fn ended_from_outside(status: std::process::ExitStatus) -> bool {
+    #[cfg(target_os = "linux")]
+    return std::os::unix::process::ExitStatusExt::signal(&status).is_some_and(|signal| [libc::SIGTERM, libc::SIGKILL, libc::SIGINT, libc::SIGHUP].contains(&signal));
+    #[cfg(windows)]
+    {
+        let _ = status;
+        false
     }
 }
 
@@ -4242,7 +4261,8 @@ fn start_again(binary: &Path, flag: &str) -> std::io::Result<std::process::Child
     }
 }
 
-/// Says that the update is in but Lumen did not open again. The window is gone
+/// Says that no Lumen opened again after an update, be it the new version or
+/// the previous one that is installed now. The window is gone
 /// and nobody sees a Windows app's stderr, so in a box of the system's.
 #[cfg(windows)]
 fn tell_not_started(err: &str) {
@@ -4251,7 +4271,7 @@ fn tell_not_started(err: &str) {
     if cfg!(test) {
         return;
     }
-    let text = HSTRING::from(tr!("Lumen was updated, but it could not open again: {0}. Open it from the Start menu.", err));
+    let text = HSTRING::from(tr!("Lumen could not open again after the update: {0}. Open it from the Start menu.", err));
     // On its own thread: a quit message left in this one's queue would close it.
     let shown = std::thread::spawn(move || {
         // SAFETY: both texts are NUL-terminated and outlive the call; there is no owner window.

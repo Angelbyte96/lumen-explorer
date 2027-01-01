@@ -10347,7 +10347,7 @@ mod update {
     /// An update whose new version is `script`, over an installed one that
     /// writes how it was started to `<dir>/started`; closed, and seen to open.
     #[cfg(target_os = "linux")]
-    fn updated_to(name: &str, script: &str) -> (PathBuf, PathBuf) {
+    fn updated_to(name: &str, script: &str, time: Duration) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let archive = crate::setup::update::tests::pack(&format!("{name}-pack"), |pack| std::fs::write(pack.join("lumen/lumen"), script).unwrap());
         let (ctx, mut app, dir, install, _) = updating(name, offering(&archive, Some(&digest(&archive))));
@@ -10360,7 +10360,7 @@ mod update {
         app.tell_opened(opened.clone());
         eframe::App::on_exit(&mut app, None);
         drop(app);
-        see_it_open(&opened);
+        see_it_open(&opened, time);
         (dir, install)
     }
 
@@ -10372,7 +10372,7 @@ mod update {
             ("app-back-crashes", "#!/bin/sh\nkill -SEGV $$\n", "signal: 11"),
             ("app-back-no-start", "#!/no/such/interpreter\n", "No such file"),
         ] {
-            let (dir, install) = updated_to(name, script);
+            let (dir, install) = updated_to(name, script, SEEN_OPEN);
             for _ in 0..1000 {
                 if dir.join("started").exists() {
                     break;
@@ -10388,12 +10388,17 @@ mod update {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_new_version_that_ends_well_keeps_its_place() {
-        let script = "#!/bin/sh\nexit 0\n";
-        let (dir, install) = updated_to("app-back-not", script);
-        assert!(!dir.join("started").exists());
-        assert_eq!(std::fs::read_to_string(install.join(BINARY)).unwrap(), script);
-        assert_eq!(entries(&install), 1, "the previous one is gone");
+    fn a_new_version_that_opens_or_is_ended_by_someone_keeps_its_place() {
+        for (name, script, time) in [
+            ("app-back-closed", "#!/bin/sh\nexit 0\n", SEEN_OPEN),
+            ("app-back-killed", "#!/bin/sh\nkill -TERM $$\n", SEEN_OPEN),
+            ("app-back-open", "#!/bin/sh\nexec sleep 3\n", Duration::from_millis(300)),
+        ] {
+            let (dir, install) = updated_to(name, script, time);
+            assert!(!dir.join("started").exists(), "{name}");
+            assert_eq!(std::fs::read_to_string(install.join(BINARY)).unwrap(), script, "{name}");
+            assert_eq!(entries(&install), 1, "{name}: the previous one is gone");
+        }
     }
 
     /// A send to the fake Tailscale's phone, held until `<fake>/hold` goes.
@@ -10426,6 +10431,20 @@ mod update {
         app.sent_at = Some(Instant::now() - NOTICE_TIME);
         assert!(closes(&ctx, &mut app).1);
         assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"new binary");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_a_send_is_read_with_setup_open_too() {
+        let (ctx, mut app, ..) = updating("app-update-sends-setup", good("app-update-sends-setup-pack"));
+        let fake = sending(&ctx, &mut app, "app-update-sends-setup-fake");
+        app.open_setup();
+        stage(&ctx, &mut app);
+        assert!(!closes(&ctx, &mut app).1, "not while it is sent");
+        std::fs::remove_file(fake.join("hold")).unwrap();
+        let (texts, closed) = frames_until(&ctx, &mut app, |app, _| app.sent_at.is_some());
+        assert!(!closed, "not before it is read");
+        assert!(texts.iter().any(|t| t == "Sent to S26 Ultra"), "{texts:?}");
     }
 
     #[cfg(target_os = "linux")]
