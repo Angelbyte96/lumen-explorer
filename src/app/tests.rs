@@ -10294,6 +10294,153 @@ mod update {
         assert_eq!(start(&["--updated"], false, false), Start::Updated);
         assert_eq!(start(&["--updated"], true, false), Start::Updated, "Windows too");
         assert_eq!(start(&["--restore"], true, false), Start::Restore);
+        assert_eq!(start(&["--update-failed=exit status: 1"], false, true), Start::UpdateFailed("exit status: 1".into()));
+        assert_eq!(start(&["--update-failed=exit status: 1"], true, false), Start::UpdateFailed("exit status: 1".into()));
+    }
+
+    /// Lumen as it starts on a machine whose installed copy, of `version`, it is.
+    fn starts_installed(name: &str, start: Start, version: &str, check_updates: bool) -> (LumenApp, PathBuf, Vec<PathBuf>) {
+        let dir = crate::fs::ops::tests::fresh_fixture(name);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let behavior = crate::behavior::Behavior { check_updates, ..Default::default() };
+        let config = Config { tabs: vec![dir.clone(), dir.join("sub")], behavior, ..Config::default() };
+        let record = crate::setup::Record { dir: dir.clone(), version: version.into() };
+        let system = Updatable::new(crate::setup::Origin::Installed { record, running_it: true });
+        let refreshed = system.refreshed.clone();
+        let settings = Settings { config, path: None, error: None };
+        let app = LumenApp::start_on(&egui::Context::default(), start, &dir, false, settings, |_| Some(Box::new(system)));
+        let refreshed = refreshed.lock().unwrap().clone();
+        (app, dir, refreshed)
+    }
+
+    #[test]
+    fn the_start_after_an_update_refreshes_the_install_and_says_so() {
+        const THIS: &str = env!("CARGO_PKG_VERSION");
+        let (app, dir, refreshed) = starts_installed("app-start-updated", Start::Updated, "0.1.0", false);
+        assert_eq!(refreshed, [dir]);
+        assert_eq!(app.notice, Some(format!("Lumen was updated to {THIS}")));
+        let (app, _, refreshed) = starts_installed("app-start-plain", Start::Restore, THIS, false);
+        assert_eq!((refreshed.len(), app.notice), (0, None), "any other start");
+    }
+
+    #[test]
+    fn lumen_checks_for_updates_at_start_only_when_asked_to() {
+        for (on, status) in [(true, Status::Checking), (false, Status::Idle)] {
+            let (app, ..) = starts_installed("app-start-check", Start::Restore, env!("CARGO_PKG_VERSION"), on);
+            assert_eq!(app.updater.status(), &status, "the option: {on}");
+        }
+    }
+
+    #[test]
+    fn the_start_after_an_update_that_could_not_open_says_why_and_keeps_the_session() {
+        let ctx = egui::Context::default();
+        let (mut app, dir, refreshed) = starts_installed("app-start-failed", Start::UpdateFailed("exit status: 1".into()), "99.0.0", false);
+        assert_eq!(app.session(), (vec![dir.clone(), dir.join("sub")], 0));
+        assert_eq!(refreshed.first(), Some(&dir), "the install is this version's again");
+        assert_eq!(app.notice, None, "no update is announced");
+        let why = "The new version could not open (exit status: 1): this is the previous one, back in its place";
+        let (texts, _) = frames_until(&ctx, &mut app, |app, _| app.tab.view.error.is_some());
+        assert_eq!(app.tab.view.error.as_deref(), Some(why));
+        assert!(texts.iter().any(|t| t.starts_with("The new version could not open")), "{texts:?}");
+    }
+
+    /// An update whose new version is `script`, over an installed one that
+    /// writes how it was started to `<dir>/started`; closed, and seen to open.
+    #[cfg(target_os = "linux")]
+    fn updated_to(name: &str, script: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let archive = crate::setup::update::tests::pack(&format!("{name}-pack"), |pack| std::fs::write(pack.join("lumen/lumen"), script).unwrap());
+        let (ctx, mut app, dir, install, _) = updating(name, offering(&archive, Some(&digest(&archive))));
+        let old = format!("#!/bin/sh\nprintf '%s' \"$*\" > '{0}/started.tmp'\nmv '{0}/started.tmp' '{0}/started'\n", dir.display());
+        std::fs::write(install.join(BINARY), old).unwrap();
+        std::fs::set_permissions(install.join(BINARY), std::fs::Permissions::from_mode(0o755)).unwrap();
+        stage(&ctx, &mut app);
+        assert!(closes(&ctx, &mut app).1);
+        let opened = Opened::default();
+        app.tell_opened(opened.clone());
+        eframe::App::on_exit(&mut app, None);
+        drop(app);
+        see_it_open(&opened);
+        (dir, install)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_version_that_cannot_open_gives_its_place_back() {
+        for (name, script, why) in [
+            ("app-back-dies", "#!/bin/sh\nsleep 0.2\nexit 3\n", "exit status: 3"),
+            ("app-back-crashes", "#!/bin/sh\nkill -SEGV $$\n", "signal: 11"),
+            ("app-back-no-start", "#!/no/such/interpreter\n", "No such file"),
+        ] {
+            let (dir, install) = updated_to(name, script);
+            for _ in 0..1000 {
+                if dir.join("started").exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let started = std::fs::read_to_string(dir.join("started")).expect("the previous one opens again");
+            assert!(started.starts_with("--update-failed=") && started.contains(why), "{name}: {started}");
+            assert!(std::fs::read_to_string(install.join(BINARY)).unwrap().contains("started"), "{name}: the previous one");
+            assert_eq!(entries(&install), 1, "{name}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_version_that_ends_well_keeps_its_place() {
+        let script = "#!/bin/sh\nexit 0\n";
+        let (dir, install) = updated_to("app-back-not", script);
+        assert!(!dir.join("started").exists());
+        assert_eq!(std::fs::read_to_string(install.join(BINARY)).unwrap(), script);
+        assert_eq!(entries(&install), 1, "the previous one is gone");
+    }
+
+    /// A send to the fake Tailscale's phone, held until `<fake>/hold` goes.
+    #[cfg(target_os = "linux")]
+    fn sending(ctx: &egui::Context, app: &mut LumenApp, name: &str) -> PathBuf {
+        let (fake, program) = crate::tailscale::tests::fake(name);
+        app.tailscale = crate::tailscale::Tailscale::with_program(program, || {});
+        std::fs::write(fake.join("hold"), "").unwrap();
+        app.setup = None;
+        pick(app, &["a.txt"]);
+        app.open_entry_menu(1, egui::pos2(10.0, 10.0));
+        wait_tailscale(app, |app| !app.tailscale.is_asking());
+        let phone = app.tailscale.devices()[0].clone();
+        app.context_menu = None;
+        app.run_command(ctx, Command::SendTo(phone));
+        fake
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_restart_waits_for_a_send_and_for_its_end_to_be_read() {
+        let (ctx, mut app, _, install, _) = updating("app-update-sends", good("app-update-sends-pack"));
+        stage(&ctx, &mut app);
+        let fake = sending(&ctx, &mut app, "app-update-sends-fake");
+        assert!(!closes(&ctx, &mut app).1, "not while it is sent");
+        std::fs::remove_file(fake.join("hold")).unwrap();
+        let (texts, closed) = frames_until(&ctx, &mut app, |app, _| app.notice.is_some());
+        assert!(!closed, "not before it is read");
+        assert!(texts.iter().any(|t| t == "Sent to S26 Ultra"), "{texts:?}");
+        app.sent_at = Some(Instant::now() - NOTICE_TIME);
+        assert!(closes(&ctx, &mut app).1);
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"new binary");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_send_that_fails_calls_the_restart_off() {
+        let (ctx, mut app, _, install, _) = updating("app-update-send-fails", good("app-update-send-fails-pack"));
+        stage(&ctx, &mut app);
+        let fake = sending(&ctx, &mut app, "app-update-send-fails-fake");
+        std::fs::write(fake.join("error"), "no route").unwrap();
+        std::fs::remove_file(fake.join("hold")).unwrap();
+        let (_, closed) = frames_until(&ctx, &mut app, |app, _| app.tab.view.error.is_some());
+        assert!(!closed);
+        assert!(app.tab.view.error.as_deref().unwrap().starts_with("Cannot send to S26 Ultra: "));
+        assert!(matches!(app.restart_by, RestartBy::User { .. }));
+        assert_eq!(std::fs::read(install.join(BINARY)).unwrap(), b"old binary");
     }
 
     #[test]
@@ -10911,7 +11058,8 @@ mod update {
             std::thread::sleep(Duration::from_millis(1500));
             drop(held);
         });
-        start_updated(&binary).expect("started once it was let go");
+        let mut child = start_again(&binary, UPDATED).expect("started once it was let go");
+        let _ = child.wait();
         let_go.join().unwrap();
     }
 

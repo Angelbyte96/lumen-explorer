@@ -127,7 +127,7 @@ stateDiagram-v2
     Downloading --> Available: fallo
     Installing --> Ready: binario preparado
     Installing --> Available: fallo
-    Ready --> [*]: sin copias ni movimientos, cambiar y reiniciar
+    Ready --> [*]: sin copias, movimientos ni envios, cambiar y reiniciar
     Ready --> Ready: fallo una operacion con archivos, esperar a Restart to update
     Ready --> Available: desinstalar, o no se pudo cambiar (o el binario ya no es el de la ventana)
 ```

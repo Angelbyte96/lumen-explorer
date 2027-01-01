@@ -116,13 +116,15 @@ asks GitHub for the latest release, and only when you press it. When there is
 a newer stable version the button becomes **Update to vX**: pressing it
 downloads the release (its `.tar.gz` on Linux, its `.exe` on Windows; with its percent), checks it against the
 SHA-256 GitHub gives for it, checks that it starts, puts the new binary in place and starts Lumen
-again with every tab, saying "Lumen was updated to X". A copy or move still
-running is finished first; the button says it is waiting. Lumen does not
+again with every tab, saying "Lumen was updated to X". A copy, a move or a
+Tailscale send still running is finished first; the button says it is waiting. Lumen does not
 restart either while a name is being typed or a question or a box is open. If a file operation
 fails meanwhile, Lumen does not restart by itself: the error shows as usual, a
 notice says the update waits in Lumen Setup, and the button there reads
 **Restart to update**. If the update itself fails, the screen says why, the
-installed Lumen stays as it was and the button can be pressed again. A window
+installed Lumen stays as it was and the button can be pressed again. If the new
+version cannot open its window, the previous one is put back and opens again,
+saying why. A window
 never replaces a binary other than the one it started from: if another window
 or an install changed it meanwhile, it asks you to reopen Lumen. On Linux it needs the system's `tar`. The checksum comes from the same
 place as the download, so it catches a damaged or swapped file, not a
