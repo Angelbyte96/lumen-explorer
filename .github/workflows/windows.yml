@@ -34,7 +34,7 @@ jobs:
           $url = 'https://api.github.com/repos/Angelbyte96/lumen-explorer/releases/latest'
 
           function Test-Passes {
-            cargo test --locked --bin lumen -- --ignored --exact $test | Tee-Object -Variable lines | Out-Host
+            cargo test --locked --bin lumen -- --ignored --exact --show-output $test | Tee-Object -Variable lines | Out-Host
             $passed = $LASTEXITCODE -eq 0
             # A renamed test matches nothing, and cargo calls that a success.
             if (-not ($lines -match '^running 1 test$')) { throw "$test did not run" }
@@ -51,7 +51,8 @@ jobs:
           }
 
           if (Test-Passes) { exit 0 }
-          # Down, or its 403 rate limit for shared runners: no fault of Lumen's.
+          # Out of reach: no fault of Lumen's. A refusal, as its 403 for shared
+          # runners, passes the test: it was reached.
           if (-not (GitHub-Answers)) {
             "::warning::GitHub did not answer curl either, so $test was not checked"
             exit 0
